@@ -41,17 +41,26 @@ describe('writes to the airline sheets', () => {
 
   /** A pretend Google that holds the reads of the sheets named in `held` until they are let go, and says what was read, in order. */
   function holdingApi(held: Map<string, Promise<void>>, log: string[]): SheetsPort {
+    // Each sheet keeps what is written to it, as a real one does: the bot reads a write back to check it.
+    const grids = new Map<string, string[][]>();
+    const grid = (id: string) => grids.get(id) ?? grids.set(id, scheduleGrid()).get(id)!;
     return {
       tabTitle: async () => 'Tab',
       readTab: async (ref: SheetRef) => {
         log.push(`read ${ref.id}`);
         await held.get(ref.id);
         log.push(`got ${ref.id}`);
-        return { title: 'Tab', values: scheduleGrid() };
+        return { title: 'Tab', values: grid(ref.id).map((r) => [...r]) };
       },
       columnNumberFormats: async () => ({ sheetId: 0, types: new Map() }),
       setNumberFormat: async () => undefined,
-      update: async (ref: SheetRef, _title: string, cells: Cell[]) => void log.push(`wrote ${ref.id} ${cells.map((c) => c.a1).join(',')}`),
+      update: async (ref: SheetRef, _title: string, cells: Cell[]) => {
+        for (const c of cells) {
+          const m = /^([A-Z])(\d+)$/.exec(c.a1)!;
+          grid(ref.id)[Number(m[2]) - 1]![m[1]!.charCodeAt(0) - 65] = String(c.value);
+        }
+        log.push(`wrote ${ref.id} ${cells.map((c) => c.a1).join(',')}`);
+      },
     };
   }
   const panelOn = (sheetId: string, name: string) => {
@@ -89,7 +98,9 @@ describe('writes to the airline sheets', () => {
     assert.deepEqual(log, ['read sheet-A'], 'the second has not even started reading');
     g.open();
     await Promise.all([first, second]);
-    assert.deepEqual(log.filter((l) => l.startsWith('read') || l.startsWith('got')), ['read sheet-A', 'got sheet-A', 'read sheet-A', 'got sheet-A']);
+    // Each write: a read, the write, and a read to check it; the second starts only when the first is done.
+    const one = ['read sheet-A', 'got sheet-A', 'wrote', 'read sheet-A', 'got sheet-A'];
+    assert.deepEqual(log.map((l) => (l.startsWith('wrote') ? 'wrote' : l)), [...one, ...one]);
   });
 
   it('can be waited for, and leave nothing behind once they are done (also after a failure)', async () => {

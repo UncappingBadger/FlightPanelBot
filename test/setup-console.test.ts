@@ -7,7 +7,6 @@ import type { Guild } from 'discord.js';
 import type { BotHandle } from '../src/bot.js';
 import { commands } from '../src/discord/commands/index.js';
 import { setupCommand } from '../src/discord/commands/setup.js';
-import { SETTINGS_POINTER } from '../src/discord/commands/setupSlim.js';
 import { boxWords, SetupConsole, setupTabs, type TabDef } from '../src/discord/setupConsole.js';
 import { hostPaths, type HostPaths } from '../src/host/paths.js';
 import { loadSettings, saveSettings } from '../src/host/settings.js';
@@ -95,16 +94,16 @@ describe('the settings page tabs (the /setup commands, one tab each)', () => {
     const tabs = setupTabs();
     const full = (setupCommand.data.toJSON().options ?? []).filter((o) => o.type === 1).map((o) => o.name);
 
-    it('are one for every /setup subcommand (24 of them), in the order the page lists them, so none is left off', () => {
-      assert.equal(full.length, 24);
+    it('are one for every /setup subcommand (23 of them), in the order the page lists them, so none is left off', () => {
+      assert.equal(full.length, 23);
       assert.deepEqual([...tabs.map((t) => t.id)].sort(), [...full].sort());
-      assert.equal(new Set(tabs.map((t) => t.label)).size, 24, 'each has a name of its own');
+      assert.equal(new Set(tabs.map((t) => t.label)).size, 23, 'each has a name of its own');
     });
 
     it('are grouped, and each says what it applies to: one airline, or the server', () => {
       assert.deepEqual([...new Set(tabs.map((t) => t.group))], ['Panels', 'Flights', 'Pilots and FsHub', 'Pay and safety', 'Server boards']);
       const server = tabs.filter((t) => t.scope === 'server').map((t) => t.id).sort();
-      assert.deepEqual(server, ['id-add', 'market', 'panel-add', 'panels', 'refresh-roles', 'template', 'weather']);
+      assert.deepEqual(server, ['id-add', 'market', 'panel-add', 'panels', 'template', 'weather']);
     });
 
     it('make their boxes from the command\'s own options, with its choices and limits, and leave the airline to the top of the page', () => {
@@ -145,7 +144,6 @@ describe('the settings page tabs (the /setup commands, one tab each)', () => {
       assert.match(field('panel-add', 'role').blank, /Anyone .* existing panel keeps/);
       assert.match(field('release', 'leg').blank, /every leg/);
       assert.match(field('profit', 'action').blank, /Check: read and report only, change nothing/);
-      assert.match(field('refresh-roles', 'mode').blank, /Add the role/);
       assert.match(field('writeback', 'mode').blank, /only check/);
     });
 
@@ -153,7 +151,6 @@ describe('the settings page tabs (the /setup commands, one tab each)', () => {
       assert.match(by('fshub').submit, /all empty: read the roster now/);
       assert.match(by('fshub').intro, /NOTHING and press the button, the roster and flights are read from FsHub right now/);
       assert.match(by('writeback').submit, /only check the sheet/);
-      assert.match(by('refresh-roles').submit, /nothing changes/);
     });
 
     it('is true of what the command does: a channel alone turns a board on, as the market and weather tabs say', async () => {
@@ -195,27 +192,11 @@ describe('the settings page tabs (the /setup commands, one tab each)', () => {
       assert.deepEqual([field('depart-warning', 'minutes').min, field('depart-warning', 'minutes').max], [DEPART_WARNING_MIN_MINUTES, DEPART_WARNING_MAX_MINUTES]);
     });
 
-    it('refuses a Fill whose preview would only come back to this page, where it has no Write button, and says what to set first', async () => {
-      assert.equal(h.store.getPanel(pid())!.profitSendTo, 'here');
-      for (const action of ['fill', 'deductions']) {
-        const r = await run('profit', { action });
-        assert.equal(r.ok, false, action);
-        assert.match(r.text, /Write and Cancel buttons, and those only work in Discord/);
-        assert.match(r.text, /set \*\*Send the preview to\*\* to \*\*DM\*\*/);
-      }
-      assert.match(by('profit').intro, /Write button only exists in Discord/);
-      // Check changes nothing, and a Fill set to go to a DM is not stopped by this (it goes on to need the FsHub token, which this test has none of here)
-      assert.doesNotMatch((await run('profit', { action: 'check' })).text, /Write and Cancel buttons/);
-      d.ctx.profits = null;
-      const dm = await run('profit', { action: 'fill', 'send-to': 'dm' });
-      assert.doesNotMatch(dm.text, /Write and Cancel buttons/);
-    });
-
-    it('says in the choices of the profit and reminders tabs what they mean on this page, not "in the reply" or "the role option"', () => {
-      const send = field('profit', 'send-to').choices!.map((c) => c.label).join(' | ');
-      assert.match(send, /Here: in the answer on this page \(it has no Write button/);
-      assert.match(send, /DM: in the server owner's Discord direct messages/);
-      assert.match(field('profit', 'who-can-write').choices!.map((c) => c.label).join(' | '), /only the server owner/);
+    it('offers a profit tab with no boxes for where previews go or who may press Write: that is Who can do what', () => {
+      assert.deepEqual(by('profit').fields.map((f) => f.name), ['action', 'business']);
+      assert.match(by('profit').intro, /sends a preview of the blank cells to your Discord direct messages/);
+      assert.match(by('profit').intro, /use Who can do what/);
+      assert.equal(tabs.some((t) => t.id === 'refresh-roles'), false);
       assert.match(field('reminders', 'mode').choices!.find((c) => c.value === 'role')!.label, /pick it in the Role to ping box/);
       for (const t of tabs) for (const f of t.fields) for (const c of f.choices ?? []) assert.equal(/in the reply|the role option|the channel option/.test(c.label), false, `${t.id}.${f.name}.${c.value}: ${c.label}`);
     });
@@ -228,7 +209,7 @@ describe('the settings page tabs (the /setup commands, one tab each)', () => {
     });
 
     it('never leaves a Discord command name or option name in what a tab says (for the tabs and the commands tested here)', async () => {
-      for (const r of [await run('window', { days: 3 }), await run('layout', { mode: 'grid' }), await run('reminders', { mode: 'role' }), await run('refresh-roles', {}, { status: true }), await run('market', {}, { panel: null, status: true }), await run('weather', {}, { panel: null, status: true })]) {
+      for (const r of [await run('window', { days: 3 }), await run('layout', { mode: 'grid' }), await run('reminders', { mode: 'role' }), await run('market', {}, { panel: null, status: true }), await run('weather', {}, { panel: null, status: true })]) {
         assert.equal(/\/setup/.test(r.text), false, r.text);
         assert.equal(/`(mode|role|channel|days|minutes|airports|link|confirm|autocomplete|cleanup)(:[^`]*)?`/.test(r.text), false, r.text);
       }
@@ -410,15 +391,6 @@ describe('the settings page tabs (the /setup commands, one tab each)', () => {
       assert.equal(owner.dms.length, 0);
     });
 
-    it('adds and clears the staff roles that may refresh a panel', async () => {
-      const r = await run('refresh-roles', { role: ROLE_STAFF });
-      assert.match(r.text, /Members with @Staff can now refresh the panels/);
-      assert.deepEqual(h.store.listRefreshRoles(GUILD), [ROLE_STAFF]);
-      assert.match((await run('refresh-roles', {}, { status: true })).text, /Roles that can run the \*\*Refresh now\*\* tab: @Staff/);
-      await run('refresh-roles', { mode: 'clear' });
-      assert.deepEqual(h.store.listRefreshRoles(GUILD), []);
-    });
-
     it('sets reminders, the departure warning and live tracking', async () => {
       assert.equal((await run('reminders', { mode: 'role', role: ROLE_PILOTS })).ok, true);
       assert.deepEqual([h.store.getPanel(pid())!.reminderMode, h.store.getPanel(pid())!.reminderRoleId], ['role', ROLE_PILOTS]);
@@ -465,10 +437,9 @@ describe('the settings page tabs (the /setup commands, one tab each)', () => {
   });
 });
 
-describe('/setup in Discord', () => {
+describe('setting up is not done with commands in Discord', () => {
   let h: Harness;
   let d: DiscordHarness;
-  const slim = commands.find((c) => c.data.name === 'setup')!;
   beforeEach(async () => {
     h = await makeHarness();
     d = makeDiscordHarness(h, { fshub: true });
@@ -478,52 +449,30 @@ describe('/setup in Discord', () => {
     await h.close();
   });
 
-  it('has only the three parts that a person may need without reaching the host\'s computer, and is for admins', () => {
-    const j = slim.data.toJSON();
-    assert.deepEqual((j.options ?? []).map((o) => o.name), ['settings', 'refresh', 'id-add']);
-    assert.equal(j.default_member_permissions, '32');
-    assert.deepEqual(j.contexts, [0]);
+  it('registers no /setup or /payroll command', () => {
+    assert.deepEqual(commands.map((c) => c.data.name).filter((n) => n === 'setup' || n === 'payroll'), []);
   });
 
-  it('says where setting up is done, to the admin only', async () => {
-    const f = fakeInteraction({ sub: 'settings', admin: true });
-    await slim.execute(d.ctx, f.i);
-    assert.equal(f.calls.replies.length, 1);
-    assert.equal(f.calls.replies[0].content, SETTINGS_POINTER);
-    assert.match(SETTINGS_POINTER, /Open settings/);
-    assert.match(SETTINGS_POINTER, /\/setup refresh/);
-    assert.match(SETTINGS_POINTER, /Staff roles/);
-  });
-
-  it('has the full command back, for a bot that runs without the host app (the demo, development), when FPB_FULL_SETUP is on', async () => {
+  it('has them back for a bot that runs without the host app (the demo, development), when FPB_FULL_SETUP is on', async () => {
     const { commandSet } = await import('../src/discord/commands/index.js');
     const { fullSetupCommand, FULL_SETUP_FLAG } = await import('../src/features.js');
     assert.equal(FULL_SETUP_FLAG, 'FPB_FULL_SETUP');
     for (const [v, on] of [[undefined, false], ['', false], ['0', false], ['no', false], ['1', true], ['true', true], ['YES', true], [' on ', true]] as const) assert.equal(fullSetupCommand({ FPB_FULL_SETUP: v }), on, String(v));
-    const names = (full: boolean) => ((commandSet(true, full).find((c) => c.data.name === 'setup')!.data.toJSON().options ?? []).map((o) => o.name));
-    assert.equal(names(false).length, 3);
-    assert.equal(names(true).length, 24, 'every subcommand, as before');
-    assert.equal(commandSet(true, true).length, commandSet(true, false).length, 'only /setup differs');
+    const setup = commandSet(true, true).find((c) => c.data.name === 'setup')!.data.toJSON();
+    assert.equal(setup.options?.length, 23);
+    assert.equal(setup.default_member_permissions, '32', 'for admins only');
   });
 
-  it('says in /help where setting up is done, and names only the three parts that are in Discord', async () => {
+  it('says in /help where setting up is done, and names no command that is gone', async () => {
     const help = (await import('../src/discord/commands/help.js')).helpCommand;
     const f = fakeInteraction({ sub: undefined, admin: true });
     await help.execute(d.ctx, f.i);
     const embeds = JSON.stringify((f.calls.replies[0] ?? f.calls.edits[0]).embeds.map((e: { toJSON(): unknown }) => e.toJSON()));
     assert.match(embeds, /settings page/);
     assert.match(embeds, /Open settings/);
-    for (const gone of ['/setup panel-add', '/setup sheet', '/setup import', '/setup weather', '/setup market', '/setup profit', '/setup fshub']) assert.equal(embeds.includes(gone), false, gone);
-    for (const kept of ['/setup settings', '/setup refresh', '/setup id-add']) assert.ok(embeds.includes(kept), kept);
-  });
-
-  it('still refreshes a panel for an admin, with the same checks as before', async () => {
-    const ok = fakeInteraction({ sub: 'refresh', admin: true, options: { airline: 'TST' } });
-    await slim.execute(d.ctx, ok.i);
-    await settle();
-    assert.match(String(ok.calls.edits.at(-1)?.content), /Redrew the \*\*Test Air\*\* panel/);
-    const no = fakeInteraction({ sub: 'refresh', admin: false, options: { airline: 'TST' } });
-    await assert.rejects(slim.execute(d.ctx, no.i), /Only server admins/);
+    assert.match(embeds, /Who can do what/);
+    assert.equal(embeds.includes('/setup'), false);
+    assert.equal(embeds.includes('/payroll'), false);
   });
 });
 
@@ -583,7 +532,7 @@ describe('the tabs on the setup page', () => {
   it('lists the tabs without the bot running (they come from the commands, not from Discord)', async () => {
     const r = await get('/api/setup/tabs');
     assert.equal(r.status, 200);
-    assert.equal(r.body.tabs.length, 24);
+    assert.equal(r.body.tabs.length, 23);
     assert.equal(r.body.tabs[0].id, 'panel-add');
   });
 

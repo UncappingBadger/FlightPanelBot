@@ -12,23 +12,25 @@ import {
   type ModalSubmitInteraction,
   type StringSelectMenuInteraction,
 } from 'discord.js';
-import type { Panel, ProfitSendTo } from '../db/store.js';
+import type { Panel } from '../db/store.js';
+import type { TaskId } from '../services/roleTasks.js';
 import { dayName, formatMoney } from '../services/contributions.js';
 import type { DeductionAnalysis, DeductionFill, HeldFlight, PayPlan, PayProblem, ProfitAnalysis, ProfitFillPlan } from '../services/airlineProfits.js';
 import { tierName } from '../services/safetyPay.js';
 import { WriteBackError } from '../services/writeback.js';
 import { plainText, ts } from '../util/format.js';
 import type { BotContext, ComponentHandler } from './context.js';
-import { isDmClosed, isMissingAccess, UserError } from './errors.js';
-import { isAdmin, memberHasAnyRole } from './guard.js';
+import { answerOrPutBack, isDmClosed } from './errors.js';
+import { mayDo, standingOfInteraction } from './roleAccess.js';
 import { noPings } from './ui.js';
 
 /** A preview shown only to the admin who asked waits this long for them to confirm it (their reply goes away by itself soon after). */
 const PENDING_TTL_MS = 10 * 60_000;
-/** A preview sent to a DM or posted in a channel waits longer: the person who confirms it may not be at their screen. Every cell is checked again when Write is pressed. */
+/** A preview sent to a DM waits longer: the person who confirms it may not be at their screen. Every cell is checked again when Write is pressed. */
 const SHARED_TTL_MS = 60 * 60_000;
-/** What the bot needs in a channel to post the preview there. */
-const POST_PERMS = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages] as const;
+
+/** Where a preview was shown: to whoever asked, in the reply, or (asked for on the settings page) in the owner's DMs. */
+type ProfitSendTo = 'here' | 'dm';
 /** How many lines of each kind a message shows. */
 const SHOWN_DIFFERENT = 8;
 const SHOWN_FILLS = 8;
@@ -37,14 +39,14 @@ const REPORT_BUDGET = 1650;
 const PREVIEW_BUDGET = 1850;
 
 interface Pending {
-  /** The admin who asked. */
+  /** Who asked. */
   userId: string;
   guildId: string;
   panelId: number;
   fills: ProfitFillPlan[];
   /** Set when the preview is of Safety Deductions to add beside pay already in the sheet (`fills` is then empty). */
   deductions?: DeductionFill[];
-  /** Where the preview was shown: only to that admin in the reply, in their DMs, or in a channel. */
+  /** Where the preview was shown. */
   where: ProfitSendTo;
   expiresAt: number;
 }
@@ -315,88 +317,17 @@ export function profitButtons(token: string, count: number): ActionRowBuilder<Me
   ];
 }
 
-/* ------------------------------------------------------------------ where the preview goes, and who may confirm it */
-
-/** What the settings are, in words, for the admin to read (after changing them, or when asked). */
-export function profitSettingsText(panel: Panel): string {
-  const where =
-    panel.profitSendTo === 'dm'
-      ? 'in **your DMs** (the DMs of the admin who asks)'
-      : panel.profitSendTo === 'channel' && panel.profitChannelId
-        ? `posted in <#${panel.profitChannelId}>, for whoever may confirm it to see`
-        : 'only to **the admin who asks**, in the reply to the command (the default)';
-  const who = panel.profitRoleId ? `the admin who asked, and any member of <@&${panel.profitRoleId}>` : 'only the admin who asked (the default)';
-  return [
-    `✍️ **${plainText(panel.airlineName)}**: the preview that the **Fill** action of the **Profit and pay** tab makes, of the cells it would write, is shown ${where}.`,
-    `• Who can press **Write** (or **Cancel**) on it: ${who}.`,
-    '• Change it in the **Profit and pay** tab of the bot\'s settings page: **Send the preview to** (here, a DM or a channel, with **Channel for the preview**) and **Who may press Write** (admins only, or a role, with **Role that may press Write**). Nothing is written to the sheet by changing them.',
-  ].join('\n');
-}
+/* ------------------------------------------------------------------ showing the preview, and who may confirm it */
 
 /**
- * Save the delivery and confirming-role options of `/setup profit`, when any is given. Returns the panel as it is now and whether
- * anything was given. A mix that makes no sense is refused with nothing saved.
- */
-export async function applyProfitSettings(ctx: BotContext, interaction: ChatInputCommandInteraction, panel: Panel): Promise<{ panel: Panel; given: boolean }> {
-  const sendTo = interaction.options.getString('send-to');
-  const picked = interaction.options.getChannel('channel');
-  const who = interaction.options.getString('who-can-write');
-  const role = interaction.options.getRole('role');
-  const given = sendTo !== null || picked !== null || who !== null || role !== null;
-  if (!given) return { panel, given };
-
-  if (sendTo !== null && sendTo !== 'here' && sendTo !== 'dm' && sendTo !== 'channel') throw new UserError('Choose where the preview goes: here, your DMs, or a channel.');
-  if (who !== null && who !== 'admins' && who !== 'role') throw new UserError('Choose who can press Write: admins only, or a role.');
-  if (picked && (sendTo === 'here' || sendTo === 'dm')) throw new UserError('A channel only goes with the "A channel" choice. Leave `send-to` empty or choose that one.');
-  if (role && who === 'admins') throw new UserError('A role only goes with the "A role" choice. Leave `who-can-write` empty or choose that one.');
-  if (role && role.id === panel.guildId) throw new UserError('Pick a specific role. @everyone would let any member write to the sheet.');
-
-  const nextSendTo: ProfitSendTo | null = sendTo ?? (picked ? 'channel' : null);
-  const patch: Partial<Pick<Panel, 'profitSendTo' | 'profitChannelId' | 'profitRoleId'>> = {};
-  if (nextSendTo !== null) patch.profitSendTo = nextSendTo;
-  if (nextSendTo === 'channel') {
-    const channelId = picked?.id ?? panel.profitChannelId;
-    if (!channelId) throw new UserError('Choose the channel with the `channel` option.');
-    patch.profitChannelId = await postableChannel(interaction, channelId);
-  }
-  if (who === 'admins') patch.profitRoleId = null;
-  else if (role) patch.profitRoleId = role.id;
-  else if (who === 'role' && !panel.profitRoleId) throw new UserError('Choose which role with the `role` option.');
-
-  ctx.store.updatePanel(panel.id, patch);
-  return { panel: ctx.store.getPanel(panel.id) as Panel, given };
-}
-
-/** A channel of this server the bot can post in, by its ID; anything else is refused with the reason. */
-export async function postableChannel(interaction: ChatInputCommandInteraction, channelId: string): Promise<string> {
-  const guild = interaction.guild;
-  if (!guild) throw new UserError('This only works inside a server.');
-  const channel = await guild.channels.fetch(channelId).catch(() => null);
-  if (!channel) throw new UserError("I can't see that channel.");
-  const me = guild.members.me ?? (await guild.members.fetchMe());
-  const perms = channel.permissionsFor(me);
-  const missing = POST_PERMS.filter((p) => !perms?.has(p));
-  if (missing.length > 0) throw new UserError(`I'm missing permissions in <#${channel.id}>: ${new PermissionsBitField(missing).toArray().join(', ')}. Grant those and run this again.`);
-  return channel.id;
-}
-
-/** Why a post or DM did not work, in a few words. */
-function whyNot(e: unknown, where: 'dm' | 'channel'): string {
-  if (where === 'dm' && isDmClosed(e)) return 'your DMs from this server are closed';
-  if (where === 'channel' && isMissingAccess(e)) return "I'm missing access or permissions there";
-  return 'something went wrong, it is in my log';
-}
-
-/**
- * Show the admin the cells `/setup profit action:fill` would write, where the panel is set to show them: only to them in the reply (the
- * default), in their DMs, or in a channel for whoever may confirm it. If the DM or the channel does not work, it is shown in the reply
- * with a line saying why, so a preview is never lost.
+ * Show the cells that filling in would write, with Write and Cancel: in the reply to whoever asked, or in the owner's DMs when it was asked for on
+ * the settings page (which has no buttons of its own). If the DM does not work, it is shown in the reply with a line saying why.
  */
 export async function showPreview(ctx: BotContext, interaction: ChatInputCommandInteraction, panel: Panel, fills: ProfitFillPlan[]): Promise<void> {
   const now = ctx.now();
   const count = fills.length + fills.filter((f) => f.pay !== null && f.pay !== undefined).length + fills.filter((f) => f.deduction).length;
   const asker = interaction.user.id;
-  await deliverPreview(ctx, interaction, panel, (where, note) => {
+  await deliverPreview(ctx, interaction, (where, note) => {
     const token = rememberFills({ userId: asker, guildId: panel.guildId, panelId: panel.id, fills, where }, now, where === 'here' ? PENDING_TTL_MS : SHARED_TTL_MS);
     return { token, message: { content: previewText(panel.airlineName, fills, note), components: profitButtons(token, count), allowedMentions: noPings } };
   });
@@ -406,49 +337,29 @@ export async function showPreview(ctx: BotContext, interaction: ChatInputCommand
 export async function showDeductionPreview(ctx: BotContext, interaction: ChatInputCommandInteraction, panel: Panel, found: DeductionAnalysis): Promise<void> {
   const now = ctx.now();
   const asker = interaction.user.id;
-  await deliverPreview(ctx, interaction, panel, (where, note) => {
+  await deliverPreview(ctx, interaction, (where, note) => {
     const token = rememberFills({ userId: asker, guildId: panel.guildId, panelId: panel.id, fills: [], deductions: found.fills, where }, now, where === 'here' ? PENDING_TTL_MS : SHARED_TTL_MS);
     return { token, message: { content: deductionPreviewText(panel.airlineName, found, note), components: profitButtons(token, found.fills.length), allowedMentions: noPings } };
   });
 }
 
-/** Show a preview where the panel is set to show it (the reply, the admin's DMs or a channel), falling back to the reply with a line saying why. */
+/** Show a preview in the reply, or in the DMs of whoever asked when the reply cannot hold its buttons. */
 async function deliverPreview(
   ctx: BotContext,
   interaction: ChatInputCommandInteraction,
-  panel: Panel,
   make: (where: ProfitSendTo, note: string) => { token: string; message: { content: string; components: ActionRowBuilder<MessageActionRowComponentBuilder>[]; allowedMentions: typeof noPings } },
 ): Promise<void> {
-  const asker = interaction.user.id;
   let instead = '';
-  if (panel.profitSendTo === 'channel' && panel.profitChannelId) {
-    const channelId = panel.profitChannelId;
-    const who = panel.profitRoleId ? `The admin who asked (<@${asker}>), or anyone with <@&${panel.profitRoleId}>, can press **Write**.` : `Only the admin who asked (<@${asker}>) can press **Write**.`;
-    const { token, message } = make('channel', who);
-    try {
-      const channel = await interaction.guild?.channels.fetch(channelId).catch(() => null);
-      if (!channel || !channel.isSendable()) throw new UserError("I can't post in that channel any more");
-      const sent = await channel.send(message);
-      await interaction.editReply({
-        content: `📣 I posted the preview in <#${channelId}> (https://discord.com/channels/${panel.guildId}/${channelId}/${sent.id}). Nothing is written until someone who may presses **Write** there${panel.profitRoleId ? `: you, or a member of <@&${panel.profitRoleId}>` : ''}.`,
-        allowedMentions: noPings,
-      });
-      return;
-    } catch (e) {
-      pending.delete(token);
-      if (!(e instanceof UserError)) ctx.log.warn(`Could not post the profit preview in ${channelId}`, e);
-      instead = `⚠️ I couldn't post it in <#${channelId}> (${e instanceof UserError ? e.message : whyNot(e, 'channel')}), so it is here instead, for you alone.`;
-    }
-  } else if (panel.profitSendTo === 'dm') {
+  if ((interaction as { previewTo?: 'dm' }).previewTo === 'dm') {
     const { token, message } = make('dm', '');
     try {
       await interaction.user.send(message);
-      await interaction.editReply({ content: '📬 I sent the preview to your DMs. Nothing is written until you press **Write** there.', allowedMentions: noPings });
+      await interaction.editReply({ content: '📬 I sent the preview to your Discord direct messages. Nothing is written until you press **Write** there.', allowedMentions: noPings });
       return;
     } catch (e) {
       pending.delete(token);
       if (!isDmClosed(e)) ctx.log.warn('Could not DM the profit preview', e);
-      instead = `⚠️ I couldn't send it to your DMs (${whyNot(e, 'dm')}), so it is here instead.`;
+      instead = `⚠️ I couldn't send it to your DMs (${isDmClosed(e) ? 'your DMs from this server are closed' : 'something went wrong, it is in my log'}), so it is here instead.`;
     }
   }
   const { message } = make('here', instead);
@@ -465,26 +376,25 @@ const REASON_TEXT: Record<string, string> = {
 };
 
 /**
- * May this person press the buttons of a preview? The admin who asked, as long as they are still one, and members of the panel's
- * confirming role (when it has one). In a DM nobody but the admin it was sent to is there, so that is looked up in the server instead.
+ * May this person press this button? Anyone allowed to do the task for that airline, as things stand now. In a DM nobody but the person it was sent
+ * to is there, and who they are in the server is asked of Discord.
  */
-export async function mayConfirm(interaction: ButtonInteraction | ModalSubmitInteraction | StringSelectMenuInteraction, wanted: { userId: string; guildId: string }, roleId: string | null): Promise<boolean> {
+export async function mayConfirm(ctx: BotContext, interaction: ButtonInteraction | ModalSubmitInteraction | StringSelectMenuInteraction, wanted: { userId: string; guildId: string; panelId?: number }, task: TaskId): Promise<boolean> {
   if (interaction.guildId === null) {
     if (interaction.user.id !== wanted.userId) return false;
     try {
       const guild = await interaction.client.guilds.fetch(wanted.guildId);
       const member = await guild.members.fetch({ user: wanted.userId, force: true }); // who may write to the airline's sheet is asked of Discord, not read from an old copy
-      return member.permissions.has(PermissionFlagsBits.ManageGuild) || (roleId !== null && member.roles.cache.has(roleId));
+      return mayDo(ctx.store, wanted.guildId, { admin: member.permissions.has(PermissionFlagsBits.ManageGuild), hasRole: (id) => member.roles.cache.has(id) }, task, wanted.panelId);
     } catch {
       return false; // no longer in the server, or the bot no longer is
     }
   }
   if (interaction.guildId !== wanted.guildId) return false;
-  if (interaction.user.id === wanted.userId && isAdmin(interaction)) return true;
-  return roleId !== null && memberHasAnyRole(interaction, [roleId]);
+  return mayDo(ctx.store, wanted.guildId, standingOfInteraction(interaction), task, wanted.panelId);
 }
 
-/** The buttons of the preview: `profit:go:<token>` writes it, `profit:no:<token>` drops it. Only the admin who asked, or a member of the confirming role, can press them. */
+/** The buttons of the preview: `profit:go:<token>` writes it, `profit:no:<token>` drops it. Only someone allowed to add profit and pay for that airline can press them. */
 export const profitHandler: ComponentHandler = {
   prefix: 'profit',
   async handle(ctx, interaction) {
@@ -494,13 +404,12 @@ export const profitHandler: ComponentHandler = {
     const now = ctx.now();
     if (!wanted || wanted.expiresAt < now || (way !== 'go' && way !== 'no')) {
       if (token) pending.delete(token);
-      await interaction.update({ content: 'That preview has expired or was already used, and nothing was written. Run the **Fill** action of the **Profit and pay** tab on the settings page again to see the cells afresh.', components: [], allowedMentions: noPings });
+      await interaction.update({ content: 'That preview has expired or was already used, and nothing was written. Make a new preview to see the cells again.', components: [], allowedMentions: noPings });
       return;
     }
-    // The role is read now and not when the preview was made, so changing it takes effect on previews that are already up.
-    const roleId = ctx.store.getPanel(wanted.panelId)?.profitRoleId ?? null;
-    if (!(await mayConfirm(interaction, wanted, roleId))) {
-      await interaction.reply({ content: `Only the admin who asked for this${roleId ? `, or a member of <@&${roleId}>,` : ''} can confirm it.`, flags: MessageFlags.Ephemeral, allowedMentions: noPings });
+    // Read now and not when the preview was made, so unticking a box takes effect on previews that are already open.
+    if (!(await mayConfirm(ctx, interaction, wanted, 'write'))) {
+      await interaction.reply({ content: "You aren't allowed to add profit and pay for this airline.", flags: MessageFlags.Ephemeral, allowedMentions: noPings });
       return;
     }
     // Nothing is awaited between that check and taking the preview off the list, so when two people press at once only one of them gets it.
@@ -508,14 +417,12 @@ export const profitHandler: ComponentHandler = {
       await interaction.reply({ content: 'Someone else pressed this a moment ago, so nothing more was written.', flags: MessageFlags.Ephemeral, allowedMentions: noPings });
       return;
     }
-    // In a channel it matters who did it, since it may not be the admin who asked. Anywhere else it can only be them.
-    const by = wanted.where === 'channel' ? ` Pressed by <@${interaction.user.id}>.` : '';
     if (way === 'no') {
-      await interaction.update({ content: `Cancelled. Nothing was written to the sheet.${by}`, components: [], allowedMentions: noPings });
+      await interaction.update({ content: 'Cancelled. Nothing was written to the sheet.', components: [], allowedMentions: noPings });
       return;
     }
 
-    await interaction.deferUpdate();
+    await answerOrPutBack(() => interaction.deferUpdate(), () => pending.set(token as string, wanted));
     const panel = ctx.store.getPanel(wanted.panelId);
     if (!panel || !ctx.writeback || !ctx.writeback.enabledFor(panel)) {
       await interaction.editReply({ content: "I can't write to that sheet any more (the panel is gone, or writing to it was switched off), so nothing was written.", components: [], allowedMentions: noPings });
@@ -532,7 +439,6 @@ export const profitHandler: ComponentHandler = {
         const text = [
           `✅ Wrote **${done.written.length}** Safety Deductions cell${done.written.length === 1 ? '' : 's'} in the sheet at ${ts(now, 't')}${done.written.length > 0 ? `: ${done.written.slice(0, 12).map((w) => w.cell).join(', ')}${done.written.length > 12 ? '…' : ''}` : '.'}`,
           ...(done.skipped.length > 0 ? [`Left alone, because they changed since the preview: ${[...left].map(([r, n]) => `${n} (${REASON_TEXT[r] ?? r})`).join('; ')}.`] : []),
-          ...(by ? [by.trim()] : []),
         ];
         await interaction.editReply({ content: text.join('\n'), components: [], allowedMentions: noPings });
         return;
@@ -549,12 +455,11 @@ export const profitHandler: ComponentHandler = {
         ...(result.deductionLeft > 0 ? [`Left alone: **${result.deductionLeft}** Safety Deductions cell${result.deductionLeft === 1 ? '' : 's'} could not be written (${result.deductionLeft === 1 ? 'it has' : 'they have'} something in ${result.deductionLeft === 1 ? 'it' : 'them'}, the Pilot Pay beside ${result.deductionLeft === 1 ? 'it has' : 'them has'} a pay, or the column is gone).`] : []),
         ...(result.payLeft > 0 ? [`Left alone: **${result.payLeft}** Pilot Pay cell${result.payLeft === 1 ? '' : 's'} had something in ${result.payLeft === 1 ? 'it' : 'them'} by then.`] : []),
         ...(result.skipped.length > 0 ? [`Left alone, because they changed since the preview: ${[...skipped].map(([r, n]) => `${n} (${REASON_TEXT[r] ?? r})`).join('; ')}.`] : []),
-        ...(by ? [by.trim()] : []),
       ];
       await interaction.editReply({ content: lines.join('\n'), components: [], allowedMentions: noPings });
     } catch (e) {
       if (!(e instanceof WriteBackError)) throw e;
-      await interaction.editReply({ content: `I couldn't write to the sheet, so nothing was written: ${e.message}${by}`, components: [], allowedMentions: noPings });
+      await interaction.editReply({ content: `I couldn't write to the sheet, so nothing was written: ${e.message}`, components: [], allowedMentions: noPings });
     }
   },
 };

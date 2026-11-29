@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { z } from 'zod';
 import { dailyHours, type Config } from '../config.js';
@@ -7,6 +7,7 @@ import { normalizeFsHubToken } from '../fshub/client.js';
 import { parseServiceAccount } from '../google/serviceAccount.js';
 import { BUILT_IN_NOTE_USER, validNoteUser } from '../util/builtInNote.js';
 import type { HostPaths } from './paths.js';
+import { replaceFile } from '../util/files.js';
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
@@ -17,6 +18,8 @@ export interface HostSettings {
   /** Whether to look on GitHub once a day for a newer version of this app (and say so if there is one). */
   checkForUpdates: boolean;
   logLevel: LogLevel;
+  /** False when the owner has switched the daily backup of the database off. Absent (and not written) otherwise: it is on. */
+  dailyBackup?: boolean;
   /**
    * Optional: the host's FsHub personal access token. With it the bot checks the pilot IDs people type and
    * can read an airline's FsHub roster. Empty means the bot never contacts FsHub. (Older versions kept a
@@ -61,6 +64,7 @@ const FileSchema = z.object({
   discordToken: z.string().default('').catch(''),
   checkForUpdates: z.boolean().default(true).catch(true),
   logLevel: z.enum(['debug', 'info', 'warn', 'error']).default('info').catch('info'),
+  dailyBackup: z.boolean().default(true).catch(true),
   fshubAccessToken: z.string().default('').catch(''),
   dailyNoteUserId: z.string().default('').catch(''),
   dailyNoteFromHour: z.number().int().min(0).max(23).default(14).catch(14),
@@ -125,6 +129,7 @@ export function loadSettings(paths: HostPaths): HostSettings {
     discordToken: normalizeToken(parsed.discordToken),
     checkForUpdates: parsed.checkForUpdates,
     logLevel: parsed.logLevel,
+    ...(parsed.dailyBackup ? {} : { dailyBackup: false }),
     fshubAccessToken: normalizeFsHubToken(parsed.fshubAccessToken),
     ...(/^\d{15,21}$/.test(noteUser) ? { dailyNote: { userId: noteUser, ...dailyHours(parsed.dailyNoteFromHour, parsed.dailyNoteToHour) } } : {}),
     ...(channel || clientId
@@ -154,7 +159,7 @@ function writeAtomic(path: string, text: string): void {
   const tmp = `${path}.tmp`;
   // The mode only matters off Windows; on Windows the folder is already private to the user.
   writeFileSync(tmp, text, { encoding: 'utf8', mode: 0o600 });
-  renameSync(tmp, path);
+  replaceFile(tmp, path);
 }
 
 /**

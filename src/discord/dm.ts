@@ -25,14 +25,15 @@ import { aliasNote, expandAircraftTypes } from '../services/aircraftAliases.js';
 import { availableFor } from '../services/availability.js';
 import { dayCode } from '../services/flightIds.js';
 import { dayLabel, dayOf, MAX_SEARCH_RESULTS, parseAircraftTypes, parseAirportCodes, parseSearchDate, type SearchDay } from '../services/search.js';
+import { RETRY_PROMISE, worthRetrying } from '../services/sheetRetries.js';
 import { WriteBackError } from '../services/writeback.js';
-import { legList, legText, mention, plainText, routeText, truncate, ts } from '../util/format.js';
+import { aside, legList, legText, mention, plainText, routeText, truncate, ts } from '../util/format.js';
 import type { BotContext, ComponentHandler, ComponentInteraction } from './context.js';
 import { bookingAccess, type BookingAccess } from './access.js';
 import { BANKING_REQUEST, maybeTakeToken, showBanking } from './banking.js';
 import { COMMANDS_REQUEST, showCommands } from './commandsList.js';
 import { CONTRIBUTIONS_REQUEST, showContributions } from './contributions.js';
-import { isDmClosed, UserError } from './errors.js';
+import { ALREADY_ANSWERED, discordErrorCode, isDmClosed, UserError } from './errors.js';
 import { memberHasRole } from './guard.js';
 import { handleGridAction } from './gridHandlers.js';
 import { MAX_FOLLOWERS } from './panel.js';
@@ -40,6 +41,7 @@ import { avatarIdsOf, flightFacts, noPings, jobBlock, searchEmbeds, stampFiles }
 import { MONITOR_REQUEST, showMonitor } from './monitor.js';
 import { NOTICES_REQUEST, showNotices } from './notices.js';
 import { METAR_REQUEST, showMetar } from './weather.js';
+import { since } from '../util/clock.js';
 
 /** How long a Reserve conversation stays open. */
 export const SESSION_TTL_MS = 10 * 60_000;
@@ -171,7 +173,7 @@ async function reserveFor(ctx: BotContext, user: Person, jobId: number, legNos: 
     case 'undone':
       return `⚠️ ${sheet.message} So I haven't reserved **${code}** for you.`;
     case 'unreachable':
-      return `${outcomeText(res)}\n⚠️ I couldn't update the airline's sheet (${sheet.message}), so it doesn't show your name yet. Please ask a manager to add you to **${code}** there.`;
+      return `${outcomeText(res)}\n⚠️ ${sheet.retrying ? `I couldn't make sure the airline's sheet was updated (${aside(sheet.message)}), so it may not show your name yet. ${RETRY_PROMISE}` : `I couldn't update the airline's sheet (${aside(sheet.message)}), so it doesn't show your name yet. Please ask a manager to add you to **${code}** there.`}`;
     case 'written':
       return `${outcomeText(res)}\n📝 I've put **${plainText(sheet.name)}** against it in the airline's sheet. Not how you appear there? Reply \`name <your name>\` and I'll use that from now on.`;
   }
@@ -182,7 +184,7 @@ type SheetResult =
   | { kind: 'none' } // the sheet is not involved (no write-back, several legs), or nothing was reserved
   | { kind: 'written'; name: string } // the person's name is against the flight there
   | { kind: 'undone'; message: string } // the sheet already names someone else, or shows the flight finished: the reservation was undone
-  | { kind: 'unreachable'; message: string }; // the sheet could not be written to: the reservation stands
+  | { kind: 'unreachable'; message: string; retrying: boolean }; // the sheet could not be written to: the reservation stands, and (when `retrying`) it is tried again
 
 /** Reserve the legs, and put the pilot's name in the airline's sheet where that is kept (see `reserveFor`). */
 async function reserveAndClaim(ctx: BotContext, user: Person, jobId: number, legNos: number[]): Promise<{ res: ReserveResult; sheet: SheetResult }> {
@@ -210,13 +212,16 @@ async function reserveAndClaim(ctx: BotContext, user: Person, jobId: number, leg
       return { res, sheet: { kind: 'undone', message: e.message } };
     }
     ctx.log.warn(`Could not write ${job.code} to the sheet: ${e.message}`);
-    return { res, sheet: { kind: 'unreachable', message: e.message } };
+    const retrying = ctx.sheetRetries !== undefined && worthRetrying(e);
+    if (retrying) ctx.sheetRetries!.later({ panelId: panel.id, kind: 'claim', jobId: job.id, discordId: user.id, sourceKey: job.sourceKey, code: job.code, name });
+    return { res, sheet: { kind: 'unreachable', message: e.message, retrying } };
   }
   return { res, sheet: { kind: 'written', name } };
 }
 
 /** After legs are given back: take the name the bot wrote off the sheet. Best effort; the sheet is the airline's, so failures are only noted. */
-async function clearFromSheet(ctx: BotContext, panelId: number, jobId: number, sourceKey: string, name: string): Promise<'cleared' | 'left' | 'failed'> {
+async function clearFromSheet(ctx: BotContext, discordId: string, panelId: number, w: { jobId: number; sourceKey: string; name: string; code: string }): Promise<'cleared' | 'left' | 'failed' | 'retrying'> {
+  const { jobId, sourceKey, name } = w;
   const panel = ctx.store.getPanel(panelId);
   if (!panel || !ctx.writeback?.enabledFor(panel)) return 'left';
   try {
@@ -225,7 +230,9 @@ async function clearFromSheet(ctx: BotContext, panelId: number, jobId: number, s
     return 'cleared';
   } catch (e) {
     ctx.log.warn(`Could not take ${name} off the sheet: ${e instanceof Error ? e.message : e}`);
-    return 'failed';
+    if (!ctx.sheetRetries || !worthRetrying(e)) return 'failed';
+    ctx.sheetRetries.later({ panelId, kind: 'unclaim', jobId, discordId, sourceKey, code: w.code, name });
+    return 'retrying';
   }
 }
 
@@ -261,8 +268,25 @@ const noSuchPilotText = (id: number) =>
 /** "**1234** (Name on FsHub)" or just "**1234**". */
 export const pilotLabel = (id: number, name: string | null) => (name ? `**${id}** (${plainText(truncate(name, 40))} on FsHub)` : `**${id}**`);
 
-/** `fshub <ID or link>` in a DM: the pilot's FsHub pilot ID, shown beside their name on the flights they hold. */
-async function setPilotIdFromDm(ctx: BotContext, user: Person & { send: Message['author']['send'] }, raw: string): Promise<void> {
+/**
+ * The conversation that asked for a FsHub pilot ID has it: on to the flight. `intro` is anything still to be said about the ID. A flight asked
+ * for before the ID was given is dealt with now rather than asked for again.
+ */
+async function carryOnAfterPilotId(ctx: BotContext, user: Message['author'], session: DmSession, panel: Panel, intro: string | null): Promise<void> {
+  const asked = session.pendingText;
+  const next = { ...session, step: 'await_code' as const, attempts: 0, pendingText: null, expiresAt: ctx.now() + SESSION_TTL_MS };
+  ctx.store.upsertSession(next);
+  if (asked) {
+    if (intro) await say(user, intro);
+    await handleCode(ctx, user, next, panel, asked);
+    return;
+  }
+  const question = session.purpose === 'backup' ? askBackupCodeText(ctx, panel, user.id) : askCodeText(ctx, panel);
+  await say(user, intro ? `${intro}\n\n${question}` : question);
+}
+
+/** `fshub <ID or link>` in a DM: the pilot's FsHub pilot ID, shown beside their name on the flights they hold. True when one was saved. */
+async function setPilotIdFromDm(ctx: BotContext, user: Person & { send: Message['author']['send'] }, raw: string): Promise<boolean> {
   const id = parsePilotId(raw);
   if (id === null) {
     const current = ctx.store.getPilotId(user.id);
@@ -270,16 +294,17 @@ async function setPilotIdFromDm(ctx: BotContext, user: Person & { send: Message[
       user,
       `Tell me your FsHub pilot ID like this: \`fshub 1234\`. It is the number in your profile address, fshub.io/pilot/**1234**/overview.${current !== null ? ` I currently have **${current}** for you.` : ''}`,
     );
-    return;
+    return false;
   }
   const check = await checkPilotId(ctx, id);
   if (check.status === 'missing') {
     await say(user, `${noSuchPilotText(id)} I haven't changed anything.`);
-    return;
+    return false;
   }
   const name = check.status === 'found' ? check.name : null;
   rememberPilotId(ctx, user.id, id, name);
   await say(user, `Okay, your FsHub pilot ID is ${pilotLabel(id, name)}. It shows next to your name on your flights.${name ? ' Not you? Send `fshub <your ID>` with the right one.' : ''}`);
+  return true;
 }
 
 /** `name <something>` in a DM: what the pilot is called in airline sheets from now on. Names already written there are changed too. */
@@ -296,6 +321,7 @@ async function renamePilot(ctx: BotContext, user: Person & { send: Message['auth
   ctx.store.setPilotName(user.id, name, ctx.now());
   let moved = 0;
   let failed = 0;
+  let later = 0;
   for (const r of ctx.store.listSheetReservationsByUser(user.id)) {
     const panel = ctx.store.getPanel(r.panelId);
     if (sameName(r.sheetName, name) || !panel || !ctx.writeback?.enabledFor(panel)) continue;
@@ -307,8 +333,11 @@ async function renamePilot(ctx: BotContext, user: Person & { send: Message['auth
         moved++;
       }
     } catch (e) {
-      failed++;
       ctx.log.warn(`Could not rename ${r.sheetName} in the sheet: ${e instanceof Error ? e.message : e}`);
+      if (ctx.sheetRetries && worthRetrying(e)) {
+        later++;
+        ctx.sheetRetries.later({ panelId: r.panelId, kind: 'rename', jobId: r.jobId, discordId: user.id, sourceKey: r.sourceKey, code: ctx.store.getJob(r.jobId)?.code ?? r.sourceKey, name, oldName: r.sheetName });
+      } else failed++;
     }
   }
   // The same for the flights they stand by as backup for, where their name is in the Backup Pilot cell.
@@ -321,8 +350,11 @@ async function renamePilot(ctx: BotContext, user: Person & { send: Message['auth
         moved++;
       }
     } catch (e) {
-      failed++;
       ctx.log.warn(`Could not rename ${b.sheetName} as a backup in the sheet: ${e instanceof Error ? e.message : e}`);
+      if (ctx.sheetRetries && worthRetrying(e)) {
+        later++;
+        ctx.sheetRetries.later({ panelId: b.panelId, kind: 'rename-backup', jobId: b.jobId, discordId: user.id, sourceKey: b.sourceKey, code: ctx.store.getJob(b.jobId)?.code ?? b.sourceKey, name, oldName: b.sheetName });
+      } else failed++;
     }
   }
   await say(
@@ -330,6 +362,7 @@ async function renamePilot(ctx: BotContext, user: Person & { send: Message['auth
     [
       `Okay, I'll call you **${plainText(name)}** in airline sheets from now on.`,
       moved > 0 ? `I've changed it on ${moved} flight${moved === 1 ? '' : 's'} you already had in the sheet.` : '',
+      later > 0 ? `⚠️ I couldn't change it on ${later} flight${later === 1 ? '' : 's'} yet. ${RETRY_PROMISE}` : '',
       failed > 0 ? `⚠️ I couldn't change it on ${failed} flight${failed === 1 ? '' : 's'}; please ask a manager.` : '',
     ]
       .filter(Boolean)
@@ -430,7 +463,7 @@ function myFlightsMessage(ctx: BotContext, panel: Panel, userId: string): { cont
     .setMaxValues(Math.min(options.length, 25))
     .addOptions(options.slice(0, 25));
   return {
-    content: `**Your flights**\n${kept.join('\n')}${more > 0 ? `\n…and ${more} more.` : ''}\n\n${seen.size > 0 ? 'FsHub shows you have flown some of these: press **Complete** under the panel to mark them done. ' : ''}Pick any you can no longer fly to give them back.`,
+    content: `**Your flights**\n${kept.join('\n')}${more > 0 ? `\n…and ${more} more.` : ''}\n\n${seen.size > 0 ? 'FsHub shows you have flown some of these: press **Complete** under the panel to mark them done. ' : ''}Pick any you can no longer fly to give them back.${options.length > 25 ? ' The drop-down holds 25 at a time: for the others, open this list again afterwards.' : ''}`,
     components: [new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(menu)],
   };
 }
@@ -628,7 +661,7 @@ async function backUpFlight(ctx: BotContext, user: Message['author'], session: D
     sheet.kind === 'written'
       ? `\n📝 I've put **${plainText(sheet.name)}** as the backup in the airline's sheet. Not how you appear there? Reply \`name <your name>\` and I'll use that from now on.`
       : sheet.kind === 'unreachable'
-        ? `\n⚠️ I couldn't update the airline's sheet (${sheet.message}), so it doesn't show you as the backup yet. Please ask a manager to add you to the *Backup Pilot* cell for **${done.job.code}** there.`
+        ? `\n⚠️ ${sheet.retrying ? `I couldn't make sure the airline's sheet was updated (${aside(sheet.message)}), so it may not show you as the backup yet. ${RETRY_PROMISE}` : `I couldn't update the airline's sheet (${aside(sheet.message)}), so it doesn't show you as the backup yet. Please ask a manager to add you to the *Backup Pilot* cell for **${done.job.code}** there.`}`
         : '';
   await say(
     user,
@@ -660,7 +693,9 @@ async function backupToSheet(ctx: BotContext, user: Person, view: JobView): Prom
       return { kind: 'undone', message: e.message };
     }
     ctx.log.warn(`Could not write the backup for ${view.job.code} to the sheet: ${e.message}`);
-    return { kind: 'unreachable', message: e.message };
+    const retrying = ctx.sheetRetries !== undefined && worthRetrying(e);
+    if (retrying) ctx.sheetRetries!.later({ panelId: panel.id, kind: 'claim-backup', jobId: view.job.id, discordId: user.id, sourceKey: view.job.sourceKey, code: view.job.code, name });
+    return { kind: 'unreachable', message: e.message, retrying };
   }
   return { kind: 'written', name };
 }
@@ -740,7 +775,7 @@ async function releaseSelected(ctx: BotContext, interaction: StringSelectMenuInt
   await interaction.deferUpdate();
   const freed: string[] = [];
   const stoodDown: string[] = [];
-  const written: Array<{ jobId: number; sourceKey: string; name: string }> = [];
+  const written: Array<{ jobId: number; sourceKey: string; name: string; code: string }> = [];
   // Which flights had a backup before anything was given back (giving a flight back ends its backup's spot), and which legs went from each.
   const hadBackup = new Set<number>();
   const seen = new Set<number>();
@@ -771,15 +806,17 @@ async function releaseSelected(ctx: BotContext, interaction: StringSelectMenuInt
     if (done.length > 0) {
       givenBack.set(job.id, [...(givenBack.get(job.id) ?? []), ...done]);
       freed.push(`${job.code} leg ${legNo}`);
-      if (name) written.push({ jobId: job.id, sourceKey: job.sourceKey, name });
+      if (name) written.push({ jobId: job.id, sourceKey: job.sourceKey, name, code: job.code });
     }
   }
   // Where the bot had put their name in the airline's sheet, take it off again.
-  const outcomes = await Promise.all(written.map((w) => clearFromSheet(ctx, panelId, w.jobId, w.sourceKey, w.name)));
+  const outcomes = await Promise.all(written.map((w) => clearFromSheet(ctx, interaction.user.id, panelId, w)));
   const note =
     outcomes.includes('failed')
       ? "\n⚠️ I couldn't take your name off the airline's sheet; please ask a manager."
-      : outcomes.includes('cleared')
+      : outcomes.includes('retrying')
+        ? `\n⚠️ I couldn't make sure your name is off the airline's sheet. ${RETRY_PROMISE}`
+        : outcomes.includes('cleared')
         ? "\nI've taken your name off the airline's sheet too."
         : '';
   // A flight given back with nobody standing by for it is open again, and nobody will say so: the pilot who gave it back is asked to tell people.
@@ -911,7 +948,10 @@ async function completeFromFsHub(ctx: BotContext, interaction: ButtonInteraction
       } catch (e) {
         if (!(e instanceof WriteBackError)) throw e;
         ctx.log.warn(`Could not complete ${code} in the sheet: ${e.message}`);
-        lines.push(`⚠️ **${code}** isn't completed: ${e.message}`);
+        // A flight the sheet names for them and nobody holds here is left to the hourly check, which looks again by itself.
+        const later = sheetName === null && ctx.sheetRetries !== undefined && worthRetrying(e);
+        if (later) ctx.sheetRetries!.later({ panelId: current.id, kind: 'complete', jobId: view.job.id, discordId: user.id, sourceKey: view.job.sourceKey, code, name: pilotNameFor(ctx, user), flights: [...legs.values()].map((f) => f.flightId) });
+        lines.push(`⚠️ **${code}** isn't completed${later ? ' yet' : ''}: ${e.message}${later ? ` ${RETRY_PROMISE}` : ''}`);
         continue;
       }
     } else if (current.sheetId) {
@@ -964,7 +1004,7 @@ async function startCompletion(ctx: BotContext, interaction: ButtonInteraction, 
     .setMaxValues(Math.min(flights.length, MAX_COMPLETE_AT_ONCE))
     .addOptions(flights.slice(0, 25).map((v) => ({ label: truncate(`${v.job.code} · ${routeText(v.legs)}`, 100), value: String(v.job.id) })));
   await interaction.editReply({
-    content: `**Which flights have you flown?** Pick them, then confirm.${panel.sheetId ? " I'll tick them off in the airline's sheet." : ''}`,
+    content: `**Which flights have you flown?** Pick them, then confirm.${panel.sheetId ? " I'll tick them off in the airline's sheet." : ''}${flights.length > 25 ? ` The list holds 25 of your ${flights.length} flights. For the others, press **Complete** again after these.` : ''}`,
     components: [new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(menu)],
     allowedMentions: noPings,
   });
@@ -1029,7 +1069,9 @@ async function finishCompletion(ctx: BotContext, interaction: ButtonInteraction,
       } catch (e) {
         if (!(e instanceof WriteBackError)) throw e;
         ctx.log.warn(`Could not complete ${code} in the sheet: ${e.message}`);
-        lines.push(`⚠️ **${code}** isn't completed: ${e.message}`);
+        const later = ctx.sheetRetries !== undefined && worthRetrying(e);
+        if (later) ctx.sheetRetries!.later({ panelId: panel.id, kind: 'complete', jobId: id, discordId: user.id, sourceKey: view.job.sourceKey, code, name: pilotNameFor(ctx, user) });
+        lines.push(`⚠️ **${code}** isn't completed${later ? ' yet' : ''}: ${e.message}${later ? ` ${RETRY_PROMISE}` : ''}`);
         continue;
       }
     }
@@ -1144,9 +1186,15 @@ async function handleDm(ctx: BotContext, message: Message): Promise<void> {
   }
 
   // `fshub 1234`: the pilot's FsHub pilot ID. Also works whether or not a conversation is open.
-  const fshub = /^fshub(?:\s+(.*))?$/is.exec(text);
+  const fshub = /^\/?fshub(?:\s+(.*))?$/is.exec(text);
   if (fshub) {
-    await setPilotIdFromDm(ctx, user, fshub[1] ?? '');
+    const saved = await setPilotIdFromDm(ctx, user, fshub[1] ?? '');
+    // A flight asked for before the ID was known was promised: with the ID in hand it is dealt with now.
+    const waiting = saved ? ctx.store.getSession(user.id, ctx.now()) : null;
+    if (waiting?.step === 'await_pilot' && waiting.pendingText) {
+      const panel = ctx.store.getPanel(waiting.panelId);
+      if (panel) await carryOnAfterPilotId(ctx, user, waiting, panel, null);
+    }
     return;
   }
 
@@ -1160,7 +1208,7 @@ async function handleDm(ctx: BotContext, message: Message): Promise<void> {
 
   if (!session) {
     const last = lastHint.get(user.id);
-    if (last === undefined || now - last >= HINT_COOLDOWN_MS) {
+    if (last === undefined || since(last, now) >= HINT_COOLDOWN_MS) {
       lastHint.set(user.id, now);
       // Forget people whose cooldown is over, so the map can't grow for ever with everyone who has ever messaged the bot.
       if (lastHint.size > 5000) for (const [k, t] of lastHint) if (now - t >= HINT_COOLDOWN_MS) lastHint.delete(k);
@@ -1184,6 +1232,13 @@ async function handleDm(ctx: BotContext, message: Message): Promise<void> {
 
   if (session.step === 'await_pilot') {
     const id = parsePilotId(text);
+    if (id === null && ctx.store.getPilotId(user.id) !== null) {
+      // The number came another way since it was asked for (`fshub 1234`), so this is already the answer to the next question: the flight.
+      const next = { ...session, step: 'await_code' as const, attempts: 0, pendingText: null, expiresAt: now + SESSION_TTL_MS };
+      ctx.store.upsertSession(next);
+      await handleCode(ctx, user, next, panel, text);
+      return;
+    }
     if (id === null) {
       const attempts = session.attempts + 1;
       if (attempts >= MAX_ATTEMPTS) {
@@ -1210,16 +1265,7 @@ async function handleDm(ctx: BotContext, message: Message): Promise<void> {
     const name = check.status === 'found' ? check.name : null;
     rememberPilotId(ctx, user.id, id, name);
     const thanks = `Thanks, I've saved your FsHub pilot ID as ${pilotLabel(id, name)}.${name ? ' If that isn\'t you, send `fshub <your ID>` with the right one.' : ''}`;
-    // Asked for a flight before giving it: do that now rather than asking again.
-    const asked = session.pendingText;
-    const next = { ...session, step: 'await_code' as const, attempts: 0, pendingText: null, expiresAt: now + SESSION_TTL_MS };
-    ctx.store.upsertSession(next);
-    if (asked) {
-      await say(user, thanks);
-      await handleCode(ctx, user, next, panel, asked);
-      return;
-    }
-    await say(user, `${thanks}\n\n${session.purpose === 'backup' ? askBackupCodeText(ctx, panel, user.id) : askCodeText(ctx, panel)}`);
+    await carryOnAfterPilotId(ctx, user, session, panel, thanks);
     return;
   }
 
@@ -1310,6 +1356,11 @@ async function handleCode(ctx: BotContext, user: Message['author'], session: DmS
       return;
     }
     ctx.store.upsertSession({ ...session, jobId: null, attempts, expiresAt: now + SESSION_TTL_MS });
+    const letters = needsLetters(ctx, [panel], unknownIn(ctx, panel, text));
+    if (letters) {
+      await say(user, `${letters} Try again, or say \`cancel\`.`);
+      return;
+    }
     await say(user, `I can't find an open flight with the ID \`${truncate(text, 40)}\`. IDs look like \`${session.purpose === 'backup' ? exampleBackupId(ctx, panel, user.id) : exampleId(ctx, panel)}\` and are listed on the panel. Try again, or say \`cancel\`.`);
     return;
   }
@@ -1507,7 +1558,12 @@ async function startDirect(ctx: BotContext, message: Message, req: DirectRequest
   const stand = req.purpose === 'backup';
   if (req.ids && named.length === 0) {
     const panel = open[0]!.panel;
-    const missed = ctx.jobs.findSeveral(panel, text).items.flatMap((i) => (i.kind === 'unknown' ? [i.typed] : []));
+    const missed = unknownIn(ctx, panel, text);
+    const letters = needsLetters(ctx, open.map((o) => o.panel), missed);
+    if (letters) {
+      await say(user, letters);
+      return true;
+    }
     await say(user, `I can't find an open flight with the ${missed.length === 1 ? 'ID' : 'IDs'} ${typedList(missed.length > 0 ? missed : [truncate(text, 40)])}. IDs look like \`${stand ? exampleBackupId(ctx, panel, user.id) : exampleId(ctx, panel)}\` and are listed on the panel.`);
     return true;
   }
@@ -1579,6 +1635,18 @@ async function proceedWithJob(
   );
 }
 
+/** Said when numbers were sent without the letters of their callsign; null when that isn't what happened. */
+function needsLetters(ctx: BotContext, panels: Panel[], typed: string[]): string | null {
+  const lines = typed.flatMap((t) => {
+    const calls = [...new Set(panels.flatMap((p) => ctx.jobs.callsignsFor(p, t)))].slice(0, 3);
+    return calls.length > 0 ? [`\`${t}\` needs the letters in front of it: send ${calls.map((c) => `\`${c}\``).join(' or ')}.`] : [];
+  });
+  return lines.length > 0 ? lines.join('\n') : null;
+}
+
+/** The IDs in a message that name no open flight of a panel. */
+const unknownIn = (ctx: BotContext, panel: Panel, text: string): string[] => ctx.jobs.findSeveral(panel, text).items.flatMap((i) => (i.kind === 'unknown' ? [i.typed] : []));
+
 /** IDs the person typed, as they are shown back: `A`, `B`, `C`. */
 const typedList = (typed: string[]): string => typed.map((t) => `\`${t}\``).join(', ');
 
@@ -1600,7 +1668,10 @@ async function reserveSeveral(ctx: BotContext, user: Message['author'], session:
 
   // What can't be used, said once each: IDs that are not open flights, flights too far ahead to book, and what was too much for one message.
   const unusable: string[] = [];
-  if (unknown.length > 0) unusable.push(`❓ I can't find ${unknown.length === 1 ? 'an open flight with the ID' : 'open flights with the IDs'} ${typedList(unknown)}.`);
+  const bare = needsLetters(ctx, [panel], unknown);
+  if (bare) unusable.push(`❓ ${bare}`);
+  const others = unknown.filter((t) => ctx.jobs.callsignsFor(panel, t).length === 0);
+  if (others.length > 0) unusable.push(`❓ I can't find ${others.length === 1 ? 'an open flight with the ID' : 'open flights with the IDs'} ${typedList(others)}.`);
   if (beyond.length > 0) unusable.push(beyondDaysManyText(panel.showDays, beyond.map((v) => v.job.code)));
   // A number flown on more than one day is not guessed at in a batch: it is said, and the person sends it on its own to be asked which day.
   for (const n of several) {
@@ -1639,7 +1710,7 @@ async function reserveSeveral(ctx: BotContext, user: Message['author'], session:
   let alreadyMineAny = false;
   let sheetName = '';
   const written: string[] = [];
-  const unreachable = new Map<string, string[]>();
+  const unreachable = new Map<string, { codes: string[]; retrying: boolean }>();
   for (const view of singles) {
     const code = view.job.code;
     try {
@@ -1655,7 +1726,7 @@ async function reserveSeveral(ctx: BotContext, user: Message['author'], session:
         sheetName = sheet.name;
         written.push(code);
       } else if (sheet.kind === 'unreachable') {
-        unreachable.set(sheet.message, [...(unreachable.get(sheet.message) ?? []), code]);
+        unreachable.set(sheet.message, { codes: [...(unreachable.get(sheet.message)?.codes ?? []), code], retrying: sheet.retrying });
       }
     } catch (e) {
       if (e instanceof JobError) {
@@ -1674,8 +1745,13 @@ async function reserveSeveral(ctx: BotContext, user: Message['author'], session:
       `📝 I've put **${plainText(sheetName)}** against ${written.length === 1 ? `**${written[0]}**` : `${written.length} of them`} in the airline's sheet. Not how you appear there? Reply \`name <your name>\` and I'll use that from now on.`,
     );
   }
-  for (const [message, codes] of unreachable) {
-    lines.push(`⚠️ I couldn't update the airline's sheet (${message}), so it doesn't show your name on ${andList(codes.map((c) => `**${c}**`))} yet. Please ask a manager to add you to ${codes.length === 1 ? 'it' : 'them'} there.`);
+  for (const [message, { codes, retrying }] of unreachable) {
+    const named = andList(codes.map((c) => `**${c}**`));
+    lines.push(
+      retrying
+        ? `⚠️ I couldn't make sure the airline's sheet was updated (${aside(message)}), so it may not show your name on ${named} yet. ${RETRY_PROMISE}`
+        : `⚠️ I couldn't update the airline's sheet (${message}), so it doesn't show your name on ${named} yet. Please ask a manager to add you to ${codes.length === 1 ? 'it' : 'them'} there.`,
+    );
   }
 
   const notes = [...unusable];
@@ -1716,9 +1792,18 @@ async function handleDmComponent(ctx: BotContext, interaction: ButtonInteraction
 /**
  * Reserve and answer the button press with the outcome. Buttons only appear for flights with several
  * legs, and the sheet is only written for one-leg flights, so this never waits on Google.
+ * (The one place that acts before answering: it has nothing slow to wait for.)
  */
 async function reserveAndUpdate(ctx: BotContext, interaction: ButtonInteraction | StringSelectMenuInteraction, view: JobView, legNos: number[]): Promise<void> {
-  await interaction.update({ content: await reserveFor(ctx, interaction.user, view.job.id, legNos), components: [], allowedMentions: noPings });
+  const outcome = await reserveFor(ctx, interaction.user, view.job.id, legNos);
+  try {
+    await interaction.update({ content: outcome, components: [], allowedMentions: noPings });
+  } catch (e) {
+    if (discordErrorCode(e) === ALREADY_ANSWERED) throw e;
+    // The flight is reserved whatever became of the press, so they are told that in a message, not that something went wrong.
+    ctx.log.warn('Could not answer a press with the outcome of a reservation; sending it as a message', e);
+    await say(interaction.user, outcome);
+  }
 }
 
 async function handleDmAction(ctx: BotContext, interaction: ButtonInteraction | StringSelectMenuInteraction): Promise<void> {

@@ -1,7 +1,8 @@
-import { ChannelType, type ChatInputCommandInteraction, type Guild, type User } from 'discord.js';
+import { ChannelType, type Guild, type User } from 'discord.js';
 import { MAX_IMPORT_BYTES } from '../jobs/import.js';
 import type { Panel } from '../db/store.js';
 import { setupCommand } from './commands/setup.js';
+import { commandInteraction } from './commandRun.js';
 import type { BotContext } from './context.js';
 import { describeError, UserError } from './errors.js';
 
@@ -216,16 +217,6 @@ const META: Record<string, Meta> = {
     intro: "Sets a pilot's FsHub pilot ID for them (to fix a wrong one). The pilot is told in a private message that the server's owner did it. Both boxes are needed.",
     labels: { user: "Pilot's Discord user ID", id: 'FsHub pilot ID or profile link' },
   },
-  'refresh-roles': {
-    label: 'Staff roles',
-    group: 'Pilots and FsHub',
-    scope: 'server',
-    status: 'self',
-    submit: 'Save (empty: nothing changes)',
-    intro: "The roles whose members may run /setup refresh and /setup id-add in Discord, and nothing else. Choose a role and the mode: Add the role (also when the mode is left empty), Remove the role, or Clear every role (then leave the role empty). With both empty, nothing is changed.",
-    labels: { role: 'Role', mode: 'What to do' },
-    blanks: { mode: 'Add the role (if a role is chosen)' },
-  },
   reminders: {
     label: 'Reminders',
     group: 'Pilots and FsHub',
@@ -240,23 +231,12 @@ const META: Record<string, Meta> = {
     label: 'Profit and pay',
     group: 'Pay and safety',
     scope: 'airline',
-    status: 'self',
+    status: 'none',
     submit: 'Run',
-    statusValues: { action: 'settings' },
-    intro: "Compares Aeroconomy's profit for each of the selected airline's flights with its sheet. Action Check (the default) only reads and reports: it changes nothing. Action Fill posts a preview of the blank cells it would fill, and NOTHING is written to the sheet until someone presses Write on that preview. The Write button only exists in Discord, so set Send the preview to DM or Channel first (a preview shown on this page has no button and is refused). The other boxes set where the preview goes and who may press Write. Members of the role that may press Write can also work on pilot pay lists (change a line's account and amount, and press Pay). Where pay lists go is not set here: it is set with /payroll settings in Discord.",
-    labels: { action: 'Action', 'send-to': 'Send the preview to', channel: 'Channel for the preview', 'who-can-write': 'Who may press Write', role: 'Role that may press Write', business: 'Aeroconomy business number' },
+    intro: "Compares Aeroconomy's profit for each of the selected airline's flights with its sheet. Check (the default) only reads and reports: it changes nothing. Fill sends a preview of the blank cells to your Discord direct messages, and NOTHING is written to the sheet until you press Write there. Deductions does the same for missing Safety Deductions. To let other people do this, or pay pilots, use Who can do what.",
+    labels: { action: 'Action', business: 'Aeroconomy business number' },
     blanks: { action: 'Check: read and report only, change nothing (the default)', business: 'found automatically' },
-    choices: {
-      'send-to': {
-        here: 'Here: in the answer on this page (it has no Write button, so a Fill cannot be confirmed from here)',
-        dm: "DM: in the server owner's Discord direct messages, where the Write button is",
-        channel: 'Channel: posted in the channel chosen in the Channel for the preview box, where the Write button is',
-      },
-      'who-can-write': {
-        admins: 'Admins: only the server owner (the default)',
-        role: 'A role: the server owner, and members of the role chosen in the Role that may press Write box',
-      },
-    },
+    choices: { action: { fill: 'Fill: send me a preview of the blank cells, and write only when I press Write', deductions: 'Deductions: send me a preview of the missing Safety Deductions' } },
   },
   'safety-pay': { label: 'Landing safety', group: 'Pay and safety', scope: 'airline', status: 'none', submit: 'Save', custom: 'safety', intro: "Links a pilot's pay to how well they land, with limits for each type of aircraft." },
   market: {
@@ -396,9 +376,12 @@ export function boxWords(def: Pick<TabDef, 'fields'>, text: string): string {
   const label = (f: FieldDef): string => `**${f.label}**`;
   return text
     .replace(/\bthe `([a-z-]+)` option\b/g, (m, n: string) => (byName.has(n) ? `the ${label(byName.get(n)!)} box` : m))
+    // "Add `airports:` to choose..." names an option with no value: on the page that is a box to fill in.
+    .replace(/\bAdd `([a-z-]+):`/g, (m, n: string) => (byName.has(n) ? `Fill in the ${label(byName.get(n)!)} box` : m))
     .replace(/`([a-z-]+):([^`\s]*)`/g, (m, n: string, v: string) => {
       const f = byName.get(n);
       if (!f) return m;
+      if (v === '') return `the ${label(f)} box`;
       const word = f.choices?.find((c) => c.value === v)?.label.split(':')[0] ?? v;
       return `${label(f)} set to ${word}`;
     })
@@ -416,7 +399,14 @@ export function tabPhrase(text: string): string {
     const meta = META[sub];
     return meta ? `the **${meta.label}** tab` : 'the settings page';
   };
-  return text.replace(/`\/setup ([a-z-]+)[^`]*`/g, (_m, sub: string) => named(sub)).replace(/\/setup ([a-z][a-z-]*)/g, (_m, sub: string) => named(sub)).replace(/`\/setup`|\/setup\b/g, 'the settings page');
+  return (
+    text
+      .replace(/`\/setup ([a-z-]+)[^`]*`/g, (_m, sub: string) => named(sub))
+      .replace(/\/setup ([a-z][a-z-]*)/g, (_m, sub: string) => named(sub))
+      .replace(/`\/setup`|\/setup\b/g, 'the settings page')
+      // A command that began a sentence leaves the tab's name beginning it.
+      .replace(/(^|\n|[.!?] +)the (\*\*[^*\n]+\*\* tab|settings page)\b/g, '$1The $2')
+  );
 }
 
 export interface SetupConsoleDeps {
@@ -467,8 +457,15 @@ export class SetupConsole {
       users.set(id, u ? u.username : 'a Discord user');
     }
     const out = text
-      .replace(/<#(\d{15,22})>/g, (_m, id: string) => `#${guild.channels.cache.get(id)?.name ?? 'a channel'}`)
-      .replace(/<@&(\d{15,22})>/g, (_m, id: string) => `@${id === guild.id ? 'everyone' : (guild.roles.cache.get(id)?.name ?? 'a role')}`)
+      // Something deleted since it was chosen is said to be missing: "#a channel" reads like a channel of that name.
+      .replace(/<#(\d{15,22})>/g, (_m, id: string) => {
+        const name = guild.channels.cache.get(id)?.name;
+        return name === undefined ? 'a channel I can’t find' : `#${name}`;
+      })
+      .replace(/<@&(\d{15,22})>/g, (_m, id: string) => {
+        const name = id === guild.id ? 'everyone' : guild.roles.cache.get(id)?.name;
+        return name === undefined ? 'a role I can’t find' : `@${name}`;
+      })
       .replace(/<@!?(\d{15,22})>/g, (_m, id: string) => `@${users.get(id) ?? 'a Discord user'}`)
       .replace(/<t:(-?\d+)(?::[a-zA-Z])?>/g, (_m, s: string) => formatDate(Number(s)));
     const named = tabPhrase(out);
@@ -566,37 +563,11 @@ export class SetupConsole {
       }
       const meta = META[def.id] as Meta;
       const values = req.status ? (meta.statusValues ?? {}) : (req.values ?? {});
-      if (def.id === 'profit' && airline && !req.status) {
-        const action = String(values.action ?? '');
-        const sendTo = String(values['send-to'] ?? airline.profitSendTo);
-        if ((action === 'fill' || action === 'deductions') && sendTo === 'here') {
-          throw new UserError("A Fill or Deductions preview has Write and Cancel buttons, and those only work in Discord, so it can't be confirmed from this page. First set **Send the preview to** to **DM** (your Discord direct messages) or **Channel**, and press **Run**; then run it again.");
-        }
-      }
       const options = req.status && meta.status === 'overview' ? new Map<string, unknown>() : await this.options(def, values, guild, airline);
-      const replies: Array<{ content?: string; files?: Array<{ attachment?: unknown; name?: string | null }> }> = [];
       const owner = (await discord.user(guild.ownerId)) ?? ({ id: guild.ownerId, bot: false, username: 'the server owner' } as unknown as User);
-      const get = (name: string, required?: boolean) => {
-        const v = options.get(name);
-        if (v === undefined && required) throw new UserError(`${capitalise(name)} is needed.`);
-        return v ?? null;
-      };
       const sub = req.status && meta.status === 'overview' ? OVERVIEW_TAB : def.id;
-      const interaction = {
-        user: owner,
-        guild,
-        guildId: guild.id,
-        channelId: airline?.channelId ?? null,
-        member: { roles: [] },
-        memberPermissions: { has: () => true },
-        deferred: false,
-        replied: false,
-        options: { getSubcommand: () => sub, getString: get, getInteger: get, getNumber: get, getBoolean: get, getUser: get, getChannel: get, getAttachment: get, getRole: get, getFocused: () => '' },
-        deferReply: async () => undefined,
-        editReply: async (p: { content?: string }) => void replies.push(p),
-        reply: async (p: { content?: string }) => void replies.push(p),
-        followUp: async (p: { content?: string }) => void replies.push(p),
-      } as unknown as ChatInputCommandInteraction;
+      // A profit preview has buttons, which only work in Discord, so from here it goes to the owner's direct messages.
+      const { interaction, replies } = commandInteraction({ sub, guild, user: owner, channelId: airline?.channelId ?? null, values: options, previewTo: 'dm' });
       await setupCommand.execute(ctx, interaction);
       const last = replies.at(-1);
       let text = last?.content ?? 'Done.';

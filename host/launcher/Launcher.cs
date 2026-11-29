@@ -91,6 +91,8 @@ namespace FlightPanelBot
     {
         public string Phase = "starting";
         public string Message = "Starting…";
+        /// <summary>Something wrong while the bot is online, or empty.</summary>
+        public string Warning = "";
         public string BotName = "";
         public string InviteUrl = "";
         public int Port;
@@ -120,12 +122,14 @@ namespace FlightPanelBot
             {
                 if (!File.Exists(Paths.Status)) return null;
                 string text;
-                using (FileStream fs = new FileStream(Paths.Status, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                // Delete sharing too, or the bot could not put a new status in place of this one while it is being read.
+                using (FileStream fs = new FileStream(Paths.Status, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 using (StreamReader sr = new StreamReader(fs, Encoding.UTF8)) text = sr.ReadToEnd();
                 Dictionary<string, object> d = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(text);
                 BotStatus s = new BotStatus();
                 s.Phase = Str(d, "phase", "starting");
                 s.Message = Str(d, "message", "");
+                s.Warning = Str(d, "warning", "");
                 s.BotName = Str(d, "botName", "");
                 s.InviteUrl = Str(d, "inviteUrl", "");
                 s.Key = Str(d, "key", "");
@@ -166,7 +170,14 @@ namespace FlightPanelBot
         public static string NodeExe { get { return Path.Combine(Paths.RuntimeDir, "node.exe"); } }
         public static string BotScript { get { return Path.Combine(Paths.RuntimeDir, "bot.mjs"); } }
 
+        private static readonly object Gate = new object();
+
         public static void Ensure()
+        {
+            lock (Gate) Unpack();
+        }
+
+        private static void Unpack()
         {
             string dir = Paths.RuntimeDir;
             string marker = Path.Combine(dir, ".complete");
@@ -179,20 +190,49 @@ namespace FlightPanelBot
             Extract("node.exe.gz", Path.Combine(tmp, "node.exe"));
             Extract("bot.mjs.gz", Path.Combine(tmp, "bot.mjs"));
             File.WriteAllText(Path.Combine(tmp, ".complete"), BuildInfo.BuildId);
-            if (Directory.Exists(dir)) Directory.Delete(dir, true);
-            Directory.CreateDirectory(Paths.RuntimeRoot);
-            Directory.Move(tmp, dir);
+            if (Directory.Exists(dir) && !InUse(dir)) Directory.Delete(dir, true);
+            if (Directory.Exists(dir))
+            {
+                // Another copy of this same build is running from it: put back what is missing and touch nothing it is using.
+                foreach (string name in new string[] { "node.exe", "bot.mjs", ".complete" })
+                {
+                    string target = Path.Combine(dir, name);
+                    if (!File.Exists(target)) File.Move(Path.Combine(tmp, name), target);
+                }
+                try { Directory.Delete(tmp, true); } catch (Exception) { }
+            }
+            else
+            {
+                Directory.CreateDirectory(Paths.RuntimeRoot);
+                Directory.Move(tmp, dir);
+            }
 
-            // Tidy up runtimes left by older builds; one that is still running simply can't be deleted yet.
+            // Tidy up runtimes left by older builds. One a bot is running from is left whole: deleting whatever Windows allows would
+            // take the bot's own file from under it and leave it unable to restart.
             try
             {
                 foreach (string other in Directory.GetDirectories(Paths.RuntimeRoot))
                 {
                     if (string.Equals(Path.GetFileName(other), BuildInfo.BuildId, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (InUse(other)) continue;
                     try { Directory.Delete(other, true); } catch (Exception) { }
                 }
             }
             catch (Exception) { }
+        }
+
+        /// <summary>Is a bot running from this folder? Windows does not let a running program's file be opened for writing.</summary>
+        private static bool InUse(string dir)
+        {
+            string node = Path.Combine(dir, "node.exe");
+            if (!File.Exists(node)) return false;
+            try
+            {
+                using (new FileStream(node, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+                return false;
+            }
+            catch (IOException) { return true; }
+            catch (UnauthorizedAccessException) { return true; }
         }
 
         private static void Extract(string resource, string target)
@@ -299,6 +339,10 @@ namespace FlightPanelBot
 
         public void Start()
         {
+            // The unpacked files can go missing while this program is open (an older copy's tidy-up, a disk cleaner), so they are
+            // put back before every start, not only the first. If that fails, the start below fails the way it always has.
+            try { Runtime.Ensure(); }
+            catch (Exception e) { Log.Write("Could not unpack the program's files: " + e.Message); }
             stopping = false;
             GaveUp = false;
             try { File.Delete(Paths.Status); } catch (Exception) { }
@@ -410,6 +454,7 @@ namespace FlightPanelBot
         private bool crashed;
         private Icon currentIcon;
         private string lastBalloonKind = "";
+        private bool announcedWarning;
         private string announcedUpdate = "";
 
         public TrayApp()
@@ -472,7 +517,7 @@ namespace FlightPanelBot
             tray.DoubleClick += delegate { OpenSettings(); };
             tray.BalloonTipClicked += delegate
             {
-                if (lastBalloonKind == "setup" || lastBalloonKind == "error") OpenSettings();
+                if (lastBalloonKind == "setup" || lastBalloonKind == "error" || lastBalloonKind == "warning") OpenSettings();
                 else if (lastBalloonKind == "update") OpenUpdatePage();
             };
             SetIcon("starting");
@@ -558,6 +603,10 @@ namespace FlightPanelBot
                 tray.Text = Truncate(Paths.Title + ": " + Friendly(phase), 63);
                 OnPhase(phase, text);
             }
+            // Said once each time it appears: the owner may never open the settings page.
+            bool warned = status != null && status.Warning.Length > 0;
+            if (warned && !announcedWarning) Balloon("warning", "Flight Panel Bot needs attention", Truncate(status.Warning, 200), ToolTipIcon.Warning);
+            announcedWarning = warned;
             AnnounceUpdate();
             RefreshMenu();
         }
@@ -614,7 +663,8 @@ namespace FlightPanelBot
             string line;
             if (crashed || bot.GaveUp) line = "The bot has stopped";
             else if (status == null) line = "Starting…";
-            else if (status.Phase == "online") line = "Online" + (status.BotName.Length > 0 ? " as " + status.BotName : "") + " (" + status.Servers + (status.Servers == 1 ? " server)" : " servers)");
+            else if (status.Phase == "online" && status.Warning.Length > 0) line = "Online, but needs attention (open the settings)";
+            else if (status.Phase == "online") line = "Online" +(status.BotName.Length > 0 ? " as " + status.BotName : "") + " (" + status.Servers + (status.Servers == 1 ? " server)" : " servers)");
             else line = Friendly(status.Phase) + (status.Message.Length > 0 ? ": " + status.Message : "");
             statusItem.Text = Truncate(line, 70);
             bool hasUpdate = status != null && status.SafeUpdateUrl != null;
@@ -633,7 +683,7 @@ namespace FlightPanelBot
                 case "online": return "online";
                 case "needs-setup": return "needs setup";
                 case "starting": return "starting";
-                case "retrying": return "can't reach Discord";
+                case "retrying": return "not online yet, trying again";
                 case "error": return "needs attention";
                 case "stopped": return "stopped";
                 default: return phase;

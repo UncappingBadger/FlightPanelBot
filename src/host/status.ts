@@ -1,15 +1,16 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { ServerInfo } from '../bot.js';
 import type { HostPaths } from './paths.js';
 import type { GoogleKeyInfo } from './settings.js';
 import type { UpdateStatus } from './updates.js';
+import { replaceFile } from '../util/files.js';
 
 /**
  * - `needs-setup`: a token is missing, so the bot is not running; the setup page is
  * - `starting`: connecting to Discord
  * - `online`: connected
- * - `retrying`: could not reach Discord; trying again by itself
+ * - `retrying`: could not start (Discord out of reach, or the database file in the way); trying again by itself
  * - `error`: something needs fixing (the message says what); fix it on the setup page
  * - `stopped`: shut down
  */
@@ -19,6 +20,8 @@ export interface HostState {
   phase: Phase;
   /** One plain sentence for the tray and the setup page. */
   message: string;
+  /** Something wrong while the bot is online, which the tray announces once. It is also at the end of `message`. */
+  warning?: string;
   botName: string | null;
   /** Adds the host's own bot to a server. Known as soon as a valid token is saved. */
   inviteUrl: string | null;
@@ -44,7 +47,7 @@ export function writeStatus(paths: HostPaths, status: StatusFile): void {
   mkdirSync(dirname(paths.status), { recursive: true });
   const tmp = `${paths.status}.tmp`;
   writeFileSync(tmp, JSON.stringify(status), 'utf8');
-  renameSync(tmp, paths.status);
+  replaceFile(tmp, paths.status);
 }
 
 export function readStatus(paths: HostPaths): StatusFile | null {

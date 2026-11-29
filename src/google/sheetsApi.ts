@@ -28,6 +28,8 @@ export interface Cell {
   a1: string;
   /** Text goes in as text (never read as a formula); `true` ticks a checkbox; a number goes in as a number (the cell keeps its own format). */
   value: string | boolean | number;
+  /** The text is a formula to be entered as one: only ever used to put back a cell that held a formula. */
+  entered?: boolean;
 }
 
 const BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
@@ -188,9 +190,14 @@ export class SheetsApi implements SheetsPort {
   /** Write cells in one request. Values are stored as given (RAW), so text is never treated as a formula. */
   async update(ref: SheetRef, title: string, cells: Cell[]): Promise<void> {
     if (cells.length === 0) return;
-    await this.call('POST', `${BASE}/${ref.id}/values:batchUpdate`, {
-      valueInputOption: 'RAW',
-      data: cells.map((c) => ({ range: `${quoteTab(title)}!${c.a1}`, values: [[c.value]] })),
-    });
+    const send = async (valueInputOption: 'RAW' | 'USER_ENTERED', these: Cell[]) =>
+      these.length === 0
+        ? undefined
+        : this.call('POST', `${BASE}/${ref.id}/values:batchUpdate`, {
+            valueInputOption,
+            data: these.map((c) => ({ range: `${quoteTab(title)}!${c.a1}`, values: [[c.value]] })),
+          });
+    await send('RAW', cells.filter((c) => !c.entered));
+    await send('USER_ENTERED', cells.filter((c) => c.entered));
   }
 }

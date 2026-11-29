@@ -3,9 +3,9 @@ import { realMs } from '../util/clock.js';
 import { DEBUG_BUILD, dbg } from '../util/debugBuild.js';
 import type { Logger } from '../util/log.js';
 import { componentHandlers, commands } from './commands/index.js';
-import type { BotContext } from './context.js';
+import type { BotContext, ComponentInteraction } from './context.js';
 import { handleDmMessage } from './dm.js';
-import { describeError } from './errors.js';
+import { ALREADY_ANSWERED, describeError, discordErrorCode } from './errors.js';
 import { noPings } from './ui.js';
 
 export function registerInteractionRouter(client: Client, ctx: BotContext): void {
@@ -20,7 +20,12 @@ export function registerInteractionRouter(client: Client, ctx: BotContext): void
   client.on(Events.MessageCreate, (message) => {
     const started = realMs();
     void whileTyping(message.channel, () => handleDmMessage(ctx, message))
-      .catch((e) => ctx.log.error('DM handling failed', e))
+      .catch(async (e) => {
+        ctx.log.error('DM handling failed', e);
+        // Never leave a person in silence: whatever went wrong (the database busy for a moment, say), they are told and can send it again.
+        if (message.author.bot || message.guildId) return;
+        await Promise.resolve(message.author.send({ content: '⚠️ Something went wrong on my side. Please send that again in a moment.', allowedMentions: noPings })).catch(() => undefined);
+      })
       .finally(() => noteIfSlow(ctx.log, 'a message in a DM', realMs() - started));
   });
 
@@ -36,19 +41,35 @@ export function registerInteractionRouter(client: Client, ctx: BotContext): void
       } else if (interaction.isAutocomplete()) {
         const command = byName.get(interaction.commandName);
         if (command?.autocomplete) await command.autocomplete(ctx, interaction);
-      } else if (interaction.isButton() || interaction.isStringSelectMenu() || interaction.isModalSubmit()) {
+      } else if (interaction.isButton() || interaction.isAnySelectMenu() || interaction.isModalSubmit()) {
         const handler = byPrefix.get(interaction.customId.split(':')[0] ?? '');
-        if (handler) await handler.handle(ctx, interaction);
+        if (handler) await handler.handle(ctx, interaction as ComponentInteraction);
+        // A button no part of this version owns (left on a message by an older one): say so, or Discord shows "This interaction failed".
+        else await interaction.reply({ content: 'That button is out of date. Nothing was done.', flags: MessageFlags.Ephemeral, allowedMentions: noPings });
       }
       if (DEBUG_BUILD && !interaction.isAutocomplete()) dbg(ctx.log, `interaction OK (${Math.round(realMs() - started)} ms): ${interaction.isChatInputCommand() ? `/${interaction.commandName}` : interaction.isMessageComponent() || interaction.isModalSubmit() ? interaction.customId.split(':')[0] : interaction.type}`);
     } catch (e) {
       if (DEBUG_BUILD && !interaction.isAutocomplete()) dbg(ctx.log, `interaction REFUSED/FAILED (${Math.round(realMs() - started)} ms): ${e instanceof Error ? `${e.name}: ${e.message}` : e}`);
+      // Already answered: there is nothing to tell the person, and a second answer would be refused too (see `SecondCopyWatch`).
+      if (discordErrorCode(e) === ALREADY_ANSWERED) {
+        ctx.log.debug('A press had already been answered', e);
+        ctx.secondCopy?.answeredElsewhere();
+        return;
+      }
+      // Discord had stopped waiting before the first answer reached it (it allows 3 seconds): there is no longer any way to answer.
+      if (discordErrorCode(e) === TOO_LATE && !(interaction.isRepliable() && (interaction.deferred || interaction.replied))) {
+        ctx.log.warn(`A press could not be answered in time (Discord waits 3 seconds; this had taken ${((realMs() - started) / 1000).toFixed(1)} s). Discord was slow, or the PC was.`);
+        return;
+      }
       await reportError(interaction, ctx.log, describeError(e, ctx.log));
     } finally {
       done();
     }
   }
 }
+
+/** Discord error 10062: Discord no longer knows this interaction (it was not answered in time). */
+const TOO_LATE = 10062;
 
 /** Slower than this is worth a line in the log: it is what a person waits for. */
 export const SLOW_MS = 2_000;

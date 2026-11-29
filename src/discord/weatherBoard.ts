@@ -10,7 +10,7 @@ import { isMissingAccess, isUnknownMessage, UserError } from './errors.js';
 import { metarEmbed } from './metarUi.js';
 import { noPings } from './ui.js';
 import { metarBlocks, renderWeather, searchModal, WEATHER_FOOTER, type GridAirport } from './weatherUi.js';
-import { appNow } from '../util/clock.js';
+import { appNow, since } from '../util/clock.js';
 
 /**
  * - `updated`: edited the existing messages in place
@@ -141,7 +141,14 @@ export class WeatherBoardService {
         this.note(board, "The weather channel is missing, or I can't write in it.");
         return 'no-access';
       }
-      const lookup = (id: string) => ('messages' in channel ? channel.messages.fetch({ message: id, force: true }).catch(() => null) : Promise.resolve(null));
+      // Only a message that is gone counts as gone: one the bot may not look at just now, taken for deleted, would be posted a second time.
+      const lookup = (id: string) =>
+        'messages' in channel
+          ? channel.messages.fetch({ message: id, force: true }).catch((e: unknown) => {
+              if (isUnknownMessage(e)) return null;
+              throw e;
+            })
+          : Promise.resolve(null);
       let result: WeatherRefreshResult = 'posted';
 
       if ('messages' in channel && board.messageIds.length === payloads.length) {
@@ -201,7 +208,7 @@ export class WeatherBoardService {
       try {
         for (const board of this.store.listWeatherBoards()) {
           const last = board.lastAttemptAt;
-          if (last !== null && this.now() - last < WEATHER_REFRESH_MS) continue;
+          if (last !== null && since(last, this.now()) < WEATHER_REFRESH_MS) continue;
           await this.refresh(board.guildId).catch((e) => this.log.warn('Weather board refresh failed', e));
         }
       } finally {
@@ -286,7 +293,7 @@ async function runSearch(ctx: BotContext, interaction: ModalSubmitInteraction): 
   }
   const now = ctx.now();
   const last = lastSearch.get(interaction.user.id);
-  if (last !== undefined && now - last < SEARCH_COOLDOWN_MS) throw new UserError('One moment, then search again.');
+  if (last !== undefined && since(last, now) < SEARCH_COOLDOWN_MS) throw new UserError('One moment, then search again.');
   lastSearch.set(interaction.user.id, now);
   if (lastSearch.size > 5000) for (const [k, t] of lastSearch) if (now - t > SEARCH_COOLDOWN_MS) lastSearch.delete(k);
 

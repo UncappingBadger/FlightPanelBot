@@ -73,12 +73,19 @@ export function tokenProvider(account: ServiceAccount, fetchFn: typeof fetch = f
   let inflight: Promise<string> | null = null;
 
   const fetchToken = async (): Promise<string> => {
+    let assertion: string;
+    try {
+      assertion = signJwt(account, now());
+    } catch {
+      // A damaged key fails here, before anything is sent: it is not that Google is out of reach.
+      throw new GoogleAuthError("The saved Google key can't be used. The bot's owner needs to add it again on the settings page.");
+    }
     let res: Response;
     try {
       res = await fetchFn(TOKEN_URL, {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: signJwt(account, now()) }),
+        body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion }),
         signal: AbortSignal.timeout(15_000),
       });
     } catch {

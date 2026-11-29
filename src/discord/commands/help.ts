@@ -5,7 +5,7 @@ import { COLORS, FOOTER } from '../ui.js';
 export const helpCommand: Command = {
   data: new SlashCommandBuilder()
     .setName('help')
-    .setDescription('How to reserve flights, and how admins set the bot up')
+    .setDescription('How to reserve flights, and how the bot is set up')
     .setContexts(InteractionContextType.Guild),
 
   async execute(_ctx, interaction) {
@@ -71,9 +71,9 @@ export const helpCommand: Command = {
                 "Type `/fuel airport:EGLL` to see the current fuel prices at an airport, from AeroDAQ (Aeroconomy's in-game market, so the prices are game money). Add `share:True` to show everyone in the channel.",
             },
             {
-              name: 'Server admins',
+              name: 'Running the airline',
               value:
-                'Setting me up is done on my **settings page**, not in Discord. It is on the computer that runs me: right-click my tray icon (near the clock) and choose **Open settings**.\nIt has a tab for each thing: adding a panel, who can reserve, the layout, days shown, completed flights, the Google Sheet, write-back, importing flights, flight numbers, the FsHub roster, live tracking, departure warnings, reminders, profit and pay, landing safety, and the market and weather boards. Whoever runs the bot (usually the server owner) sets them there.\nIn Discord, only these three stay: `/setup settings` (says where), `/setup refresh` (redraw a panel now) and `/setup id-add` (set a pilot\'s FsHub ID by hand). Members with a role chosen in the **Staff roles** tab can use the last two. Only people with **Manage Server**, or such a role, can use `/setup`.',
+                'The server owner sets me up on my **settings page**, on the computer that runs me: right-click my tray icon (near the clock) and choose **Open settings**.\nThere, under **Who can do what**, the owner chooses what each Discord role may do and the channel it does it in. I post a menu in that channel: choose a task, check it, and press **Apply**. What you do from the menu is shown only to you.',
             },
           )
           .setFooter({ text: FOOTER }),

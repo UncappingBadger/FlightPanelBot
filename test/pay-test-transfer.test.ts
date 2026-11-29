@@ -253,9 +253,9 @@ describe('/payroll accounts and /payroll test-transfer', () => {
     it('can only be pressed by the admin who asked: another admin, or anyone who is not an admin, is told no and the test stays waiting', async () => {
       const { go } = await ask();
       const byOther = await press(other, go, { admin: true });
-      assert.match(String(byOther.replies[0].content), /Only the admin who asked for this test can confirm it/);
+      assert.match(String(byOther.replies[0].content), /Only the person who asked for this test can confirm it/);
       const notAdmin = await press(asker, go, { admin: false });
-      assert.match(String(notAdmin.replies[0].content), /Only the admin who asked/);
+      assert.match(String(notAdmin.replies[0].content), /Only the person who asked/);
       assert.deepEqual(gw.calls, []);
       await press(asker, go);
       assert.equal(gw.calls.length, 1, 'and the admin who asked still can');

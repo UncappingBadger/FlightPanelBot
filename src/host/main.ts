@@ -1,7 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { arch, release } from 'node:os';
 import { DEBUG_BUILD } from '../util/debugBuild.js';
+import { DailyBackups } from './backups.js';
 import { createFileLogger } from './fileLogger.js';
 import { DEFAULT_PORT, appHome, hostPaths } from './paths.js';
 import { forgetLegacySettings, loadSettings } from './settings.js';
@@ -35,12 +37,21 @@ async function main(): Promise<void> {
   let port: number | null = null;
 
   // The status file is what the tray icon reads: the bot's state, how to reach the setup page, and whether a newer version exists.
+  let again: NodeJS.Timeout | null = null;
+  let failures = 0;
   const publish = (state: HostState) => {
     try {
       writeStatus(paths, { ...state, pid: process.pid, port, key: port === null ? null : key, update: updates.status() });
+      failures = 0;
     } catch (e) {
-      // The tray icon would go stale, but the bot itself must carry on.
-      log.warn('Could not write the status file', e);
+      // The bot carries on. But the tray would keep showing what it last read ("Starting…" while the bot is online), so it is written again
+      // shortly, less and less often if it keeps failing.
+      if (failures++ === 0) log.warn('Could not write the status file; trying again shortly', e);
+      again ??= setTimeout(() => {
+        again = null;
+        publish(supervisor.state());
+      }, Math.min(60_000, 500 * 2 ** Math.min(failures, 8)));
+      again.unref?.();
     }
   };
 
@@ -55,6 +66,9 @@ async function main(): Promise<void> {
 
   const supervisor = new Supervisor({ paths, log, version, onState: publish });
 
+  // A copy of the database once a day, unless the owner switched it off. The host makes it, not the bot, so it goes on while the bot is offline.
+  const backups = new DailyBackups({ database: paths.database, folder: join(paths.dataDir, 'backups', 'daily'), enabled: () => loadSettings(paths).dailyBackup !== false, logger: log });
+
   let quitting = false;
   const quit = (reason: string) => {
     if (quitting) return;
@@ -64,10 +78,11 @@ async function main(): Promise<void> {
     const hardStop = setTimeout(() => process.exit(0), 8_000);
     hardStop.unref();
     updates.stop();
+    backups.stop();
     void supervisor.stop().finally(() => process.exit(0));
   };
 
-  const web = await startWebServer({ supervisor, updates, paths, log, version, key, port: Number(process.env.FPB_PORT) || DEFAULT_PORT, tail: logger.tail, clearLog: logger.clear, onQuit: () => quit('asked to quit') });
+  const web = await startWebServer({ supervisor, updates, backups, paths, log, version, key, port: Number(process.env.FPB_PORT) || DEFAULT_PORT, tail: logger.tail, clearLog: logger.clear, onQuit: () => quit('asked to quit') });
   port = web.port;
   log.info(`Setup page on port ${port}`);
 
@@ -92,6 +107,7 @@ async function main(): Promise<void> {
   });
 
   updates.start();
+  backups.start();
   await supervisor.start();
 }
 

@@ -3,7 +3,7 @@ import type { FlownFlight, JobView, Panel, RosterLink, Store } from '../db/store
 import { silentLogger, type Logger } from '../util/log.js';
 import { confirmationsFor, confirmationsSignature } from './flightMatch.js';
 import { HourlySlot } from './hourlySlot.js';
-import { appNow } from '../util/clock.js';
+import { appNow, since } from '../util/clock.js';
 
 /** How often a linked airline's roster is read: once an hour, in the slot all the hourly checks share (pilots rarely change, so that is plenty). */
 export const FSHUB_SYNC_MS = 60 * 60_000;
@@ -287,7 +287,7 @@ export class FsHubSync {
         if (!roster.ok) continue;
         panel = this.store.getPanel(panel.id) ?? panel;
       }
-      if (panel.fshubConfirm && (panel.fshubFlightsAt === null || this.now - panel.fshubFlightsAt >= FLIGHT_SYNC_MS)) {
+      if (panel.fshubConfirm && (panel.fshubFlightsAt === null || since(panel.fshubFlightsAt, this.now) >= FLIGHT_SYNC_MS)) {
         await this.syncFlights(panel);
       }
     }

@@ -14,7 +14,7 @@ import { IMPLAUSIBLE_FPM, tierName, type FineTier } from './safetyPay.js';
  *    added to a CSV file in the bot's data folder: `hard-landings.csv`.
  *  - When safety pay is on and a flight's pay is left unfilled because FsHub's landing rate cannot be trusted, the managers are told that too.
  *
- * "Managers" are the members of the roles an admin set for managing the airline: the `/setup refresh-roles` roles and the `/setup profit` write role.
+ * "Managers" are the members of the roles ticked for "Receive hard landing reports" on that airline.
  */
 
 /** The name of the file, in the data folder. */
@@ -22,18 +22,19 @@ export const HARD_LANDINGS_CSV = 'hard-landings.csv';
 
 const DAY = 24 * 3_600_000;
 
-/** The roles that count as the airline's management: the `/setup refresh-roles` roles of the server, and the `/setup profit` write role of the panel. */
+/** The roles whose members are sent this airline's reports: those ticked for "Receive hard landing reports" on it. */
 export function managerRoles(store: Store, panel: Panel): string[] {
-  const roles = [...store.listRefreshRoles(panel.guildId)];
-  if (panel.profitRoleId !== null) roles.push(panel.profitRoleId);
-  return [...new Set(roles)];
+  return store
+    .listRoleAccess(panel.guildId)
+    .filter((a) => a.roleId !== null && a.tasks.includes('reports') && a.panelIds.includes(panel.id))
+    .map((a) => a.roleId as string);
 }
 
 /** Who a managers' message goes to: the Discord accounts of the people it is for (empty when there is nobody the bot can reach). */
 export type ManagerLookup = (panel: Panel) => Promise<string[]>;
 
 /**
- * The lookup the bot uses: the members of the panel's `managerRoles` (the `/setup refresh-roles` roles and the profit role), as far as `find` can
+ * The lookup the bot uses: the members of the panel's `managerRoles`, as far as `find` can
  * tell who has them in a server. The wiring of the real bot and the tests use this one, so the two cannot differ.
  */
 export function managersLookup(store: Store, find: (guildId: string, roleIds: string[]) => Promise<string[]>): ManagerLookup {

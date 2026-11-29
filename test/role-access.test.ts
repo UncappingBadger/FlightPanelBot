@@ -1,0 +1,644 @@
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import type { Client, Guild } from 'discord.js';
+import { MIGRATIONS } from '../src/db/db.js';
+import { Store } from '../src/db/store.js';
+import { ManagerMenus, menuMessage } from '../src/discord/manager/menu.js';
+import { forgetScreens, managerHandler } from '../src/discord/manager/screens.js';
+import { menuWords } from '../src/discord/manager/words.js';
+import { RoleConsole } from '../src/discord/roleConsole.js';
+import { mayDo } from '../src/discord/roleAccess.js';
+import { ALL_TASKS, TASKS, type TaskId } from '../src/services/roleTasks.js';
+import { CHANNEL, GUILD, makeHarness, sj, T0, type Harness } from './helpers.js';
+import { FakeChannel, FakeUser, makeDiscordHarness, settle, type DiscordHarness } from './discord-helpers.js';
+
+/* Everything here is made up: airlines, roles, people and channels. */
+
+const ROLE = '555000000000000001';
+const OTHER_ROLE = '555000000000000002';
+const MANAGER = '777000000000000001';
+const PILOT = '777000000000000002';
+const MENU_CHANNEL = '700000000000000007';
+const NEW_CHANNEL = '700000000000000008';
+
+describe('upgrading an older database', () => {
+  const old = () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec('PRAGMA foreign_keys = ON');
+    for (let v = 0; v < 44; v++) db.exec(MIGRATIONS[v] as string);
+    db.exec(`
+      INSERT INTO panels(id, guild_id, airline_id, airline_name, prefix, channel_id, created_at) VALUES (1,'g',1,'Alpha Air','ALP','c',1), (2,'g',2,'Bravo Air','BRV','c',1), (3,'h',1,'Far Air','FAR','c',1);
+      INSERT INTO refresh_roles(guild_id, role_id, created_at) VALUES ('g','staff',1), ('g','both',2);
+      UPDATE panels SET profit_role_id = 'payers' WHERE id = 1;
+      UPDATE panels SET profit_role_id = 'both' WHERE id = 2;
+    `);
+    for (let v = 44; v < MIGRATIONS.length; v++) db.exec(MIGRATIONS[v] as string);
+    return new Store(db);
+  };
+
+  it('keeps what each role could do, and gives nobody a channel yet', () => {
+    const s = old();
+    const by = (role: string) => s.findRoleAccess('g', role)!;
+    assert.deepEqual([by('staff').tasks, by('staff').panelIds, by('staff').channelId], [['reports', 'refresh', 'pilot-id'], [1, 2], null]);
+    assert.deepEqual([by('payers').tasks, by('payers').panelIds], [['pay', 'write', 'reports'], [1]]);
+    assert.deepEqual(s.listRoleAccess('h'), []);
+  });
+
+  it('never widens who can pay whom: a role that was both covers only the airline it could pay', () => {
+    const both = old().findRoleAccess('g', 'both')!;
+    assert.deepEqual(both.tasks, ['pay', 'write', 'reports', 'refresh', 'pilot-id']);
+    assert.deepEqual(both.panelIds, [2]);
+  });
+});
+
+describe('who may do what', () => {
+  let h: Harness;
+  beforeEach(async () => {
+    h = await makeHarness();
+  });
+  afterEach(() => h.close());
+  const save = (roleId: string | null, tasks: TaskId[], panelIds: number[]) => h.store.saveRoleAccess({ guildId: GUILD, roleId, channelId: MENU_CHANNEL, panelIds, tasks, now: T0 });
+  const who = (roles: string[], admin = false) => ({ admin, hasRole: (id: string) => roles.includes(id) });
+
+  it('keeps settings role by role, and replaces a role\'s settings when saved again', () => {
+    save(ROLE, ['pay'], [h.panel.id]);
+    save(OTHER_ROLE, ['refresh', 'release'], [h.panel.id]);
+    save(ROLE, ['write', 'pay'], [h.panel.id]);
+    assert.deepEqual(h.store.listRoleAccess(GUILD).map((a) => [a.roleId, a.tasks]), [[ROLE, ['pay', 'write']], [OTHER_ROLE, ['refresh', 'release']]]);
+  });
+
+  it('allows only the ticked task, for the ticked airline, to holders of the role; admins may do everything', () => {
+    save(ROLE, ['pay'], [h.panel.id]);
+    assert.equal(mayDo(h.store, GUILD, who([ROLE]), 'pay', h.panel.id), true);
+    assert.equal(mayDo(h.store, GUILD, who([ROLE]), 'write', h.panel.id), false);
+    assert.equal(mayDo(h.store, GUILD, who([ROLE]), 'pay', h.panel.id + 99), false);
+    assert.equal(mayDo(h.store, GUILD, who([OTHER_ROLE]), 'pay', h.panel.id), false);
+    assert.equal(mayDo(h.store, GUILD, who([], true), 'panel-remove', h.panel.id), true);
+  });
+
+  it('gives the owner and admins entry every task and every airline, and forgets an airline that is removed', () => {
+    const owner = save(null, [], []);
+    assert.deepEqual([owner.tasks.length, owner.panelIds], [ALL_TASKS.length, [h.panel.id]]);
+    const role = save(ROLE, ['pay'], [h.panel.id]);
+    h.store.deletePanel(h.panel.id);
+    assert.deepEqual(h.store.getRoleAccess(role.id)!.panelIds, []);
+  });
+
+  it('has 21 tasks, one of which (reports) is not something chosen from a menu', () => {
+    assert.equal(TASKS.length, 21);
+    assert.deepEqual(TASKS.filter((t) => !t.menu).map((t) => t.id), ['reports']);
+  });
+});
+
+/* ------------------------------------------------------------------ the settings page's side, and the posted menu */
+
+describe('the settings page and the posted menu', () => {
+  let h: Harness;
+  let d: DiscordHarness;
+  let menus: ManagerMenus;
+  let console_: RoleConsole;
+
+  const role = (id: string, name: string, managed = false) => ({ id, name, position: 1, managed });
+  const guild = () => {
+    const channel = (id: string, name: string) => ({ id, name, type: 0, rawPosition: 0, permissionsFor: () => ({ has: () => true }) });
+    return {
+      id: GUILD,
+      roles: { cache: new Map([[GUILD, role(GUILD, '@everyone')], [ROLE, role(ROLE, 'Dispatcher')], [OTHER_ROLE, role(OTHER_ROLE, 'A Bot', true)]]) },
+      channels: { cache: new Map([[MENU_CHANNEL, channel(MENU_CHANNEL, 'dispatch')], [NEW_CHANNEL, channel(NEW_CHANNEL, 'ops')]]) },
+    } as unknown as Guild;
+  };
+  const optionsOf = (c: FakeChannel) => c.live.at(-1)!.payload.components[0].toJSON().components[0].options.map((o: { value: string }) => o.value);
+  const chan = (id = MENU_CHANNEL) => d.client.channel(id);
+  const save = (over: Partial<Parameters<RoleConsole['save']>[0]> = {}) => console_.save({ guild: GUILD, roleId: ROLE, channelId: MENU_CHANNEL, panelIds: [h.panel.id], tasks: ['refresh', 'reports'], ...over });
+
+  beforeEach(async () => {
+    h = await makeHarness();
+    d = makeDiscordHarness(h);
+    d.client.channel(MENU_CHANNEL);
+    d.client.channel(NEW_CHANNEL);
+    menus = new ManagerMenus(h.store, d.client as unknown as Client, d.ctx.log);
+    console_ = new RoleConsole({ store: h.store, menus, guild: async (id) => (id === GUILD ? guild() : null), now: () => T0 });
+  });
+  afterEach(async () => {
+    await settle(40);
+    await h.close();
+  });
+
+  it('offers the owner and admins entry first, the roles that can be chosen, and every task', async () => {
+    const view = await console_.view(GUILD);
+    assert.deepEqual(view.entries.map((e) => [e.name, e.owner, e.id]), [['Server owner and admins', true, null]]);
+    assert.deepEqual(view.roles, [{ id: ROLE, name: 'Dispatcher' }], 'not @everyone, not a bot role');
+    assert.equal(view.tasks.length, 21);
+    assert.deepEqual(view.airlines, [{ id: h.panel.id, name: 'Test Air' }]);
+  });
+
+  it('posts a menu in the chosen channel with only the ticked tasks, edits it when they change, and not otherwise', async () => {
+    const saved = await save();
+    assert.equal(saved.entry.name, '@Dispatcher');
+    assert.equal(chan().live.length, 1);
+    assert.match(chan().live[0]!.payload.content, /What would you like to do\?[^]*For <@&555000000000000001> · Test Air/);
+    assert.deepEqual(optionsOf(chan()), ['refresh'], 'receiving reports is not a menu choice');
+    await menus.restore();
+    assert.equal(chan().live[0]!.edits.length, 0, 'nothing changed, so a restart does not edit it');
+    await save({ tasks: ['pay', 'refresh'] });
+    assert.equal(chan().live.length, 1);
+    assert.deepEqual(optionsOf(chan()), ['pay', 'refresh']);
+  });
+
+  it('moves the menu with the channel, posts it again if it was deleted, and takes it down when the role is removed', async () => {
+    await save();
+    await save({ channelId: NEW_CHANNEL });
+    assert.deepEqual([chan().live.length, chan(NEW_CHANNEL).live.length], [0, 1]);
+    chan(NEW_CHANNEL).deleteMessage(chan(NEW_CHANNEL).live[0]!.id);
+    await save({ channelId: NEW_CHANNEL, tasks: ['release'] });
+    assert.deepEqual(optionsOf(chan(NEW_CHANNEL)), ['release']);
+    const id = h.store.findRoleAccess(GUILD, ROLE)!.id;
+    await console_.remove(GUILD, id);
+    assert.equal(chan(NEW_CHANNEL).live.length, 0);
+    assert.equal(h.store.getRoleAccess(id), null);
+  });
+
+  it('posts a menu deleted by hand again when the same ticks are saved', async () => {
+    await save();
+    chan().deleteMessage(chan().live[0]!.id);
+    await save();
+    assert.equal(chan().live.length, 1, 'saving again brings it back, without a restart');
+    await save();
+    assert.equal(chan().live.length, 1, 'and does not post a second one');
+  });
+
+  it('posts one menu, not two, when it is updated twice at the same moment', async () => {
+    await save();
+    const id = h.store.findRoleAccess(GUILD, ROLE)!.id;
+    h.store.setRoleMessage(id, null);
+    chan().deleteMessage(chan().live[0]!.id);
+    await Promise.all([menus.publish(id), menus.publish(id), menus.restore()]);
+    assert.equal(chan().live.length, 1);
+  });
+
+  it('refuses what is missing, and saves none of it', async () => {
+    const cases: Array<[Partial<Parameters<RoleConsole['save']>[0]>, RegExp]> = [
+      [{ roleId: '999999999999999999' }, /Choose a Discord role first/],
+      [{ roleId: OTHER_ROLE }, /Choose a Discord role first/],
+      [{ roleId: GUILD }, /@everyone would let every member/],
+      [{ panelIds: [] }, /Tick at least one airline/],
+      [{ tasks: ['nonsense'] }, /Tick at least one thing/],
+      [{ channelId: 'not-here' }, /Choose a channel/],
+    ];
+    for (const [over, message] of cases) await assert.rejects(save(over), message, JSON.stringify(over));
+    assert.deepEqual(h.store.listRoleAccess(GUILD), []);
+    chan().hiddenFrom.add('the-bot');
+    await assert.rejects(save(), /I'm missing these permissions in that channel/);
+    assert.deepEqual(h.store.listRoleAccess(GUILD), []);
+  });
+
+  it('needs only a channel for the owner and admins, and gives them every task', async () => {
+    const saved = await save({ roleId: null, panelIds: [], tasks: [] });
+    assert.equal(saved.entry.owner, true);
+    assert.equal(optionsOf(chan()).length, 20);
+    assert.match(chan().live[0]!.payload.content, /the server owner and admins · every airline/);
+  });
+
+  it('keeps every menu inside what Discord allows', () => {
+    const access = h.store.saveRoleAccess({ guildId: GUILD, roleId: null, channelId: MENU_CHANNEL, panelIds: [], tasks: [], now: T0 });
+    const json = menuMessage(h.store, access)!.components[0]!.toJSON() as unknown as { components: Array<{ options: Array<{ label: string; description: string }> }> };
+    assert.ok(json.components[0]!.options.length <= 25);
+    for (const o of json.components[0]!.options) assert.ok(o.label.length <= 100 && o.description.length <= 100);
+  });
+});
+
+/* ------------------------------------------------------------------ the screens behind the menu */
+
+type Kind = 'button' | 'string' | 'role' | 'channel';
+interface Shown {
+  content: string;
+  components: any[];
+  files?: any[];
+}
+
+describe('the task screens', () => {
+  let h: Harness;
+  let d: DiscordHarness;
+  let manager: FakeUser;
+  let pilot: FakeUser;
+  let accessId: number;
+  const pid = () => h.panel.id;
+  const panel = () => h.store.getPanel(pid())!;
+
+  const guild = () => {
+    const channels = new Map<string, any>();
+    for (const id of [CHANNEL, MENU_CHANNEL, NEW_CHANNEL]) channels.set(id, { id, type: 0, permissionsFor: () => ({ has: () => true }) });
+    return {
+      id: GUILD,
+      ownerId: '111111111111111111',
+      channels: { cache: channels, fetch: async (id: string) => channels.get(id) ?? null },
+      roles: { cache: new Map(), fetch: async (id: string) => ({ id, mentionable: true }) },
+      members: { me: { id: 'the-bot' }, fetchMe: async () => ({ id: 'the-bot' }) },
+    };
+  };
+
+  interface Who {
+    user?: FakeUser;
+    roles?: string[];
+    admin?: boolean;
+  }
+  const base = (customId: string, o: Who, calls: { shown: Shown[]; modals: any[]; defers: any[] }) => {
+    const i: any = {
+      customId,
+      user: o.user ?? manager,
+      guild: guild(),
+      guildId: GUILD,
+      member: { roles: o.roles ?? [ROLE] },
+      memberPermissions: { has: () => o.admin === true },
+      deferred: false,
+      replied: false,
+      message: { edit: async () => undefined },
+      deferReply: async (a: any) => {
+        i.deferred = true;
+        calls.defers.push(a);
+      },
+      deferUpdate: async () => {
+        i.deferred = true;
+      },
+      editReply: async (p: Shown) => void calls.shown.push(p),
+      update: async (p: Shown) => void calls.shown.push(p),
+      reply: async (p: Shown) => {
+        i.replied = true;
+        calls.shown.push(p);
+      },
+      showModal: async (m: any) => void calls.modals.push(m.toJSON()),
+    };
+    return i;
+  };
+  const component = async (customId: string, kind: Kind = 'button', values: string[] = [], o: Who = {}) => {
+    const calls = { shown: [] as Shown[], modals: [] as any[], defers: [] as any[] };
+    const i = base(customId, o, calls);
+    Object.assign(i, {
+      values,
+      isButton: () => kind === 'button',
+      isStringSelectMenu: () => kind === 'string',
+      isRoleSelectMenu: () => kind === 'role',
+      isChannelSelectMenu: () => kind === 'channel',
+      isModalSubmit: () => false,
+    });
+    await managerHandler.handle(d.ctx, i);
+    await settle(40);
+    const last = calls.shown.at(-1);
+    return { ...calls, content: last?.content ?? '', components: last?.components ?? [], files: last?.files ?? [] };
+  };
+  type Screen = Awaited<ReturnType<typeof component>>;
+  const submit = async (customId: string, f: { text?: Record<string, string>; choice?: Record<string, string>; channel?: Record<string, string>; role?: Record<string, string>; user?: FakeUser; file?: object }, o: Who = {}): Promise<Screen> => {
+    const calls = { shown: [] as Shown[], modals: [] as any[], defers: [] as any[] };
+    const i = base(customId, o, calls);
+    const one = (v: unknown) => (v ? { first: () => v } : null);
+    Object.assign(i, {
+      isButton: () => false,
+      isStringSelectMenu: () => false,
+      isRoleSelectMenu: () => false,
+      isChannelSelectMenu: () => false,
+      isModalSubmit: () => true,
+      isFromMessage: () => true,
+      fields: {
+        getTextInputValue: (id: string) => f.text?.[id] ?? '',
+        getStringSelectValues: (id: string) => (f.choice?.[id] ? [f.choice[id]] : []),
+        getSelectedChannels: (id: string) => one(f.channel?.[id] ? { id: f.channel[id] } : null),
+        getSelectedRoles: (id: string) => one(f.role?.[id] ? { id: f.role[id] } : null),
+        getSelectedUsers: () => one(f.user),
+        getUploadedFiles: () => one(f.file),
+      },
+    });
+    await managerHandler.handle(d.ctx, i);
+    await settle(40);
+    const last = calls.shown.at(-1);
+    return { ...calls, content: last?.content ?? '', components: last?.components ?? [], files: last?.files ?? [] };
+  };
+
+  const parts = (components: any[]): any[] => components.flatMap((r: any) => r.toJSON().components);
+  const labels = (s: Screen) => parts(s.components).map((c) => c.label ?? c.placeholder);
+  /** The custom ID of the button with this label (or the drop-down with this hint). */
+  const idOf = (s: Screen, label: string): string => {
+    const found = parts(s.components).find((c) => (c.label ?? c.placeholder) === label);
+    assert.ok(found, `no "${label}" among ${labels(s).join(' | ')}\n${s.content}`);
+    return found.custom_id;
+  };
+  const click = (s: Screen, label: string, o: Who = {}) => component(idOf(s, label), 'button', [], o);
+  const choose = (task: TaskId, o: Who = {}) => component(`mgr:menu:${accessId}`, 'string', [task], o);
+  /** Open a pop-up from a button and give back its form ID. */
+  const open = async (s: Screen, label: string): Promise<string> => {
+    const pressed = await click(s, label);
+    assert.equal(pressed.modals.length, 1, `${label} opens a form: ${pressed.content}`);
+    return pressed.modals[0].custom_id;
+  };
+
+  const tick = (tasks: readonly TaskId[], panelIds = [pid()]) => (accessId = h.store.saveRoleAccess({ guildId: GUILD, roleId: ROLE, channelId: MENU_CHANNEL, panelIds, tasks, now: T0 }).id);
+
+  /** No screen may speak of the commands that are gone, or be longer than Discord allows. */
+  const clean = (s: Screen, what: string) => {
+    assert.doesNotMatch(s.content, /\/setup|\/payroll|`(mode|role|channel|link|confirm|autocomplete|days|minutes|action):/, `${what}: ${s.content}`);
+    assert.ok(s.content.length <= 2000, `${what}: ${s.content.length}`);
+    assert.ok(s.components.length <= 5, `${what}: ${s.components.length} rows`);
+    for (const row of s.components) {
+      const items = row.toJSON().components;
+      assert.ok(items.length <= 5, what);
+      for (const c of items) if (c.options) assert.ok(c.options.length <= 25, what);
+    }
+  };
+
+  beforeEach(async () => {
+    h = await makeHarness();
+    h.clock.now = T0;
+    d = makeDiscordHarness(h, { fshub: true });
+    manager = d.client.user(new FakeUser(MANAGER, 'morgan'));
+    pilot = d.client.user(new FakeUser(PILOT, 'alex'));
+    d.fshub!.pilots.set(1234, { id: 1234, name: 'Alex Smith', base: null, country: null });
+    forgetScreens();
+    tick(ALL_TASKS);
+  });
+  afterEach(async () => {
+    await settle(40);
+    await h.close();
+  });
+
+  it('opens every task privately, in plain words', async () => {
+    for (const t of TASKS.filter((x) => x.menu)) {
+      const s = await choose(t.id);
+      assert.deepEqual(s.defers, [{ flags: 64 }], `${t.id} is shown only to the person who chose it`);
+      assert.ok(s.content.length > 0, t.id);
+      clean(s, t.id);
+    }
+  });
+
+  it('is only for holders of the role (and admins), and only for ticked tasks', async () => {
+    assert.match((await choose('refresh', { roles: [OTHER_ROLE] })).content, /This menu is for <@&555000000000000001>/);
+    assert.match((await choose('refresh', { roles: [], admin: true })).content, /Update the flight list now · Test Air/);
+    tick(['release']);
+    assert.match((await choose('refresh')).content, /That task is not on this menu any more/);
+  });
+
+  it('checks again at Apply, so unticking a box stops a screen that is already open', async () => {
+    const s = await choose('live');
+    const check = await click(s, 'Turn off');
+    assert.match(check.content, /Check before applying/);
+    tick(['refresh']);
+    const done = await click(check, 'Apply');
+    assert.match(done.content, /You aren't allowed to do “Turn live flight tracking on or off” any more\. Nothing was changed\./);
+    assert.equal(panel().liveTracking, true);
+  });
+
+  it('applies once however often Apply is pressed', async () => {
+    const check = await click(await choose('live'), 'Turn off');
+    const apply = idOf(check, 'Apply');
+    const [a, b] = await Promise.all([component(apply), component(apply)]);
+    assert.equal([a, b].filter((x) => /Saved/.test(x.content)).length, 1);
+    assert.equal([a, b].filter((x) => /already done/.test(x.content)).length, 1);
+    assert.equal(panel().liveTracking, false);
+  });
+
+  it('keeps a screen to the person who opened it, and says when it has expired', async () => {
+    const check = await click(await choose('live'), 'Turn off');
+    assert.match((await click(check, 'Apply', { user: pilot })).content, /This screen has expired/);
+    h.clock.advance(31 * 60_000);
+    assert.match((await click(check, 'Apply')).content, /This screen has expired/);
+    assert.equal(panel().liveTracking, true);
+  });
+
+  it('asks which airline when the role covers more than one, and works on that one only', async () => {
+    const second = h.store.createPanel({ guildId: GUILD, name: 'Second Air', prefix: 'SEC', channelId: NEW_CHANNEL, now: T0 });
+    tick(ALL_TASKS, [pid(), second.id]);
+    const asked = await choose('live');
+    assert.match(asked.content, /Which airline\?/);
+    const s = await component(idOf(asked, 'Choose the airline'), 'string', [String(second.id)]);
+    assert.match(s.content, /Second Air/);
+    await click(await click(s, 'Turn off'), 'Apply');
+    assert.deepEqual([h.store.getPanel(second.id)!.liveTracking, panel().liveTracking], [false, true]);
+  });
+
+  it('refuses an airline the role does not cover, even if asked for', async () => {
+    const second = h.store.createPanel({ guildId: GUILD, name: 'Second Air', prefix: 'SEC', channelId: NEW_CHANNEL, now: T0 });
+    const third = h.store.createPanel({ guildId: GUILD, name: 'Third Air', prefix: 'THI', channelId: NEW_CHANNEL, now: T0 });
+    tick(ALL_TASKS, [pid(), second.id]);
+    const asked = await choose('live');
+    const s = await component(idOf(asked, 'Choose the airline'), 'string', [String(third.id)]);
+    assert.match(s.content, /You can no longer work on that airline/);
+  });
+
+  it('updates the flight list', async () => {
+    const done = await click(await choose('refresh'), 'Apply');
+    assert.match(done.content, /Redrew the \*\*Test Air\*\* panel/);
+    clean(done, 'refresh');
+  });
+
+  it('changes how the panel looks, showing the change before it is made', async () => {
+    const s = await choose('panel-look');
+    const form = await open(s, 'Layout');
+    const check = await submit(form, { choice: { mode: 'grid', dates: 'mdy' } });
+    assert.match(check.content, /Layout: \*\*Grid\*\*, dates month first/);
+    assert.equal(panel().layout, 'cards', 'nothing changes before Apply');
+    const done = await click(check, 'Apply');
+    assert.match(done.content, /✅ \*\*Saved\.\*\*\nLayout: \*\*Grid\*\* · dates month first/);
+    clean(done, 'layout');
+    assert.deepEqual([panel().layout, panel().gridDates], ['grid', 'mdy']);
+    const days = await click(await submit(await open(await choose('panel-look'), 'Days shown'), { choice: { days: '3' } }), 'Apply');
+    assert.match(days.content, /Days of flights shown: \*\*3\*\*/);
+    const completed = await click(await submit(await open(await choose('panel-look'), 'Completed flights'), { choice: { where: 'channel' }, channel: { channel: NEW_CHANNEL } }), 'Apply');
+    clean(completed, 'completed');
+    assert.equal(panel().completedChannelId, NEW_CHANNEL);
+  });
+
+  it('chooses who can reserve', async () => {
+    const pick = await click(await choose('panel-who'), 'Choose a role');
+    const check = await component(idOf(pick, 'Which role may reserve?'), 'role', [OTHER_ROLE]);
+    const done = await click(check, 'Apply');
+    assert.match(done.content, new RegExp(`Who can reserve flights: <@&${OTHER_ROLE}>`));
+    assert.equal(panel().requiredRoleId, OTHER_ROLE);
+  });
+
+  it('sets reminders and late departure warnings, and refuses a number that is not one', async () => {
+    const reminders = await submit(await open(await choose('reminders'), 'Change'), { choice: { mode: 'role', cleanup: 'off' }, role: { role: OTHER_ROLE } });
+    await click(reminders, 'Apply');
+    assert.deepEqual([panel().reminderMode, panel().reminderRoleId, panel().reminderCleanup], ['role', OTHER_ROLE, false]);
+    const bad = await submit(await open(await choose('departures'), 'Set the time'), { text: { minutes: 'soon' } });
+    assert.match(bad.content, /has to be a whole number/);
+    const good = await submit(await open(await choose('departures'), 'Set the time'), { text: { minutes: '45' } });
+    clean(await click(good, 'Apply'), 'departures');
+    assert.equal(panel().departWarningMinutes, 45);
+  });
+
+  it('turns flight numbers on only for an airline linked to FsHub, saying so otherwise', async () => {
+    const refused = await click(await click(await choose('numbers'), 'Turn on'), 'Apply');
+    assert.match(refused.content, /⚠️ .*FsHub/);
+    clean(refused, 'numbers');
+    assert.equal(panel().flightNumbers, false);
+  });
+
+  it('takes a pilot off a flight after showing who', async () => {
+    h.jobs.sync(pid(), [sj('a', 'EGLL-EGKK')]);
+    h.jobs.reserve(h.jobs.open(pid())[0]!.job.id, [1], { discordId: PILOT, username: 'alex' });
+    const s = await choose('release');
+    const code = h.jobs.open(pid())[0]!.job.code;
+    const check = await component(idOf(s, 'Choose the flight'), 'string', [`${code}|all`]);
+    assert.match(check.content, new RegExp(`Remove <@${PILOT}> from \\*\\*${code}\\*\\*`));
+    const done = await click(check, 'Apply');
+    clean(done, 'release');
+    assert.equal(h.jobs.open(pid())[0]!.legs[0]!.holder, null);
+  });
+
+  it("corrects a pilot's FsHub ID, and tells the pilot who did it", async () => {
+    const check = await submit(await open(await choose('pilot-id'), 'Choose the pilot'), { user: pilot, text: { id: '1234' } });
+    assert.match(check.content, new RegExp(`Set the FsHub ID of <@${PILOT}> to \`1234\``));
+    await click(check, 'Apply');
+    assert.equal(h.store.getPilotId(PILOT), 1234);
+    assert.match(pilot.lastText, new RegExp(`A manager \\(<@${MANAGER}>\\) set your FsHub pilot ID`));
+  });
+
+  it('uploads a flight list, and gives an example file', async () => {
+    const csvFile = 'id,legs,aircraft\nA1,EGLL-EGKK,A20N\nA2,EGLL-EGCC,A320\n';
+    d.ctx.fetchFn = (async () => new Response(csvFile)) as typeof fetch;
+    const s = await choose('import');
+    const example = await click(s, 'Get an example file');
+    assert.deepEqual(example.files.map((f: any) => f.name), ['sample-flights.csv']);
+    const check = await submit(await open(await choose('import'), 'Upload a file'), { file: { name: 'flights.csv', size: csvFile.length, url: 'https://cdn.discordapp.com/ephemeral-attachments/1/2/flights.csv' } });
+    clean(await click(check, 'Apply'), 'import');
+    assert.equal(h.jobs.open(pid()).length, 2);
+  });
+
+  it('adds a panel for the role, refuses a second one by the same name, and deletes one only after asking', async () => {
+    d.client.channel(NEW_CHANNEL);
+    const form = await open(await choose('panel-add'), 'Add a new panel');
+    const check = await submit(form, { text: { name: 'New Air', prefix: 'NEW' }, channel: { channel: NEW_CHANNEL } });
+    const done = await click(check, 'Apply');
+    clean(done, 'panel-add');
+    const made = h.store.getPanelByName(GUILD, 'New Air')!;
+    assert.ok(h.store.getRoleAccess(accessId)!.panelIds.includes(made.id), 'it joins the role’s airlines');
+    const again = await submit(await open(await choose('panel-add'), 'Add a new panel'), { text: { name: 'New Air' }, channel: { channel: NEW_CHANNEL } });
+    assert.match(again.content, /There is already a panel called New Air/);
+
+    tick(['panel-remove']);
+    const asked = await click(await choose('panel-remove'), 'Delete this panel');
+    assert.match(asked.content, /This cannot be undone/);
+    assert.ok(h.store.getPanel(pid()));
+    const removed = await click(asked, 'Yes, delete it');
+    assert.deepEqual(labels(removed), ['Done']);
+    assert.equal(h.store.getPanel(pid()), null);
+  });
+
+  it('keeps a change waiting when Discord does not take the Apply press', async () => {
+    const check = await click(await choose('live'), 'Turn off');
+    const dropped = base(idOf(check, 'Apply'), {}, { shown: [], modals: [], defers: [] });
+    Object.assign(dropped, {
+      isButton: () => true,
+      isStringSelectMenu: () => false,
+      isRoleSelectMenu: () => false,
+      isChannelSelectMenu: () => false,
+      isModalSubmit: () => false,
+      deferUpdate: async () => {
+        throw new Error('socket hang up');
+      },
+    });
+    await assert.rejects(managerHandler.handle(d.ctx, dropped), /socket hang up/);
+    assert.equal(panel().liveTracking, true, 'nothing was changed');
+    const done = await click(check, 'Apply');
+    assert.doesNotMatch(done.content, /already done/);
+    assert.equal(panel().liveTracking, false);
+  });
+
+  it('reaches every airline when there are more than a drop-down holds', async () => {
+    const ids = [pid()];
+    for (let i = 1; i < 30; i++) {
+      const prefix = `N${String(i).padStart(2, '0')}`;
+      ids.push(h.store.createPanel({ guildId: GUILD, name: `Airline ${prefix}`, abbr: prefix, prefix, channelId: CHANNEL, now: T0 }).id);
+    }
+    tick(['refresh', 'panel-add'], ids);
+    const options = (s: Screen): any[] => parts(s.components).find((c) => c.options)?.options ?? [];
+
+    const first = await choose('refresh');
+    assert.match(first.content, /Which airline\?\nPage 1 of 2/);
+    assert.equal(options(first).length, 25);
+    const second = await click(first, '▶');
+    clean(second, 'second page');
+    assert.match(second.content, /Page 2 of 2/);
+    assert.equal(options(second).length, 5);
+    const last = options(second).at(-1)!;
+    const home = await component(idOf(second, 'Choose the airline'), 'string', [last.value]);
+    assert.match(home.content, new RegExp(`Update the flight list now · ${last.label}`));
+
+    const move = await click(await choose('panel-add'), 'Move a panel');
+    const moveSecond = await click(move, '▶');
+    assert.equal(options(moveSecond).length, 5);
+    const where = await component(idOf(moveSecond, 'Choose the airline'), 'string', [options(moveSecond)[0].value]);
+    assert.match(where.content, /Move it to which channel\?/);
+  });
+
+  it('turns the market and weather boards on and off', async () => {
+    d.client.channel(NEW_CHANNEL);
+    await click(await submit(await open(await choose('market'), 'Turn on'), { channel: { channel: NEW_CHANNEL } }), 'Apply');
+    assert.equal(h.store.getMarketBoard(GUILD)!.channelId, NEW_CHANNEL);
+    const weather = await click(await submit(await open(await choose('weather'), 'Turn on'), { channel: { channel: NEW_CHANNEL }, text: { airports: 'EGLL KBOS' } }), 'Apply');
+    clean(weather, 'weather');
+    assert.deepEqual(h.store.getWeatherBoard(GUILD)!.airports, ['EGLL', 'KBOS']);
+    clean(await click(await click(await choose('market'), 'Turn off'), 'Apply'), 'market off');
+    assert.equal(h.store.getMarketBoard(GUILD), null);
+  });
+
+  it('refuses a sheet link that is not one, and changes nothing', async () => {
+    const check = await submit(await open(await choose('sheet'), 'Link a sheet'), { text: { link: 'https://example.com/not-a-sheet' } });
+    const done = await click(check, 'Apply');
+    assert.match(done.content, /⚠️ That isn't a Google Sheets link/);
+    assert.equal(panel().sheetId, null);
+  });
+
+  it('changes the hard landing pay cuts and limits, by airline and by aircraft', async () => {
+    const s = await choose('safety');
+    assert.match(s.content, /Pay cuts for hard landings: \*\*Off\*\*/);
+    await click(await submit(await open(s, 'Pay after a hard landing'), { text: { s1: '10', s2: '7', l1: '25', l2: '50' } }), 'Apply');
+    assert.deepEqual([panel().safetyShareTier1, panel().safetyShareTier2, panel().safetyLossTier1, panel().safetyLossTier2], [10, 7, 25, 50]);
+    const bad = await click(await submit(await open(await choose('safety'), 'Landing limits'), { text: { warn: '700', tier1: '500', tier2: '600' } }), 'Apply');
+    assert.match(bad.content, /⚠️/);
+    clean(bad, 'safety limits');
+    const fleet = await click(await choose('safety'), 'Limits by aircraft');
+    const added = await submit(await open(fleet, 'Add another type'), { text: { code: 'a320', warn: '300', tier1: '450', tier2: '550' } });
+    await click(added, 'Apply');
+    assert.deepEqual(h.store.listSafetyLimits(pid()).get('A320'), { warn: 300, tier1: 450, tier2: 550 });
+  });
+
+  it('shows a profit check refusal in plain words', async () => {
+    const s = await choose('write');
+    assert.deepEqual(labels(s), ['Fill in profit and pay', 'Only check', 'Cancel']);
+    const done = await click(s, 'Only check');
+    assert.match(done.content, /⚠️ .*no FsHub token/);
+    clean(done, 'write');
+  });
+
+  it('says paying is not set up until it is, and saves the pay settings after showing them', async () => {
+    const { Payroll } = await import('../src/services/payrollService.js');
+    const { NotConnectedGateway } = await import('../src/services/payGateway.js');
+    d.ctx.payroll = new Payroll({ store: h.store, gateway: new NotConnectedGateway(), writeback: null, now: () => h.clock.now });
+    assert.match((await choose('pay')).content, /Paying pilots isn't set up for this airline yet/);
+    h.store.updatePanel(pid(), { sheetId: 'SHEET1234567890123456789012345678901234', sheetGid: '1' });
+    assert.match((await choose('pay-setup')).content, /no first day set\*\*\. Until one is, a pay list holds every completed flight not marked paid/);
+    const form = await open(await choose('pay-setup'), 'Change settings');
+    const check = await submit(form, { text: { source: '9954-0000123', info: 'https://docs.google.com/spreadsheets/d/SHEET1234567890123456789012345678901234/edit#gid=2', at: '06:30' }, choice: { daily: 'on' } });
+    assert.match(check.content, /Daily pay list: \*\*On\*\*, at 06:30 Zulu/);
+    assert.equal(h.store.getPayrollSettings(pid()), null);
+    const done = await click(check, 'Apply');
+    assert.match(done.content, /Saved\.\*\* Nothing was paid/);
+    assert.deepEqual([h.store.getPayrollSettings(pid())!.sourceAccount, h.store.getPayrollSettings(pid())!.runAtMinute, h.store.getPayrollSettings(pid())!.enabled], ['9954-0000123', 390, true]);
+    clean(done, 'pay-setup');
+  });
+});
+
+describe('putting what the old commands say into the menu\'s words', () => {
+  it('drops sentences that only say how to change something, after a success', () => {
+    assert.equal(menuWords('Done. The panel lists the next 3 days. Change it with `/setup window days:` (1 to 7).'), 'Done. The panel lists the next 3 days.');
+    assert.equal(menuWords('Anyone who can see the channel can reserve (use `/setup panel-role` to require a role).'), 'Anyone who can see the channel can reserve.');
+  });
+  it('names the task instead of the command where the sentence has to stay', () => {
+    assert.equal(menuWords('It is read again every hour, or on `/setup refresh`.'), 'It is read again every hour, or on **Update the flight list now**.');
+    assert.equal(menuWords('Link one with `/setup sheet`.', false), 'Link one with **Change the Google Sheet connection**.');
+    assert.equal(menuWords('Turn it back on with `mode:on`.', false), 'Turn it back on with **On**.');
+  });
+  it('leaves ordinary text alone', () => {
+    assert.equal(menuWords('✅ Redrew the **Test Air** panel (updated). Use `/eta` to see arrivals.'), '✅ Redrew the **Test Air** panel (updated). Use `/eta` to see arrivals.');
+  });
+});

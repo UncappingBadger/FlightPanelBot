@@ -4,6 +4,7 @@ import { renderFuel } from '../aerodaqUi.js';
 import type { Command } from '../context.js';
 import { UserError } from '../errors.js';
 import { noPings } from '../ui.js';
+import { since } from '../../util/clock.js';
 
 /** One person can look up an airport this often, so a busy channel cannot flood AeroDAQ through the bot. */
 export const FUEL_COOLDOWN_MS = 3_000;
@@ -27,7 +28,7 @@ export const fuelCommand: Command = {
 
     const now = ctx.now();
     const last = lastUse.get(interaction.user.id);
-    if (last !== undefined && now - last < FUEL_COOLDOWN_MS) throw new UserError('One moment, then ask again.');
+    if (last !== undefined && since(last, now) < FUEL_COOLDOWN_MS) throw new UserError('One moment, then ask again.');
     lastUse.set(interaction.user.id, now);
     if (lastUse.size > 5000) for (const [k, t] of lastUse) if (now - t > FUEL_COOLDOWN_MS) lastUse.delete(k);
 

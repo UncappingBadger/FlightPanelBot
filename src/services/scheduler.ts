@@ -42,6 +42,8 @@ export interface SchedulerOptions {
   departures?: { run(): Promise<unknown> };
   /** Puts backup pilots that are not in the airline's sheet yet there (once an hour). Runs in the same lane, after the reads and completions. */
   backups?: { run(): Promise<unknown> };
+  /** Tries again the changes to the sheets that did not take. Runs in the same lane, before the backup pilots. */
+  retries?: { run(): Promise<unknown> };
 }
 
 /**
@@ -70,6 +72,7 @@ export class Scheduler {
   private readonly daily: SchedulerOptions['daily'];
   private readonly payroll: SchedulerOptions['payroll'];
   private readonly backups: SchedulerOptions['backups'];
+  private readonly retries: SchedulerOptions['retries'];
   private readonly panels: SchedulerOptions['panels'];
   private laneRunning = false;
   private lane: Promise<void> = Promise.resolve();
@@ -98,6 +101,7 @@ export class Scheduler {
     this.daily = opts.daily;
     this.payroll = opts.payroll;
     this.backups = opts.backups;
+    this.retries = opts.retries;
     this.panels = opts.panels;
   }
 
@@ -121,7 +125,7 @@ export class Scheduler {
    * overlapping lane is skipped just as an overlapping pass is.
    */
   private startLane(): Promise<void> {
-    if (this.stopped || this.laneRunning || (!this.fshub && !this.autoComplete && !this.live && !this.etas && !this.monitors && !this.numbers && !this.departures && !this.daily && !this.payroll && !this.backups)) return this.lane;
+    if (this.stopped || this.laneRunning || (!this.fshub && !this.autoComplete && !this.live && !this.etas && !this.monitors && !this.numbers && !this.departures && !this.daily && !this.payroll && !this.backups && !this.retries)) return this.lane;
     this.laneRunning = true;
     this.lane = (async () => {
       // One step of the lane. Once the bot is stopping, the steps that have not started are not started (the database and Discord are about to
@@ -148,6 +152,8 @@ export class Scheduler {
         // After the FsHub reads, so a leg FsHub has just shown flown is not warned about; and here, not in the main pass, because the
         // first look at an airport can mean a large download.
         await step(this.departures, 'Departure warnings failed');
+        // Changes to the sheets that did not take a few minutes ago.
+        await step(this.retries, 'Trying sheet changes again failed');
         // Backup pilots put down before they were written in the sheet, or while it could not be reached.
         await step(this.backups, 'Checking the backup pilots against the sheet failed');
         await step(this.daily, 'The daily note failed');

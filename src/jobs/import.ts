@@ -267,7 +267,7 @@ export function parseJobsFile(text: string, filename: string): SourceJob[] {
   if (!header) throw new ImportError('The file is empty.');
   const names = header.map(fieldName);
   if (!names.includes('legs')) {
-    throw new ImportError("I couldn't find a `legs` (or `route`) column in the first row. See `/setup template` for the layout.");
+    throw new ImportError("I couldn't find a `legs` (or `route`) column in the first row. The example file shows the layout.");
   }
   if (rows.length - 1 > MAX_JOBS) throw new ImportError(`More than ${MAX_JOBS} jobs in one file.`);
   rows.slice(1).forEach((cells, i) => {

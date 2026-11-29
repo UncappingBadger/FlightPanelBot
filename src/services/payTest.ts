@@ -44,7 +44,7 @@ export function findAccount(accounts: BankAccount[], input: string, role: 'from'
   if (exact.length === 1) return exact[0] as BankAccount;
   const partial = accounts.filter((a) => norm(a.name).includes(text));
   if (partial.length === 1) return partial[0] as BankAccount;
-  if (partial.length > 1) throw new TestTransferError(`More than one of the accounts I can see matches "${input.trim().slice(0, 40)}": use the account number (\`/payroll accounts\` lists them).`);
+  if (partial.length > 1) throw new TestTransferError(`More than one of the accounts I can see matches "${input.trim().slice(0, 40)}": use the account number.`);
   throw new TestTransferError(`I can't see an account matching "${input.trim().slice(0, 40)}" with the FsHub token, and a test only moves money between accounts I can see. \`/payroll accounts\` lists them.`);
 }
 

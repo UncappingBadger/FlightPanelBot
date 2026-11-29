@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { startBot as realStartBot, type BotHandle, type ServerInfo, type StartOptions } from '../bot.js';
 import type { Config } from '../config.js';
+import type { RoleConsole } from '../discord/roleConsole.js';
 import type { SetupConsole } from '../discord/setupConsole.js';
 import type { AirlineSettings } from '../services/airlineSettings.js';
 import type { Logger } from '../util/log.js';
@@ -36,6 +37,27 @@ export function explainStartFailure(e: unknown): { message: string; retry: boole
   }
   if (/ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|fetch failed|took too long|getaddrinfo|socket hang up|operation was aborted|AbortError/i.test(`${code ?? ''} ${text}`)) {
     return { message: "I can't reach Discord right now. I'll keep trying by myself.", retry: true };
+  }
+  if (/database disk image is malformed|file is not a database|SQLITE_(CORRUPT|NOTADB)/i.test(`${code ?? ''} ${text}`)) {
+    return { message: "The bot's database file is damaged and can't be opened (data\\bot.sqlite in the bot's data folder). There are daily copies in data\\backups\\daily: close the bot, put the newest in its place under the name bot.sqlite, delete bot.sqlite-wal and bot.sqlite-shm beside it if they exist, and start the bot again. The log says more.", retry: false };
+  }
+  // Another program (a database viewer, a backup tool) holding the file passes by itself.
+  if (/database is locked|SQLITE_BUSY/i.test(`${code ?? ''} ${text}`)) {
+    return { message: "Another program is holding the bot's database file. I'll keep trying by myself.", retry: true };
+  }
+  // The saved Google key, damaged or replaced since it was added. The page's own check says what is wrong with it.
+  if (/^GOOGLE_SERVICE_ACCOUNT_FILE\b/.test(text)) {
+    return { message: "The saved Google key can't be used (it may be damaged). On the settings page, add the key file you downloaded from Google Cloud again.", retry: false };
+  }
+  // The drive and the file: each passes once the person has put it right, so the bot keeps trying.
+  if (/database or disk is full|SQLITE_FULL|ENOSPC/i.test(`${code ?? ''} ${text}`)) {
+    return { message: "The drive that holds the bot's data folder is full, so nothing can be saved. Free up some space on it. I'll keep trying by myself.", retry: true };
+  }
+  if (/readonly database|SQLITE_READONLY/i.test(`${code ?? ''} ${text}`)) {
+    return { message: "The bot's database file is read-only, so nothing can be saved. In File Explorer, open the Properties of data\\bot.sqlite in the bot's data folder and untick Read-only. I'll keep trying by myself.", retry: true };
+  }
+  if (/unable to open database file|disk I\/O error|SQLITE_(CANTOPEN|IOERR)/i.test(`${code ?? ''} ${text}`)) {
+    return { message: "Windows would not let the bot open its database file (data\\bot.sqlite in the bot's data folder). Check that the drive is there and that an antivirus program is not blocking the file. I'll keep trying by myself.", retry: true };
   }
   // Discord itself having trouble (a server error, or asking everyone to slow down) passes: it is no reason to stay offline until someone looks.
   const status = (e as { status?: unknown } | null)?.status;
@@ -75,6 +97,11 @@ export class Supervisor {
     return this.bot?.settings ?? null;
   }
 
+  /** What the settings page's "Who can do what" section reads and saves with, or null while the bot is not running. */
+  roles(): RoleConsole | null {
+    return this.bot?.roles ?? null;
+  }
+
   /** What the settings page runs the `/setup` commands with, or null while the bot is not running. */
   setup(): SetupConsole | null {
     return this.bot?.setup ?? null;
@@ -83,9 +110,12 @@ export class Supervisor {
   state(): HostState {
     const settings = loadSettings(this.o.paths);
     const clientId = clientIdFromToken(settings.discordToken);
+    // A running bot may have something to add, such as signs that it is also running somewhere else.
+    const warning = this.phase === 'online' ? (this.bot?.warning?.() ?? null) : null;
     return {
       phase: this.phase,
-      message: this.message,
+      message: warning ? `${this.message} ${warning}` : this.message,
+      ...(warning ? { warning } : {}),
       botName: this.botName,
       inviteUrl: clientId ? inviteUrl(clientId) : null,
       servers: this.servers,
@@ -151,6 +181,9 @@ export class Supervisor {
           if (generation !== this.generation) return;
           this.servers = servers;
           this.o.onState(this.state());
+        },
+        onWarning: () => {
+          if (generation === this.generation) this.o.onState(this.state());
         },
       });
       if (generation !== this.generation) {

@@ -3,6 +3,7 @@ import { readFileSync, rmSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Logger } from '../util/log.js';
+import type { RoleConsole } from '../discord/roleConsole.js';
 import { setupTabs, tabPhrase, type SetupConsole } from '../discord/setupConsole.js';
 import { SettingsError, type AirlineSettings, type LimitsChange, type SafetyPatch } from '../services/airlineSettings.js';
 import { fshubTokenProblem, normalizeFsHubToken } from '../fshub/client.js';
@@ -15,12 +16,15 @@ import { CHAT_SCOPES, pollDeviceFlow, revokeToken, startDeviceFlow, TwitchAuthEr
 import { readTokens, removeTokens, writeTokens } from '../twitch/tokens.js';
 import { discordTokenProblem, loadSettings, normalizeChannel, normalizeToken, removeGoogleKey, saveGoogleKey, saveSettings } from './settings.js';
 import type { Supervisor } from './supervisor.js';
+import type { DailyBackups } from './backups.js';
 import type { UpdateChecker } from './updates.js';
 
 export interface WebOptions {
   supervisor: Supervisor;
   /** Looks for a newer release on GitHub. */
   updates: UpdateChecker;
+  /** The daily copy of the database; absent in tests that do not use it. */
+  backups?: DailyBackups;
   paths: HostPaths;
   log: Logger;
   version: string;
@@ -48,6 +52,8 @@ export interface WebServer {
 const MAX_BODY_BYTES = 256 * 1024;
 /** The settings page's command runner takes more: a flights file for the import tab can be 256 KB of text, which is a little more once it is JSON. */
 const MAX_RUN_BODY_BYTES = 1024 * 1024;
+/** The most of a refused, oversized request that is read and thrown away before the connection is simply cut. */
+const MAX_DRAINED_BYTES = 32 * 1024 * 1024;
 /** What the page sends to say the host has read the warning and means it. A request without it resets nothing. */
 export const RESET_CONFIRMATION = 'DELETE EVERYTHING';
 
@@ -66,15 +72,18 @@ const safeEqual = (a: string, b: string) => {
   return x.length === y.length && timingSafeEqual(x, y);
 };
 
-async function readJson(req: IncomingMessage, limit = MAX_BODY_BYTES): Promise<Record<string, unknown>> {
+export async function readJson(req: IncomingMessage, limit = MAX_BODY_BYTES): Promise<Record<string, unknown>> {
   if (!/^application\/json\b/i.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'Send JSON.');
   const chunks: Buffer[] = [];
   let size = 0;
+  // An oversized request is still read to its end, and thrown away: stopping halfway drops the connection, so the page would see a network
+  // error instead of the reason, and so would whatever it asked next on that connection. Only something absurd is cut off.
   for await (const chunk of req) {
     size += (chunk as Buffer).length;
-    if (size > limit) throw new HttpError(413, 'That is too large.');
-    chunks.push(chunk as Buffer);
+    if (size > MAX_DRAINED_BYTES) break;
+    if (size <= limit) chunks.push(chunk as Buffer);
   }
+  if (size > limit) throw new HttpError(413, 'That is too large.');
   try {
     const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
@@ -147,6 +156,16 @@ export async function startWebServer(opts: WebOptions): Promise<WebServer> {
     if (!setup) throw new HttpError(409, 'The bot is not running, so there is nothing to set up yet. Once it is online (it needs the Discord token), the servers appear here.');
     return setup;
   };
+  /** The "Who can do what" console of the running bot. */
+  const rolesOf = (): RoleConsole => {
+    const roles = opts.supervisor.roles();
+    if (!roles) throw new HttpError(409, 'The bot is not running, so there is nothing to set up yet. Once it is online (it needs the Discord token), the servers appear here.');
+    return roles;
+  };
+  const guildOf = (raw: unknown): string => {
+    if (typeof raw !== 'string' || !/^\d{15,22}$/.test(raw)) throw new HttpError(400, 'Choose a server.');
+    return raw;
+  };
   /** A panel number from the page. */
   const panelOf = (raw: unknown): number => {
     const n = typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : raw;
@@ -173,7 +192,7 @@ export async function startWebServer(opts: WebOptions): Promise<WebServer> {
     if (!safeEqual(given, opts.key)) throw new HttpError(403, 'Open the setup page from the Flight Panel Bot tray icon.');
 
     if (req.method === 'GET' && url.pathname === '/') return send(res, 200, renderPage(opts.version), 'text/html; charset=utf-8');
-    if (req.method === 'GET' && url.pathname === '/api/state') return json(res, 200, { ...opts.supervisor.state(), update: opts.updates.status() });
+    if (req.method === 'GET' && url.pathname === '/api/state') return json(res, 200, { ...opts.supervisor.state(), update: opts.updates.status(), ...(opts.backups ? { backup: opts.backups.status() } : {}) });
     if (req.method === 'GET' && url.pathname === '/api/logs') {
       const count = Math.min(Math.max(Number(url.searchParams.get('n')) || 200, 1), 500);
       return json(res, 200, { lines: opts.tail(count) });
@@ -194,6 +213,10 @@ export async function startWebServer(opts: WebOptions): Promise<WebServer> {
       } catch (e) {
         throw new HttpError(404, e instanceof Error ? e.message : 'I could not read that server.');
       }
+    }
+    if (req.method === 'GET' && url.pathname === '/api/roles') {
+      const guild = guildOf(url.searchParams.get('guild'));
+      return json(res, 200, await asHttp(() => rolesOf().view(guild)));
     }
     if (req.method === 'GET' && url.pathname === '/api/airlines') return json(res, 200, { airlines: settingsOf().airlines() });
     if (req.method === 'GET' && url.pathname === '/api/airline/safety') return json(res, 200, await asHttp(async () => settingsOf().safety(panelOf(url.searchParams.get('panel')))));
@@ -273,6 +296,18 @@ export async function startWebServer(opts: WebOptions): Promise<WebServer> {
         current.checkForUpdates = body.enabled;
         saveSettings(opts.paths, current);
         return json(res, 200, opts.updates.status());
+      }
+
+      // Switch the daily backup of the database on or off.
+      case '/api/backup/auto': {
+        if (typeof body.enabled !== 'boolean') throw new HttpError(400, 'Say whether to back up every day.');
+        if (!opts.backups) throw new HttpError(404, 'This copy of the app makes no backups.');
+        const current = loadSettings(opts.paths);
+        if (body.enabled) delete current.dailyBackup;
+        else current.dailyBackup = false;
+        saveSettings(opts.paths, current);
+        if (body.enabled) opts.backups.check(); // a copy that is due is made at once
+        return json(res, 200, opts.backups.status());
       }
 
       case '/api/google-key': {
@@ -454,8 +489,31 @@ export async function startWebServer(opts: WebOptions): Promise<WebServer> {
         const panel = body.panel === undefined || body.panel === null ? null : Number(body.panel);
         if (panel !== null && (!Number.isSafeInteger(panel) || panel < 1)) throw new HttpError(400, 'Choose an airline.');
         const result = await setupOf().run({ tab: body.tab, guild: body.guild, panel, values: (values ?? {}) as Record<string, unknown>, status: body.status === true });
+        // A panel made or removed changes what the task menus say.
+        if (result.ok && body.status !== true && (body.tab === 'panel-add' || body.tab === 'panel-remove')) await opts.supervisor.roles()?.refreshMenus();
         if (!result.ok || body.status !== true) opts.log.info(`Settings page: ${body.tab}${result.ok ? '' : ' (refused)'}`);
         return json(res, 200, result);
+      }
+
+      case '/api/roles/save': {
+        const guild = guildOf(body.guild);
+        const roleId = body.roleId === null ? null : typeof body.roleId === 'string' && /^\d{15,22}$/.test(body.roleId) ? body.roleId : undefined;
+        if (roleId === undefined) throw new HttpError(400, 'Choose a Discord role first.');
+        if (typeof body.channelId !== 'string') throw new HttpError(400, 'Choose a channel.');
+        const panelIds = Array.isArray(body.panelIds) ? body.panelIds.filter((x): x is number => Number.isSafeInteger(x)) : [];
+        const tasks = Array.isArray(body.tasks) ? body.tasks.filter((x): x is string => typeof x === 'string') : [];
+        const channelId = body.channelId;
+        const saved = await asHttp(() => rolesOf().save({ guild, roleId, channelId, panelIds, tasks }));
+        opts.log.info(`Settings page: who can do what was changed (${saved.entry.owner ? 'owner and admins' : 'a role'}, ${saved.entry.tasks.length} task(s))`);
+        return json(res, 200, saved);
+      }
+      case '/api/roles/remove': {
+        const guild = guildOf(body.guild);
+        const id = Number(body.id);
+        if (!Number.isSafeInteger(id) || id < 1) throw new HttpError(400, 'Choose a role.');
+        await asHttp(() => rolesOf().remove(guild, id));
+        opts.log.info('Settings page: a role was removed from who can do what');
+        return json(res, 200, { ok: true });
       }
 
       case '/api/restart':

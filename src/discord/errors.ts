@@ -24,6 +24,22 @@ export function isDmClosed(e: unknown): boolean {
   return discordErrorCode(e) === 50007;
 }
 
+/** Discord error 40060: this press has already been answered. */
+export const ALREADY_ANSWERED = 40060;
+
+/**
+ * Tell Discord a confirming press was received, before acting on it. When Discord does not take the answer, nothing has been done yet, so what was
+ * waiting for the press is put back to be pressed again. (Not when somebody else answered it first: then it is theirs to act on.)
+ */
+export async function answerOrPutBack(answer: () => Promise<unknown>, putBack: () => void): Promise<void> {
+  try {
+    await answer();
+  } catch (e) {
+    if (discordErrorCode(e) !== ALREADY_ANSWERED) putBack();
+    throw e;
+  }
+}
+
 /** Discord error 10008: that message no longer exists (someone deleted it). */
 export function isUnknownMessage(e: unknown): boolean {
   return discordErrorCode(e) === 10008;
@@ -39,6 +55,8 @@ export function isMissingAccess(e: unknown): boolean {
 export function describeError(e: unknown, log: Logger): string {
   if (e instanceof UserError || e instanceof JobError || e instanceof PayrollError) return e.message;
   if (e instanceof ImportError) return [e.message, ...e.problems.map((p) => `• ${p}`)].join('\n');
+  // A press that lands while the bot is closing (a restart, an update, Reset everything) is not a fault.
+  if (e instanceof Error && /database is not open/i.test(e.message)) return 'I am restarting just now. Please try again in a minute.';
   log.error('Unhandled error while handling an interaction', e);
   return 'Something went wrong on my side. Please try again, and let the bot owner know if it keeps happening.';
 }

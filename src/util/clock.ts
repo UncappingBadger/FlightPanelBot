@@ -27,3 +27,15 @@ export const appNow: () => number = TEST_BUILD ? scaledClock(TIME_SCALE, Date.no
 
 /** The time a duration is measured with (how long something took): always real, even in the test build, where `appNow` runs fast. */
 export const realMs = (): number => performance.now();
+
+/** A stamp this little ahead of the clock is ordinary drift; further ahead, the PC's clock has been put back since it was made. */
+const FUTURE_SLACK_MS = 5_000;
+
+/**
+ * How long ago `then` was, by a clock reading `now`. A stamp from the future counts as long ago: a PC's clock can be put back (a correction
+ * after starting up, a second operating system), and taken at its word a pause of three seconds would then last as long as the clock was out.
+ */
+export function since(then: number, now: number): number {
+  const ago = now - then;
+  return ago < -FUTURE_SLACK_MS ? Number.POSITIVE_INFINITY : ago;
+}

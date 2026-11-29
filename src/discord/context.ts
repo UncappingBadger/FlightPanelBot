@@ -23,11 +23,14 @@ import type { FsHubSync } from '../services/fshubSync.js';
 import type { JobService } from '../services/jobs.js';
 import type { SourceRefresher } from '../services/refresh.js';
 import type { Payroll } from '../services/payrollService.js';
+import type { SheetRetries } from '../services/sheetRetries.js';
 import type { SheetWriteBack } from '../services/writeback.js';
 import type { Logger } from '../util/log.js';
+import type { ManagerMenus } from './manager/menu.js';
 import type { MarketService } from './market.js';
 import type { ManagerCheck } from './notifier.js';
 import type { PanelService } from './panel.js';
+import type { SecondCopyWatch } from './secondCopy.js';
 import type { WeatherBoardService } from './weatherBoard.js';
 
 /** Everything a command handler needs, created once at startup. */
@@ -51,6 +54,8 @@ export interface BotContext {
   weather: WeatherBoardService;
   /** Writes pilots' names and completions into a linked Google Sheet; null when the bot has no Google credentials. */
   writeback: SheetWriteBack | null;
+  /** Tries a change to the sheet again when it did not take; absent without a Google key, and in tests that do not use it. */
+  sheetRetries?: SheetRetries;
   /** FsHub, for checking pilot IDs and reading an airline's roster; null when the host saved no FsHub token. */
   fshub: FsHubApi | null;
   /** Reads linked airlines' FsHub rosters; null together with `fshub`. */
@@ -69,8 +74,12 @@ export interface BotContext {
   payroll?: Payroll | null;
   /** Who a report to this panel's managers reaches, and whether the roles could be looked up; absent in tests that do not use it. */
   managerCheck?: (panel: Panel) => Promise<ManagerCheck>;
+  /** Watches for signs that the bot is also running somewhere else; absent in tests that do not use it. */
+  secondCopy?: SecondCopyWatch;
   /** The one moment each hour at which all the hourly checks happen; absent in tests that do not use it. */
   slot?: HourlySlot;
+  /** Keeps each role's task menu posted in its channel; absent in tests that do not use it. */
+  menus?: ManagerMenus | null;
   log: Logger;
   now: () => number;
   /** For downloading admin-uploaded files; replaceable in tests. */
@@ -83,6 +92,7 @@ export interface Command {
   autocomplete?(ctx: BotContext, interaction: AutocompleteInteraction): Promise<void>;
 }
 
+/** (A task menu also has role, channel and user drop-downs; its handler is given those too, and knows it.) */
 export type ComponentInteraction = ButtonInteraction | StringSelectMenuInteraction | ModalSubmitInteraction;
 
 export interface ComponentHandler {

@@ -1,6 +1,7 @@
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
 import { callerPath } from '../util/debugBuild.js';
 import type { Logger } from '../util/log.js';
+import { ALL_TASKS, isTaskId, orderTasks, type TaskId } from '../services/roleTasks.js';
 import { safetyPolicyOf, type SafetyLimits, type SafetyPolicy } from '../services/safetyPay.js';
 import type { FlightHint } from '../services/writeback.js';
 import { installReservationAudit, type AuditRow } from './debugAudit.js';
@@ -8,6 +9,20 @@ import { installReservationAudit, type AuditRow } from './debugAudit.js';
 /* ------------------------------------------------------------------ types */
 
 /** A flight board for one airline in one server, living in one channel. Configured by admins only. */
+/** What one Discord role (or the server's owner and admins) may do, and where its menu is. */
+export interface RoleAccess {
+  id: number;
+  guildId: string;
+  /** Null for the built-in entry of the server's owner and admins, which has every task and every airline. */
+  roleId: string | null;
+  /** The channel its menu is posted in; null until one is chosen. */
+  channelId: string | null;
+  messageId: string | null;
+  /** The airlines (panels) it covers. */
+  panelIds: number[];
+  tasks: TaskId[];
+}
+
 export interface Panel {
   id: number;
   guildId: string;
@@ -293,6 +308,29 @@ export interface Leg {
   arr: string;
   /** Who the airline's own schedule says is flying this leg. A name only; not a Discord account. */
   sheetHolder: string | null;
+}
+
+export type SheetRetryKind = 'claim' | 'unclaim' | 'claim-backup' | 'unclaim-backup' | 'rename' | 'rename-backup' | 'complete';
+
+/** A change to an airline's sheet that did not take, waiting to be tried again. */
+export interface SheetRetry {
+  id: number;
+  panelId: number;
+  kind: SheetRetryKind;
+  jobId: number;
+  /** Whose command it was for. */
+  discordId: string | null;
+  sourceKey: string;
+  /** The flight ID, for the words. */
+  code: string;
+  /** The name to write, or to take out. */
+  name: string;
+  /** For a rename: the name the cell has. */
+  oldName: string | null;
+  /** For a completion from FsHub: the flights that prove it. */
+  flights: number[];
+  dueAt: number;
+  createdAt: number;
 }
 
 export interface Holder {
@@ -937,6 +975,55 @@ export class Store {
 
   insertLeg(jobId: number, legNo: number, dep: string, arr: string, sheetHolder: string | null = null): void {
     this.run('INSERT INTO job_legs(job_id, leg_no, dep, arr, sheet_holder) VALUES (?,?,?,?,?)', jobId, legNo, dep, arr, sheetHolder);
+  }
+
+  /* ------------------------------------------------------------------ sheet changes to try again */
+
+  /** Keep a change to try again. It replaces any waiting change to the same cell of the same flight, which it has overtaken. */
+  addSheetRetry(r: Omit<SheetRetry, 'id'>): number {
+    const cell = r.kind.endsWith('-backup') ? ['claim-backup', 'unclaim-backup', 'rename-backup'] : ['claim', 'unclaim', 'rename', 'complete'];
+    this.run(
+      `DELETE FROM sheet_retries WHERE panel_id = ? AND job_id = ? AND kind IN (${cell.map(() => '?').join(',')})`,
+      r.panelId,
+      r.jobId,
+      ...cell,
+    );
+    return this.run(
+      'INSERT INTO sheet_retries(panel_id, kind, job_id, discord_id, source_key, code, name, old_name, flights, due_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+      r.panelId,
+      r.kind,
+      r.jobId,
+      r.discordId,
+      r.sourceKey,
+      r.code,
+      r.name,
+      r.oldName,
+      r.flights.length > 0 ? JSON.stringify(r.flights) : null,
+      r.dueAt,
+      r.createdAt,
+    ).lastId;
+  }
+
+  /** The waiting changes whose time has come, oldest first. One dated far ahead (the PC's clock was put back since) is due too. */
+  listDueSheetRetries(now: number): SheetRetry[] {
+    return this.all('SELECT * FROM sheet_retries WHERE due_at <= ? OR created_at > ? ORDER BY id', now, now + 3_600_000).map((r) => ({
+      id: n(r.id),
+      panelId: n(r.panel_id),
+      kind: s(r.kind) as SheetRetryKind,
+      jobId: n(r.job_id),
+      discordId: r.discord_id === null ? null : s(r.discord_id),
+      sourceKey: s(r.source_key),
+      code: s(r.code),
+      name: s(r.name),
+      oldName: r.old_name === null ? null : s(r.old_name),
+      flights: r.flights === null ? [] : (JSON.parse(s(r.flights)) as number[]),
+      dueAt: n(r.due_at),
+      createdAt: n(r.created_at),
+    }));
+  }
+
+  deleteSheetRetry(id: number): void {
+    this.run('DELETE FROM sheet_retries WHERE id = ?', id);
   }
 
   setLegSheetHolder(jobId: number, legNo: number, sheetHolder: string | null): void {
@@ -1729,6 +1816,81 @@ export class Store {
     return this.run('DELETE FROM refresh_roles WHERE guild_id = ?', guildId).changes;
   }
 
+  /* ------------------------------------------------------------------ who may do what */
+
+  private toRoleAccess(r: Row): RoleAccess {
+    const id = n(r.id);
+    const guildId = s(r.guild_id);
+    const roleId = sn(r.role_id);
+    let saved: unknown = [];
+    try {
+      saved = JSON.parse(s(r.tasks));
+    } catch {
+      /* nothing ticked */
+    }
+    return {
+      id,
+      guildId,
+      roleId,
+      channelId: sn(r.channel_id),
+      messageId: sn(r.message_id),
+      panelIds:
+        roleId === null
+          ? this.all('SELECT id FROM panels WHERE guild_id = ? ORDER BY airline_name', guildId).map((x) => n(x.id))
+          : this.all('SELECT p.id AS id FROM role_airlines a JOIN panels p ON p.id = a.panel_id WHERE a.access_id = ? ORDER BY p.airline_name', id).map((x) => n(x.id)),
+      tasks: roleId === null ? [...ALL_TASKS] : orderTasks(Array.isArray(saved) ? saved.filter(isTaskId) : []),
+    };
+  }
+
+  /** A server's entries: the owner and admins first (when it has a channel), then the roles in the order they were added. */
+  listRoleAccess(guildId: string): RoleAccess[] {
+    return this.all('SELECT * FROM role_access WHERE guild_id = ? ORDER BY role_id IS NOT NULL, created_at, id', guildId).map((r) => this.toRoleAccess(r));
+  }
+
+  listAllRoleAccess(): RoleAccess[] {
+    return this.all('SELECT * FROM role_access ORDER BY id').map((r) => this.toRoleAccess(r));
+  }
+
+  getRoleAccess(id: number): RoleAccess | null {
+    const r = this.get('SELECT * FROM role_access WHERE id = ?', id);
+    return r ? this.toRoleAccess(r) : null;
+  }
+
+  /** The entry for a role of a server (null: the owner and admins). */
+  findRoleAccess(guildId: string, roleId: string | null): RoleAccess | null {
+    const r = this.get("SELECT * FROM role_access WHERE guild_id = ? AND IFNULL(role_id, '') = ?", guildId, roleId ?? '');
+    return r ? this.toRoleAccess(r) : null;
+  }
+
+  /** Make or replace what a role may do. The posted menu message is remembered across the change (see `setRoleMessage`). */
+  saveRoleAccess(a: { guildId: string; roleId: string | null; channelId: string | null; panelIds: readonly number[]; tasks: readonly TaskId[]; now: number }): RoleAccess {
+    const before = this.findRoleAccess(a.guildId, a.roleId);
+    const tasks = JSON.stringify(a.roleId === null ? [] : orderTasks(a.tasks));
+    let id: number;
+    if (before) {
+      id = before.id;
+      this.run('UPDATE role_access SET channel_id = ?, tasks = ?, updated_at = ? WHERE id = ?', a.channelId, tasks, a.now, id);
+    } else {
+      id = Number(this.run('INSERT INTO role_access (guild_id, role_id, channel_id, tasks, created_at, updated_at) VALUES (?,?,?,?,?,?)', a.guildId, a.roleId, a.channelId, tasks, a.now, a.now).lastId);
+    }
+    this.run('DELETE FROM role_airlines WHERE access_id = ?', id);
+    if (a.roleId !== null) for (const panelId of new Set(a.panelIds)) this.run('INSERT INTO role_airlines (access_id, panel_id) SELECT ?, id FROM panels WHERE id = ? AND guild_id = ?', id, panelId, a.guildId);
+    return this.getRoleAccess(id) as RoleAccess;
+  }
+
+  setRoleMessage(id: number, messageId: string | null): void {
+    this.run('UPDATE role_access SET message_id = ? WHERE id = ?', messageId, id);
+  }
+
+  /** Add an airline to what a role covers (a panel it has just made). */
+  addRoleAirline(accessId: number, panelId: number): void {
+    this.run('INSERT OR IGNORE INTO role_airlines (access_id, panel_id) VALUES (?,?)', accessId, panelId);
+  }
+
+  deleteRoleAccess(id: number): boolean {
+    return this.run('DELETE FROM role_access WHERE id = ?', id).changes > 0;
+  }
+
   /* ------------------------------------------------------------------ the AeroDAQ market board */
 
   getMarketBoard(guildId: string): MarketBoard | null {
@@ -1859,7 +2021,8 @@ export class Store {
 
   /** The pilots whose accounts are due to be looked at, longest overdue first. */
   listDueBankingLinks(now: number): BankingLink[] {
-    return this.all("SELECT * FROM banking_links WHERE step = 'active' AND (next_poll_at IS NULL OR next_poll_at <= ?) ORDER BY COALESCE(next_poll_at, 0), discord_id", now).map(toBankingLink);
+    // A "next look" further off than any pause the bot sets (an hour at most) was written before the PC's clock was put back: it is due.
+    return this.all("SELECT * FROM banking_links WHERE step = 'active' AND (next_poll_at IS NULL OR next_poll_at <= ? OR next_poll_at > ?) ORDER BY COALESCE(next_poll_at, 0), discord_id", now, now + 2 * 3_600_000).map(toBankingLink);
   }
 
   /** Forget conversations that were left half done (waiting for a token, or a token sent and no accounts chosen), with any token they held. Returns how many. */

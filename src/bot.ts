@@ -5,6 +5,7 @@ import { MetarClient } from './metar/client.js';
 import type { Config } from './config.js';
 import { openDatabase } from './db/db.js';
 import { Store } from './db/store.js';
+import { watchClock } from './discord/clockWatch.js';
 import { commandsFingerprint, forgetGuildCommands, registerGuildCommands, type CommandRegistration } from './discord/commandRegistration.js';
 import { commands } from './discord/commands/index.js';
 import type { BotContext } from './discord/context.js';
@@ -19,6 +20,7 @@ import { SecretBox } from './services/secretBox.js';
 import { PayrollDaily } from './discord/payrollUi.js';
 import { PAYROLL_OFF_FLAG, payrollEnabled } from './features.js';
 import { registerInteractionRouter } from './discord/router.js';
+import { SecondCopyWatch } from './discord/secondCopy.js';
 import { DEMO } from './discord/ui.js';
 import { loadServiceAccount, tokenProvider } from './google/serviceAccount.js';
 import { SheetsApi } from './google/sheetsApi.js';
@@ -43,6 +45,8 @@ import { AeroconomyAccountClient } from './aeroconomy/account.js';
 import { AeroconomyClient } from './aeroconomy/client.js';
 import { AirlineProfits } from './services/airlineProfits.js';
 import { AirlineSettings } from './services/airlineSettings.js';
+import { ManagerMenus } from './discord/manager/menu.js';
+import { RoleConsole } from './discord/roleConsole.js';
 import { SetupConsole } from './discord/setupConsole.js';
 import { AeroconomyGateway, NotConnectedGateway } from './services/payGateway.js';
 import { AeroconomyPaymentsClient } from './aeroconomy/payments.js';
@@ -55,6 +59,7 @@ import { DEBUG_SHEET_INTERVAL_MS, SourceRefresher } from './services/refresh.js'
 import { ReminderService } from './services/reminders.js';
 import { Scheduler } from './services/scheduler.js';
 import { SheetWriteBack } from './services/writeback.js';
+import { SheetRetries } from './services/sheetRetries.js';
 import { BackupSheetCheck, backupSheetCleaner } from './services/backupSheet.js';
 import { DEBUG_BUILD, dbg } from './util/debugBuild.js';
 import { LocalSheet, localSheetFetch } from './google/localSheet.js';
@@ -80,6 +85,8 @@ export interface StartOptions {
   registerCommands?: boolean;
   /** Called whenever the list of servers, or what we know about them, changes. */
   onServers?: (servers: ServerInfo[]) => void;
+  /** Called when what `warning()` answers has changed. */
+  onWarning?: () => void;
   /** How long to wait for Discord to finish connecting after logging in. */
   readyTimeoutMs?: number;
 }
@@ -89,10 +96,14 @@ export interface BotHandle {
   readonly userTag: string;
   readonly userId: string;
   servers(): ServerInfo[];
+  /** Something the owner should know while the bot runs, or null. */
+  warning?(): string | null;
   /** What the host's settings page can change about each airline (landing safety pay and its limits), working on the bot's own database. */
   readonly settings: AirlineSettings;
   /** What the host's settings page runs the `/setup` commands with: one tab for each, acting as the server's owner. */
   readonly setup: SetupConsole;
+  /** What the settings page's "Who can do what" section reads and saves with. */
+  readonly roles: RoleConsole;
   /** Stop cleanly: no more background work, disconnect from Discord, close the database. */
   stop(): Promise<void>;
 }
@@ -191,6 +202,12 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     }
   }
 
+  // A change a pilot or admin asked for that the sheet did not take is tried once more a few minutes later, and then a manager is asked.
+  const sheetRetries = writeback
+    ? new SheetRetries({ store, jobs, writeback, send: async (discordId, content) => (await notifier?.dm(discordId, content)) === true, managers: managersOf, logger: log })
+    : null;
+  if (writeback && sheetRetries) writeback.onUnsure = (panel, places) => sheetRetries.lookAt(panel, places);
+
   // With FsHub, flights it shows flown are completed by themselves once an hour (the pilot is told in a DM).
   const autoComplete = fshubSync
     ? new AutoCompleter({ store, jobs, sync: fshubSync, writeback, logger: log, slot, onCompleted: async (discordId, done) => void (await notifier?.autoCompleted(discordId, done)), onReplaced: async (done) => void (await notifier?.backupTookOver(done)) })
@@ -268,7 +285,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
         });
       })()
     : null;
-  if (payroll) log.info(payroll.gateway.connected ? 'Paying pilots is available: an admin sets it up with /payroll settings, and nothing is paid until they press Pay.' : 'Paying pilots is available, but there is no FsHub token, so nothing can be paid.');
+  if (payroll) log.info(payroll.gateway.connected ? 'Paying pilots is available: it is set up from a task menu (Change how pay works), and nothing is paid until someone confirms it.' : 'Paying pilots is available, but there is no FsHub token, so nothing can be paid.');
   else log.info(`Paying pilots is switched off (${PAYROLL_OFF_FLAG}).`);
   let payrollDaily: PayrollDaily | null = null;
   // The test build times every step the scheduler takes, and says how the bot is doing once a minute (see src/testbuild/perfMonitor.ts).
@@ -294,6 +311,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     numbers: timed('Aeroconomy numbers', aeroNumbers),
     departures: timed('departure warnings', departures),
     ...(writeback ? { backups: timed('backup pilots', new BackupSheetCheck({ store, writeback, logger: log })) } : {}),
+    ...(sheetRetries ? { retries: timed('sheet retries', sheetRetries) } : {}),
     ...(dailyNote ? { daily: timed('daily note', dailyNote) } : {}),
     ...(fshubSync ? { fshub: timed('FsHub sync', fshubSync) } : {}),
     ...(autoComplete ? { autoComplete: timed('auto-complete', autoComplete) } : {}),
@@ -313,7 +331,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     ? new AirlineProfits({ store, account: new AeroconomyAccountClient(config.fshubToken, { logger: log, userAgent: `FlightPanelBot/${process.env.FPB_VERSION ?? 'dev'}` }), publicClient: aeroPublic, ...(fshub ? { fshub } : {}), onHeld: (panel, held) => tellDoubts({ store, send: async (discordId, content) => (await notifier?.dm(discordId, content)) === true, managers: managersOf, now: appNow, log }, panel, held), logger: log })
     : null;
 
-  const ctx: BotContext = { config, store, jobs, panels, refresher, aerodaq, market, metar, weather, banking, monitors, writeback, fshub, fshubSync, autoComplete, dailyNote, etas, numbers: aeroNumbers, slot, profits, payroll, managerCheck: async (panel) => (await notifier?.managerCheck(panel.guildId, managerRoles(store, panel))) ?? { ids: [], found: 0, readable: true }, log, now: appNow, fetchFn: fetch };
+  const ctx: BotContext = { ...(sheetRetries ? { sheetRetries } : {}), config, store, jobs, panels, refresher, aerodaq, market, metar, weather, banking, monitors, writeback, fshub, fshubSync, autoComplete, dailyNote, etas, numbers: aeroNumbers, slot, profits, payroll, managerCheck: async (panel) => (await notifier?.managerCheck(panel.guildId, managerRoles(store, panel))) ?? { ids: [], found: 0, readable: true }, log, now: appNow, fetchFn: fetch };
 
   // Slash commands, buttons and the DM conversation need no privileged intents.
   const client = new Client({
@@ -321,11 +339,15 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     partials: [Partials.Channel], // DM channels arrive as partials
   });
   panels.attach(client);
+  const menus = new ManagerMenus(store, client, log);
+  ctx.menus = menus;
   market.attach(client);
   weather.attach(client);
   notifier = new Notifier(client, panels, log);
   notifier.subscribe(events);
-  events.subscribe(backupSheetCleaner({ store, writeback, logger: log }));
+  events.subscribe(backupSheetCleaner({ store, writeback, logger: log, retries: sheetRetries }));
+  const secondCopy = new SecondCopyWatch(appNow, log, () => opts.onWarning?.());
+  ctx.secondCopy = secondCopy;
   registerInteractionRouter(client, ctx);
   if (payroll) payrollDaily = new PayrollDaily(ctx, client);
 
@@ -365,7 +387,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     client.on(Events.ShardResume, (id, replayed) => dbg(log, `gateway: shard ${id} resumed (${replayed} events replayed)`));
     client.on(Events.ShardError, (e, id) => dbg(log, `gateway: shard ${id} error: ${e.message}`));
     client.on(Events.Invalidated, () => dbg(log, 'gateway: the session was invalidated'));
-    client.on(Events.GuildRoleDelete, (role) => dbg(log, `role deleted in guild ${role.guild.id}: ${role.id} (${role.name}); ${store.listRefreshRoles(role.guild.id).includes(role.id) ? 'it WAS one of the /setup refresh roles' : 'not a refresh role'}`));
+    client.on(Events.GuildRoleDelete, (role) => dbg(log, `role deleted in guild ${role.guild.id}: ${role.id} (${role.name}); ${store.findRoleAccess(role.guild.id, role.id) ? 'it WAS set up under Who can do what' : 'not set up to do anything'}`));
   }
   client.on(Events.GuildCreate, (guild) => {
     log.info(`Added to server "${guild.name}"`);
@@ -390,10 +412,11 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
           const held = open.reduce((n, v) => n + v.legs.filter((l) => l.holder).length, 0);
           dbg(log, `startup: panel ${p.id} "${p.airlineName}" guild ${p.guildId} channel ${p.channelId} sheet=${p.sheetId ? 'linked' : 'none'} write-back=${p.writeback} window=${p.showDays}d required-role=${p.requiredRoleId ?? 'none'} open flights=${open.length} legs held in Discord=${held} last refresh=${p.lastRefreshAt === null ? 'never' : new Date(p.lastRefreshAt).toISOString()}${p.lastRefreshError ? ` last error="${p.lastRefreshError}"` : ''}`);
         }
-        for (const g of c.guilds.cache.values()) dbg(log, `startup: guild ${g.id} /setup refresh roles = [${store.listRefreshRoles(g.id).join(',')}]`);
+        for (const g of c.guilds.cache.values()) dbg(log, `startup: guild ${g.id} who can do what = [${store.listRoleAccess(g.id).map((a) => `${a.roleId ?? 'owner'}: ${a.tasks.length} task(s), channel ${a.channelId ?? 'none'}`).join('; ')}]`);
       }
       // Bring every panel up to date after a restart, then start background work.
       for (const p of store.listAllPanels()) panels.schedule(p.id);
+      void menus.restore().catch((e) => log.warn('Could not check the task menus', e));
       scheduler.start();
       if (perf && feeder) {
         perf.start();
@@ -441,8 +464,10 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     });
   });
 
+  const stopClockWatch = watchClock(client.rest, log);
   let stopTest: () => void = () => undefined;
   const stop = async () => {
+    stopClockWatch();
     stopTest();
     twitch?.stop();
     scheduler.stop();
@@ -473,7 +498,9 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     userTag: client.user!.tag,
     userId: client.user!.id,
     servers: () => [...servers.values()],
+    warning: () => secondCopy.warning(),
     settings: new AirlineSettings({ store, profits, fshub: fshub !== null, now: appNow }),
+    roles: new RoleConsole({ store, menus, guild: async (id) => client.guilds.fetch(id).catch(() => null), now: appNow }),
     setup: new SetupConsole({
       ctx,
       discord: {

@@ -3,6 +3,7 @@ import type { Command, ComponentHandler } from '../context.js';
 import { bankingHandler } from '../banking.js';
 import { dmHandler, panelHandler } from '../dm.js';
 import { noticesHandler } from '../notices.js';
+import { managerHandler } from '../manager/screens.js';
 import { payrollHandler } from '../payrollUi.js';
 import { payTestHandler } from '../payTestUi.js';
 import { safetyHandler } from '../safetyUi.js';
@@ -15,12 +16,15 @@ import { helpCommand } from './help.js';
 import { hideUnavailableCommand } from './hideunavailable.js';
 import { payrollCommand } from './payroll.js';
 import { setupCommand } from './setup.js';
-import { setupSlimCommand } from './setupSlim.js';
 
-/** Only admins configure anything; everyone else uses the buttons on the panel, `/fuel`, `/eta`, `/commands`, and `/hideunavailable` for their own view. */
-export const commandSet = (withPayroll: boolean, fullSetup = false): Command[] => [fullSetup ? setupCommand : setupSlimCommand, helpCommand, commandsCommand, fuelCommand, etaCommand, hideUnavailableCommand, ...(withPayroll ? [payrollCommand] : [])];
 
-export const handlerSet = (withPayroll: boolean): ComponentHandler[] => [panelHandler, dmHandler, noticesHandler, profitHandler, weatherHandler, bankingHandler, safetyHandler, ...(withPayroll ? [payrollHandler, payTestHandler] : [])];
+/**
+ * What is registered as slash commands. Setting up and running the airline is not among them: the owner does it on the settings page, and the people
+ * they choose from the task menus. Only a bot run without the host app (the demo, `npm start`) can ask for the `/setup` and `/payroll` commands.
+ */
+export const commandSet = (withPayroll: boolean, fullSetup = false): Command[] => [...(fullSetup ? [setupCommand] : []), helpCommand, commandsCommand, fuelCommand, etaCommand, hideUnavailableCommand, ...(fullSetup && withPayroll ? [payrollCommand] : [])];
+
+export const handlerSet = (withPayroll: boolean): ComponentHandler[] => [panelHandler, dmHandler, noticesHandler, profitHandler, weatherHandler, bankingHandler, safetyHandler, managerHandler, ...(withPayroll ? [payrollHandler, payTestHandler] : [])];
 
 /** Paying pilots is on unless the person running the bot switched it off (see `src/features.ts`); off, it is neither registered nor handled. */
 export const commands: Command[] = commandSet(payrollEnabled(), fullSetupCommand());

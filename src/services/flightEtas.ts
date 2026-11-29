@@ -2,7 +2,7 @@ import type { JobView, Panel, Store } from '../db/store.js';
 import { isFlying, type AirlineFlight, type LiveFeed } from '../fshub/liveFeed.js';
 import { normalizeFlightNumber } from '../jobs/types.js';
 import { silentLogger, type Logger } from '../util/log.js';
-import { appNow } from '../util/clock.js';
+import { appNow, since } from '../util/clock.js';
 
 /** When an airline's flight that is in the air is expected to land, as FsHub's live feed says. */
 export interface FlightEta {
@@ -170,7 +170,7 @@ export class FlightEtas {
 
     for (const [abbr, panels] of byAirline) {
       const seen = this.lastRead.get(abbr);
-      if (seen && now - seen.at < POLL_MS) continue;
+      if (seen && since(seen.at, now) < POLL_MS) continue;
       let flights: AirlineFlight[];
       try {
         flights = await this.d.feed.airlineFlights(abbr);

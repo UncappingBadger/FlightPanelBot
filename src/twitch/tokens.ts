@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { z } from 'zod';
 import { silentLogger, type Logger } from '../util/log.js';
 import { refreshTokens, TwitchAuthError, validateToken, type TokenInfo } from './oauth.js';
+import { replaceFile } from '../util/files.js';
 
 /**
  * The Twitch sign-in the host chose to give the bot, kept in a file of its own on this computer (like the Google key), never in the log
@@ -45,7 +46,7 @@ export function writeTokens(file: string, tokens: TwitchTokens): void {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(tokens, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-  renameSync(tmp, file);
+  replaceFile(tmp, file);
 }
 
 export function removeTokens(file: string): void {

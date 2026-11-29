@@ -237,7 +237,8 @@ export class AeroconomyPaymentsClient {
       409: 'Aeroconomy already has a payment under this ID with different details, so it sent nothing.',
       422: 'Aeroconomy refused the payment (an account it does not know, or not enough money).',
     };
-    const base = generic[status] ?? `Aeroconomy refused the payment (${status}).`;
+    // For a 422 the bot's own guess at why gives way to what Aeroconomy said: with both, the line is too long and the real reason is what gets cut off.
+    const base = status === 422 && said ? 'Aeroconomy refused the payment.' : (generic[status] ?? `Aeroconomy refused the payment (${status}).`);
     return said && !base.includes(said) ? `${base} It said: ${said}` : base;
   }
 }

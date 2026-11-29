@@ -241,6 +241,17 @@ describe('the Reserve conversation', () => {
       assert.equal(h.store.getSession(alice.id, h.clock.now), null);
     });
 
+    it('says the flight is theirs in a message when Discord does not take the answer to the press', async () => {
+      await askAllOrSome();
+      const f = fakeComponent(alice, 'dm:all', {});
+      (f.i as { update: () => Promise<void> }).update = async () => {
+        throw new Error('socket hang up');
+      };
+      await handlerFor('dm:all').handle(d.ctx, f.i);
+      assert.deepEqual(legsOf(multi), ['alice', 'alice', 'alice']);
+      assert.match(alice.lastText, /✅ \*\*TST-002\*\*: you've got legs 1/);
+    });
+
     it('ALL when a leg is taken: offers the remaining legs, and only takes those', async () => {
       h.jobs.reserve(multi, [2], USER_B);
       await askAllOrSome();
@@ -660,6 +671,22 @@ describe('the FsHub pilot ID', () => {
       assert.equal(h.store.getSession(alice.id, h.clock.now)!.step, 'await_code');
     });
 
+    it('given that way mid-conversation, the next flight ID is taken, not refused as a pilot ID', async () => {
+      await reserveButton();
+      await say(alice, 'fshub 55');
+      await say(alice, 'TST-001');
+      assert.match(alice.lastText, /TST-001.*is reserved for you/);
+      assert.doesNotMatch(alice.lastText, /I need your FsHub pilot ID/);
+    });
+
+    it('and a flight asked for before the ID was known is reserved as soon as it arrives that way', async () => {
+      await reserveButton();
+      // as when somebody asks for a flight straight off, before the bot knows their ID
+      h.store.upsertSession({ ...h.store.getSession(alice.id, h.clock.now)!, pendingText: 'reserve TST-001' });
+      await say(alice, 'fshub 55');
+      assert.equal(h.jobs.mine(pid, alice.id).length, 1, alice.lastText);
+    });
+
     it('explains itself when given nothing usable, and keeps the old ID', async () => {
       h.store.setPilotId(alice.id, 4821, h.clock.now);
       await say(alice, 'fshub');
@@ -702,5 +729,50 @@ describe('the FsHub pilot ID', () => {
       const calls = await press(alice, `panel:mine:${pid}`);
       assert.doesNotMatch(calls.edits[0].content, /FsHub/);
     });
+  });
+});
+
+describe('a callsign sent without its letters', () => {
+  let h: Harness;
+  let d: DiscordHarness;
+  let alice: FakeUser;
+  const say = (text: string) => handleDmMessage(d.ctx, fakeDm(alice, text));
+  const held = () => h.jobs.open(h.panel.id).filter((v) => v.legs[0]!.holder).map((v) => v.job.code);
+
+  beforeEach(async () => {
+    h = await makeHarness();
+    d = makeDiscordHarness(h);
+    alice = d.client.user(new FakeUser(USER_A.discordId, USER_A.username));
+    h.jobs.sync(h.panel.id, [sj('a', 'EGLL-EGKK', { flightNumber: 'ABC1003' }), sj('b', 'EGKK-EGCC', { flightNumber: 'ABC1004' })]);
+    await d.panels.refresh(h.panel.id);
+    const f = fakeComponent(alice, `panel:reserve:${h.panel.id}`, {});
+    await componentHandlers.find((x) => x.prefix === 'panel')!.handle(d.ctx, f.i);
+  });
+  afterEach(async () => {
+    await settle(40);
+    await h.close();
+  });
+
+  it('reserves nothing, and says which callsign to send', async () => {
+    await say('1003');
+    assert.equal(alice.lastText, '`1003` needs the letters in front of it: send `ABC1003`. Try again, or say `cancel`.');
+    await say('reserve 1003');
+    assert.match(alice.lastText, /send `ABC1003`/);
+    assert.deepEqual(held(), []);
+    await say('ABC1003');
+    assert.deepEqual(held(), ['ABC1003']);
+  });
+
+  it('says it for each number when several are sent', async () => {
+    await say('1003, 1004');
+    assert.match(alice.lastText, /`1003` needs the letters in front of it: send `ABC1003`\./);
+    assert.match(alice.lastText, /`1004` needs the letters in front of it: send `ABC1004`\./);
+    assert.doesNotMatch(alice.lastText, /I can't find/);
+    assert.deepEqual(held(), []);
+  });
+
+  it('still says it cannot find a number no callsign has', async () => {
+    await say('9999');
+    assert.match(alice.lastText, /I can't find an open flight with the ID `9999`/);
   });
 });

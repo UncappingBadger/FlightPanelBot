@@ -132,8 +132,8 @@ export class Payroll {
   /** Read the sheets and make the list of what is due. Reads only. */
   async prepare(panel: Panel, settings: PayrollSettings): Promise<PayDraft> {
     const sourceAccount = settings.sourceAccount;
-    if (!sourceAccount) throw new PayrollError('Say which account the pay comes out of first: `/payroll settings source-account:`.');
-    if (!settings.infoSheetId || !settings.infoGid) throw new PayrollError('Say where the pilots\' accounts are first: `/payroll settings pilot-info:` takes the link of the Pilot Info tab.');
+    if (!sourceAccount) throw new PayrollError('Say which account the pay comes out of first, under **Change how pay works**.');
+    if (!settings.infoSheetId || !settings.infoGid) throw new PayrollError('Say where the pilots\' accounts are first: give the link of the Pilot Info tab under **Change how pay works**.');
     const sheet = await this.schedule(panel);
     const infoCsv = await this.download({ id: settings.infoSheetId, gid: settings.infoGid }, 'the Pilot Info tab');
     const info = readPilotInfo(infoCsv);
@@ -250,7 +250,7 @@ export class Payroll {
     const outcome: PayOutcome = { connected: this.gateway.connected, paid: [], failed: [], skipped: [], unconfirmed: [], held: [], tick: { done: [], already: [], left: [] } };
     if (!this.gateway.connected) return outcome;
     const source = settings.sourceAccount;
-    if (!source || !isAccount(source)) throw new PayrollError('Say which account the pay comes out of first: `/payroll settings source-account:`.');
+    if (!source || !isAccount(source)) throw new PayrollError('Say which account the pay comes out of first, under **Change how pay works**.');
     const ready = lines.filter(isPayable);
     if (ready.length === 0) return outcome;
 

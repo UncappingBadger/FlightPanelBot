@@ -1,5 +1,6 @@
 import { readTextCapped } from '../util/http.js';
 import { silentLogger, type Logger } from '../util/log.js';
+import { since } from '../util/clock.js';
 
 /**
  * Current weather reports (METARs) from VATSIM's public METAR API (https://vatsim.dev/api/metar-api/get-metar), which needs no
@@ -136,7 +137,7 @@ export class MetarClient {
     const waits: Array<Promise<void>> = [];
     for (const s of unique) {
       const cached = this.cache.get(s);
-      if (cached && this.now() - cached.at < maxAgeMs) continue;
+      if (cached && since(cached.at, this.now()) < maxAgeMs) continue;
       const running = this.inFlight.get(s);
       if (running) waits.push(running);
       else wanted.push(s);
@@ -162,7 +163,7 @@ export class MetarClient {
 
   private async fetchBatch(stations: string[]): Promise<void> {
     const now = this.now();
-    if (now < this.blockedUntil) throw new MetarError('unavailable', busyText(this.blockedUntil - now), this.blockedUntil - now);
+    if (now < this.blockedUntil && this.blockedUntil - now <= MAX_WAIT_MS) throw new MetarError('unavailable', busyText(this.blockedUntil - now), this.blockedUntil - now);
     let res: Response;
     try {
       res = await this.fetchFn(`${this.base}/${stations.join(',')}`, {

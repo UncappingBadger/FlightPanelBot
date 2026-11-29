@@ -5,6 +5,7 @@ import { truncate } from '../util/format.js';
 import type { BotContext } from './context.js';
 import { metarEmbed } from './metarUi.js';
 import { noPings } from './ui.js';
+import { since } from '../util/clock.js';
 
 /** What people send to ask for weather: `metar`, `metar EGLL`, `METAR EGLL KJFK`, or a pasted report after it. */
 export const METAR_REQUEST = /^metar(?:\s+([\s\S]*))?$/i;
@@ -75,7 +76,7 @@ export async function showMetar(ctx: BotContext, message: Message, argument: str
   if (!pasted) {
     const now = ctx.now();
     const last = lastUse.get(user.id);
-    if (last !== undefined && now - last < METAR_COOLDOWN_MS) {
+    if (last !== undefined && since(last, now) < METAR_COOLDOWN_MS) {
       await say(user, 'One moment, then ask again.');
       return;
     }

@@ -3,6 +3,7 @@ import { MAX_MONITORS, NEAR_MINUTES, WAIT_FOR_FLIGHT_MS, parseFlightNumber } fro
 import { plainText } from '../util/format.js';
 import type { BotContext } from './context.js';
 import { noPings } from './ui.js';
+import { since } from '../util/clock.js';
 
 /** `/monitor` (the slash is optional) in a DM, and what may follow it: a flight number, or `stop` and one. */
 export const MONITOR_REQUEST = /^\/?monitor(?:\s+([\s\S]*))?$/i;
@@ -82,7 +83,7 @@ export async function showMonitor(ctx: BotContext, message: Message, argument: s
 
   const now = ctx.now();
   const last = lastUse.get(user.id);
-  if (last !== undefined && now - last < MONITOR_COOLDOWN_MS) {
+  if (last !== undefined && since(last, now) < MONITOR_COOLDOWN_MS) {
     await say(user, 'One moment, then ask again.');
     return;
   }

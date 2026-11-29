@@ -1,0 +1,1135 @@
+import { randomBytes } from 'node:crypto';
+import {
+  ActionRowBuilder,
+  AttachmentBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  ChannelSelectMenuBuilder,
+  ChannelType,
+  FileUploadBuilder,
+  LabelBuilder,
+  MessageFlags,
+  ModalBuilder,
+  RoleSelectMenuBuilder,
+  StringSelectMenuBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+  UserSelectMenuBuilder,
+  type AnySelectMenuInteraction,
+  type ButtonInteraction,
+  type Guild,
+  type MessageActionRowComponentBuilder,
+  type ModalSubmitInteraction,
+  type StringSelectMenuInteraction,
+} from 'discord.js';
+import { AeroconomyError } from '../../aeroconomy/http.js';
+import type { BankAccount } from '../../aeroconomy/banking.js';
+import type { Panel, RoleAccess } from '../../db/store.js';
+import { sheetViewUrl } from '../../jobs/sheet.js';
+import { AirlineSettings, SettingsError, type FleetView, type SafetyView } from '../../services/airlineSettings.js';
+import { DEPART_WARNING_DEFAULT_MINUTES, DEPART_WARNING_MAX_MINUTES, DEPART_WARNING_MIN_MINUTES } from '../../services/departureWarnings.js';
+import { PANEL_DAYS_MAX, PANEL_DAYS_MIN } from '../../services/jobs.js';
+import { PayrollError } from '../../services/payrollService.js';
+import { planTestTransfer, TEST_MAX_CENTS, TestTransferError } from '../../services/payTest.js';
+import { taskOf, type TaskDef, type TaskId } from '../../services/roleTasks.js';
+import { DEFAULT_WEATHER_AIRPORTS } from '../../services/weatherAirports.js';
+import { plainText, truncate } from '../../util/format.js';
+import { commandInteraction, type CommandReply } from '../commandRun.js';
+import { setupCommand } from '../commands/setup.js';
+import type { BotContext, ComponentHandler } from '../context.js';
+import { answerOrPutBack, describeError, UserError } from '../errors.js';
+import { askTest } from '../payTestUi.js';
+import { historyText, openList, runTimeText } from '../payrollUi.js';
+import { planPayrollSettings, type PayrollInput } from '../payrollSettings.js';
+import { holdsEntry, standingOfInteraction } from '../roleAccess.js';
+import { noPings } from '../ui.js';
+import { menuMessage } from './menu.js';
+import { menuWords } from './words.js';
+
+/**
+ * The screens behind a role's task menu. Choosing a task opens a screen that only the person who chose it sees: how things stand, and buttons for what
+ * can be changed. Anything that changes something is shown back first and done only when **Apply** is pressed (or a button that says what it does).
+ * Permissions are read again on every press, so unticking a box takes effect on screens that are already open.
+ *
+ * The work itself is the same code the settings page runs, so the two cannot drift apart.
+ */
+
+type Row = ActionRowBuilder<MessageActionRowComponentBuilder>;
+
+interface View {
+  content: string;
+  components: Row[];
+  files?: AttachmentBuilder[];
+}
+
+/** What a change came to. */
+interface Result {
+  content: string;
+  components?: Row[];
+  files?: AttachmentBuilder[];
+  /** The thing the task works on is gone, so there is nothing to go back to. */
+  final?: boolean;
+}
+
+/** A button, a drop-down of any kind, or a pop-up form that was sent. */
+type Pressed = ButtonInteraction | AnySelectMenuInteraction | ModalSubmitInteraction;
+
+interface Session {
+  token: string;
+  userId: string;
+  guildId: string;
+  accessId: number;
+  task: TaskId;
+  panelId: number | null;
+  expires: number;
+  /** What the Apply button will do, once a change has been chosen and shown. */
+  pending: ((i: Pressed) => Promise<Result>) | null;
+  /** What a screen remembers between presses. */
+  data: { accounts?: BankAccount[]; accountsProblem?: string; fleet?: FleetView; aircraft?: string; movingId?: number };
+}
+
+/** Everything a screen needs. */
+interface Cx {
+  ctx: BotContext;
+  s: Session;
+  access: RoleAccess;
+  guild: Guild;
+  panel: Panel | null;
+  task: TaskDef;
+}
+
+/** A button or a drop-down of any kind. */
+type Clicked = ButtonInteraction | AnySelectMenuInteraction;
+
+interface Screen {
+  home(c: Cx, i: Pressed): Promise<View>;
+  press?(c: Cx, action: string, i: Clicked): Promise<void>;
+  submit?(c: Cx, form: string, i: ModalSubmitInteraction): Promise<void>;
+}
+
+const SESSION_MS = 30 * 60_000;
+const sessions = new Map<string, Session>();
+
+const EXPIRED = 'This screen has expired. Choose the task again from the menu. Nothing was changed.';
+const WORKING = '⏳ Working…';
+
+/* ------------------------------------------------------------------ building blocks */
+
+const bid = (c: Cx, action: string): string => `mgr:b:${c.s.token}:${action}`;
+const mid = (c: Cx, form: string): string => `mgr:m:${c.s.token}:${form}`;
+
+const button = (c: Cx, action: string, label: string, style: ButtonStyle = ButtonStyle.Secondary, disabled = false) =>
+  new ButtonBuilder().setCustomId(bid(c, action)).setLabel(label).setStyle(style).setDisabled(disabled);
+
+const row = (...items: MessageActionRowComponentBuilder[]): Row => new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(...items);
+
+const closeButton = (c: Cx, label = 'Close') => button(c, 'close', label);
+
+const title = (c: Cx, extra?: string): string => `**${c.task.label}${c.panel ? ` · ${plainText(c.panel.airlineName)}` : ''}**${extra ? ` — ${extra}` : ''}`;
+
+const view = (c: Cx, lines: Array<string | null | undefined>, components: Row[]): View => ({
+  content: truncate([title(c), ...lines.filter((l): l is string => Boolean(l))].join('\n'), 1990),
+  components,
+});
+
+const onOff = (on: boolean): string => (on ? '**On**' : '**Off**');
+
+const select = (c: Cx, action: string, placeholder: string, options: Array<{ label: string; value: string; description?: string }>) =>
+  new StringSelectMenuBuilder()
+    .setCustomId(bid(c, action))
+    .setPlaceholder(placeholder)
+    .addOptions(options.map((o) => ({ label: truncate(o.label, 100), value: o.value, ...(o.description ? { description: truncate(o.description, 100) } : {}) })));
+
+/* pop-up forms */
+
+const modal = (c: Cx, form: string, heading: string, ...labels: LabelBuilder[]): ModalBuilder => new ModalBuilder().setCustomId(mid(c, form)).setTitle(truncate(heading, 45)).addLabelComponents(...labels);
+
+function textField(id: string, label: string, o: { value?: string; placeholder?: string; required?: boolean; max?: number } = {}): LabelBuilder {
+  const input = new TextInputBuilder().setCustomId(id).setStyle(TextInputStyle.Short).setRequired(o.required ?? true).setMaxLength(o.max ?? 400);
+  if (o.value) input.setValue(o.value);
+  if (o.placeholder) input.setPlaceholder(truncate(o.placeholder, 100));
+  return new LabelBuilder().setLabel(truncate(label, 45)).setTextInputComponent(input);
+}
+
+function choiceField(id: string, label: string, options: Array<{ label: string; value: string }>, current?: string): LabelBuilder {
+  const menu = new StringSelectMenuBuilder().setCustomId(id).addOptions(options.map((o) => ({ label: truncate(o.label, 100), value: o.value, default: o.value === current })));
+  return new LabelBuilder().setLabel(truncate(label, 45)).setStringSelectMenuComponent(menu);
+}
+
+function channelField(id: string, label: string, required = true, current?: string | null): LabelBuilder {
+  const menu = new ChannelSelectMenuBuilder().setCustomId(id).setChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(required);
+  if (!required) menu.setMinValues(0); // a box that may be left empty
+  if (current) menu.setDefaultChannels(current);
+  return new LabelBuilder().setLabel(truncate(label, 45)).setChannelSelectMenuComponent(menu);
+}
+
+function roleField(id: string, label: string, current?: string | null): LabelBuilder {
+  const menu = new RoleSelectMenuBuilder().setCustomId(id).setRequired(false).setMinValues(0);
+  if (current) menu.setDefaultRoles(current);
+  return new LabelBuilder().setLabel(truncate(label, 45)).setRoleSelectMenuComponent(menu);
+}
+
+const textOf = (i: ModalSubmitInteraction, id: string): string => i.fields.getTextInputValue(id).trim();
+const choiceOf = (i: ModalSubmitInteraction, id: string): string => i.fields.getStringSelectValues(id)[0] ?? '';
+const channelOf = (i: ModalSubmitInteraction, id: string): { id: string } | null => {
+  const picked = i.fields.getSelectedChannels(id)?.first() as { id: string } | null | undefined;
+  return picked ? { id: picked.id } : null;
+};
+const roleOf = (i: ModalSubmitInteraction, id: string): { id: string } | null => {
+  const picked = i.fields.getSelectedRoles(id)?.first() as { id: string } | null | undefined;
+  return picked ? { id: picked.id } : null;
+};
+
+/** A whole number somebody typed, or a refusal naming the box. */
+function wholeNumber(text: string, what: string): number {
+  const n = Number(text.trim());
+  if (text.trim() === '' || !Number.isInteger(n)) throw new UserError(`${what} has to be a whole number.`);
+  return n;
+}
+
+/* ------------------------------------------------------------------ answering */
+
+/** Show a screen in place of the one that was pressed (or privately, when a form was not opened from one). */
+async function show(i: Pressed, v: View): Promise<void> {
+  const payload = { content: v.content, components: v.components, files: v.files ?? [], allowedMentions: noPings };
+  if (i.deferred || i.replied) {
+    await i.editReply(payload);
+  } else if (i.isModalSubmit() && !i.isFromMessage()) {
+    await i.reply({ ...payload, flags: MessageFlags.Ephemeral });
+  } else {
+    await (i as ButtonInteraction).update(payload);
+  }
+}
+
+/** Something that takes a moment: say so at once, and replace it with the answer. */
+async function working(i: Pressed, text = WORKING): Promise<void> {
+  if (!i.deferred && !i.replied) {
+    if (i.isModalSubmit() && !i.isFromMessage()) await i.deferReply({ flags: MessageFlags.Ephemeral });
+    else await (i as ButtonInteraction).deferUpdate();
+  }
+  await i.editReply({ content: text, components: [], files: [], allowedMentions: noPings });
+}
+
+/** Show a change back before it is made. */
+async function ask(c: Cx, i: Pressed, lines: string[], run: (i: Pressed) => Promise<Result>, o: { label?: string; danger?: boolean } = {}): Promise<void> {
+  c.s.pending = run;
+  await show(i, view(c, ['**Check before applying**', ...lines], [row(button(c, 'apply', o.label ?? 'Apply', o.danger ? ButtonStyle.Danger : ButtonStyle.Primary), button(c, 'home', 'Go back'), closeButton(c, 'Cancel'))]));
+}
+
+const afterRows = (c: Cx, final = false): Row => (final ? row(closeButton(c, 'Done')) : row(button(c, 'home', 'Back'), closeButton(c, 'Done')));
+
+/** The words of a refusal or failure a person can act on, or null for something unexpected. */
+function refusalText(e: unknown): string | null {
+  if (e instanceof UserError) return menuWords(e.message, false);
+  if (e instanceof SettingsError) return e.message.replace(/\bthis page\b/g, 'the settings page').replace(/\bof the settings page\b/g, 'on the settings page');
+  if (e instanceof PayrollError || e instanceof TestTransferError || e instanceof AeroconomyError) return menuWords(e.message, false);
+  return null;
+}
+
+/* ------------------------------------------------------------------ the `/setup` code, run for this person */
+
+interface Ran {
+  ok: boolean;
+  text: string;
+  components: Row[];
+  files: AttachmentBuilder[];
+}
+
+async function runSetup(c: Cx, i: Pressed, sub: string, values: Record<string, unknown> = {}): Promise<Ran> {
+  const options = new Map<string, unknown>();
+  if (c.panel && sub !== 'panel-add') options.set('airline', c.panel.prefix);
+  for (const [name, value] of Object.entries(values)) if (value !== null && value !== undefined && value !== '') options.set(name, value);
+  const { interaction, replies } = commandInteraction({ sub, guild: c.guild, user: i.user, channelId: c.panel?.channelId ?? null, values: options });
+  try {
+    await setupCommand.execute(c.ctx, interaction);
+  } catch (e) {
+    const text = refusalText(e) ?? describeError(e, c.ctx.log);
+    return { ok: false, text, components: [], files: [] };
+  }
+  const last: CommandReply | undefined = replies.at(-1);
+  c.ctx.log.info(`Task menu: ${sub} by ${i.user.id}`);
+  return { ok: true, text: menuWords(last?.content ?? 'Done.'), components: (last?.components ?? []) as Row[], files: (last?.files ?? []) as AttachmentBuilder[] };
+}
+
+/** Show what a command said, whole. */
+async function fullResult(c: Cx, i: Pressed, sub: string, values: Record<string, unknown> = {}): Promise<Result> {
+  const r = await runSetup(c, i, sub, values);
+  return { content: r.ok ? r.text : `⚠️ ${r.text}`, components: r.components, files: r.files };
+}
+
+/** After a simple setting: "Saved", how it stands now, and any warning the command gave. */
+async function savedResult(c: Cx, i: Pressed, sub: string, values: Record<string, unknown>, now: (panel: Panel) => string[]): Promise<Result> {
+  const r = await runSetup(c, i, sub, values);
+  if (!r.ok) return { content: `⚠️ ${r.text}` };
+  const warnings = r.text.split('\n').filter((l) => l.trimStart().startsWith('⚠️'));
+  const panel = c.panel ? c.ctx.store.getPanel(c.panel.id) : null;
+  return { content: ['✅ **Saved.**', ...(panel ? now(panel) : []), ...warnings].join('\n') };
+}
+
+/* ------------------------------------------------------------------ flights */
+
+const refreshScreen: Screen = {
+  async home(c) {
+    c.s.pending = (i) => fullResult(c, i, 'refresh');
+    return view(c, ['Reads the flights again and redraws the panel now.'], [row(button(c, 'apply', 'Apply', ButtonStyle.Primary), closeButton(c, 'Cancel'))]);
+  },
+};
+
+interface Held {
+  value: string;
+  label: string;
+  who: string;
+  code: string;
+  leg: number | null;
+}
+
+function heldFlights(c: Cx): Held[] {
+  const out: Held[] = [];
+  for (const v of c.ctx.jobs.open((c.panel as Panel).id)) {
+    const taken = v.legs.filter((l) => l.holder);
+    if (taken.length === 0) continue;
+    const route = `${v.legs[0]?.dep} → ${v.legs.at(-1)?.arr}`;
+    const holders = new Set(taken.map((l) => l.holder!.discordId));
+    if (holders.size === 1) {
+      const h = taken[0]!.holder!;
+      out.push({ value: `${v.job.code}|all`, label: `${v.job.code} · ${route} · ${h.username}`, who: h.discordId, code: v.job.code, leg: null });
+    } else {
+      for (const l of taken) out.push({ value: `${v.job.code}|${l.legNo}`, label: `${v.job.code} leg ${l.legNo} · ${l.dep} → ${l.arr} · ${l.holder!.username}`, who: l.holder!.discordId, code: v.job.code, leg: l.legNo });
+    }
+  }
+  return out;
+}
+
+/** A drop-down of airlines, with pages when there are more than Discord's 25 to a drop-down. */
+function airlinePicker(c: Cx, panels: Panel[], page: number, pick: string, turn: string, back: boolean): View {
+  const pages = Math.max(1, Math.ceil(panels.length / 25));
+  const at = Math.min(Math.max(0, page), pages - 1);
+  const shown = panels.slice(at * 25, at * 25 + 25);
+  const nav = pages > 1 ? [button(c, `${turn}:${at - 1}`, '◀', ButtonStyle.Secondary, at === 0), button(c, `${turn}:${at + 1}`, '▶', ButtonStyle.Secondary, at >= pages - 1)] : [];
+  return view(c, ['Which airline?', pages > 1 ? `Page ${at + 1} of ${pages}` : null], [
+    row(select(c, pick, 'Choose the airline', shown.map((p) => ({ label: p.airlineName, value: String(p.id) })))),
+    row(...nav, ...(back ? [button(c, 'home', 'Go back')] : []), closeButton(c, 'Cancel')),
+  ]);
+}
+
+const airlinesOf = (c: Pick<Cx, 'ctx' | 'access' | 'guild'>): Panel[] => c.access.panelIds.map((id) => c.ctx.store.getPanel(id)).filter((p): p is Panel => p !== null && p.guildId === c.guild.id);
+
+function releaseView(c: Cx, page: number): View {
+  const all = heldFlights(c);
+  if (all.length === 0) return view(c, ['Nobody holds a flight right now.'], [row(closeButton(c))]);
+  const pages = Math.ceil(all.length / 25);
+  const at = Math.min(Math.max(0, page), pages - 1);
+  const rows = [row(select(c, 'pick', 'Choose the flight', all.slice(at * 25, at * 25 + 25).map((h) => ({ label: h.label, value: h.value }))))];
+  const nav = pages > 1 ? [button(c, `page:${at - 1}`, '◀', ButtonStyle.Secondary, at === 0), button(c, `page:${at + 1}`, '▶', ButtonStyle.Secondary, at >= pages - 1)] : [];
+  rows.push(row(...nav, closeButton(c, 'Cancel')));
+  return view(c, ['Choose the flight to take a pilot off.', pages > 1 ? `Page ${at + 1} of ${pages}` : null], rows);
+}
+
+const releaseScreen: Screen = {
+  async home(c) {
+    return releaseView(c, 0);
+  },
+  async press(c, action, i) {
+    if (action.startsWith('page:')) return show(i, releaseView(c, Number(action.slice(5))));
+    if (action !== 'pick' || !i.isStringSelectMenu()) return;
+    const held = heldFlights(c).find((h) => h.value === i.values[0]);
+    if (!held) return show(i, releaseView(c, 0));
+    await ask(c, i, [`Remove <@${held.who}> from **${held.code}**${held.leg === null ? '' : ` (leg ${held.leg})`}?`, 'They are told in a private message, and the flight opens again.'], (p) => fullResult(c, p, 'release', { code: held.code, leg: held.leg }));
+  },
+};
+
+const importScreen: Screen = {
+  async home(c) {
+    const panel = c.panel as Panel;
+    if (panel.sheetId) return view(c, ['This airline reads its flights from a Google Sheet, so a file would be overwritten. To use a file, stop using the sheet first (**Change the Google Sheet connection**).'], [row(closeButton(c))]);
+    return view(c, ['Upload the **full** list of flights (CSV or JSON). Flights that are not in the file are closed.'], [row(button(c, 'upload', 'Upload a file', ButtonStyle.Primary), button(c, 'example', 'Get an example file'), closeButton(c, 'Cancel'))]);
+  },
+  async press(c, action, i) {
+    if (action === 'upload') {
+      const field = new LabelBuilder().setLabel('Flight list file').setDescription('CSV or JSON, up to 256 KB').setFileUploadComponent(new FileUploadBuilder().setCustomId('file').setRequired(true));
+      return void (await i.showModal(modal(c, 'upload', 'Upload a flight list', field)));
+    }
+    if (action === 'example') {
+      await working(i);
+      const r = await fullResult(c, i, 'template');
+      await show(i, { content: r.content, components: [afterRows(c)], ...(r.files ? { files: r.files } : {}) });
+    }
+  },
+  async submit(c, _form, i) {
+    const file = i.fields.getUploadedFiles('file')?.first();
+    if (!file) throw new UserError('Attach a file first.');
+    const attached = { name: file.name, size: file.size, url: file.url };
+    await ask(c, i, [`Load **${plainText(truncate(file.name, 60))}** into this airline?`, 'Flights that are not in the file are closed, and anyone holding one is told.'], (p) => fullResult(c, p, 'import', { file: attached }));
+  },
+};
+
+const sheetNow = (c: Cx, panel: Panel): string[] => [
+  `Google Sheet: ${panel.sheetId ? `**linked** ([open it](${sheetViewUrl({ id: panel.sheetId, gid: panel.sheetGid })}))` : '**none**'}`,
+  panel.sheetId ? `Writing pilots' names and completions into it: ${c.ctx.writeback ? onOff(panel.writeback) : '**not available** (the bot has no Google key)'}` : '',
+];
+
+const sheetScreen: Screen = {
+  async home(c) {
+    const panel = c.panel as Panel;
+    const buttons = [button(c, 'link', panel.sheetId ? 'Link a different sheet' : 'Link a sheet', ButtonStyle.Primary)];
+    if (panel.sheetId) {
+      buttons.push(button(c, panel.writeback ? 'wb-off' : 'wb-on', panel.writeback ? 'Stop writing to it' : 'Write names to it'), button(c, 'unlink', 'Stop using the sheet'));
+    }
+    return view(c, sheetNow(c, panel), [row(...buttons), row(closeButton(c))]);
+  },
+  async press(c, action, i) {
+    if (action === 'link') return void (await i.showModal(modal(c, 'link', 'Link a Google Sheet', textField('link', 'Link to the sheet tab', { placeholder: 'https://docs.google.com/spreadsheets/d/…' }))));
+    if (action === 'unlink') return ask(c, i, ['Stop reading flights from the Google Sheet? The panel keeps the flights it has.'], (p) => fullResult(c, p, 'sheet', { link: 'none' }));
+    if (action === 'wb-on' || action === 'wb-off') {
+      const mode = action === 'wb-on' ? 'on' : 'off';
+      return ask(c, i, [mode === 'on' ? "Write pilots' names and completions into the sheet?" : 'Stop writing into the sheet? It is still read.'], (p) => savedResult(c, p, 'writeback', { mode }, (panel) => sheetNow(c, panel)));
+    }
+  },
+  async submit(c, _form, i) {
+    const link = textOf(i, 'link');
+    await ask(c, i, ['Read this airline’s flights from this sheet?', `<${truncate(link, 300)}>`], (p) => fullResult(c, p, 'sheet', { link }));
+  },
+};
+
+/** A setting that is only on or off. */
+function toggleScreen(o: { sub: string; current: (p: Panel) => boolean; now: (p: Panel) => string[]; question: (turningOn: boolean) => string }): Screen {
+  return {
+    async home(c) {
+      const on = o.current(c.panel as Panel);
+      return view(c, o.now(c.panel as Panel), [row(button(c, on ? 'off' : 'on', on ? 'Turn off' : 'Turn on', ButtonStyle.Primary), closeButton(c, 'Cancel'))]);
+    },
+    async press(c, action, i) {
+      if (action !== 'on' && action !== 'off') return;
+      await ask(c, i, [o.question(action === 'on')], (p) => savedResult(c, p, o.sub, { mode: action }, o.now));
+    },
+  };
+}
+
+const numbersScreen = toggleScreen({
+  sub: 'flight-numbers',
+  current: (p) => p.flightNumbers,
+  now: (p) => [`Automatic flight numbers from Aeroconomy: ${onOff(p.flightNumbers)}`],
+  question: (on) => (on ? "Give flights Aeroconomy's own flight numbers where the sheet has none?" : 'Stop taking flight numbers from Aeroconomy?'),
+});
+
+/* ------------------------------------------------------------------ flight panels */
+
+const panelAddScreen: Screen = {
+  async home(c) {
+    const mine = c.access.panelIds.map((id) => c.ctx.store.getPanel(id)).filter((p): p is Panel => p !== null);
+    const buttons = [button(c, 'new', 'Add a new panel', ButtonStyle.Primary)];
+    if (mine.length > 0) buttons.push(button(c, 'move', 'Move a panel'));
+    return view(c, ['Add a flight panel for a new airline, or move one of yours to another channel.'], [row(...buttons, closeButton(c, 'Cancel'))]);
+  },
+  async press(c, action, i) {
+    const mine = c.access.panelIds.map((id) => c.ctx.store.getPanel(id)).filter((p): p is Panel => p !== null);
+    if (action === 'new') {
+      return void (await i.showModal(
+        modal(c, 'new', 'Add a flight panel', textField('name', "Airline's name", { max: 60 }), channelField('channel', 'Channel for the panel'), textField('prefix', 'Flight ID letters (optional)', { required: false, max: 6, placeholder: 'For example DMO. Empty: made from the name' }), roleField('role', 'Who can reserve (empty: everyone)')),
+      ));
+    }
+    if (action === 'move' || action.startsWith('move-page:')) return show(i, airlinePicker(c, mine, Number(action.split(':')[1] ?? 0), 'move-pick', 'move-page', true));
+    if (action === 'move-pick' && i.isStringSelectMenu()) {
+      c.s.data.movingId = Number(i.values[0]);
+      const menu = new ChannelSelectMenuBuilder().setCustomId(bid(c, 'move-to')).setPlaceholder('Choose the new channel').setChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement);
+      return show(i, view(c, ['Move it to which channel?'], [row(menu), row(button(c, 'home', 'Go back'), closeButton(c, 'Cancel'))]));
+    }
+    if (action === 'move-to' && i.isChannelSelectMenu()) {
+      const channelId = i.values[0] as string;
+      const panel = mine.find((p) => p.id === c.s.data.movingId);
+      if (!panel) throw new UserError('Choose the panel again.');
+      return ask(c, i, [`Move the **${plainText(panel.airlineName)}** panel to <#${channelId}>?`], async (p) => {
+        if (!c.access.panelIds.includes(panel.id) || !c.ctx.store.getPanel(panel.id)) throw new UserError('That panel is no longer one of yours.');
+        const r = await fullResult(c, p, 'panel-add', { airline: panel.airlineName, channel: { id: channelId } });
+        await c.ctx.menus?.restore();
+        return r;
+      });
+    }
+  },
+  async submit(c, _form, i) {
+    const name = textOf(i, 'name');
+    const channel = channelOf(i, 'channel');
+    const prefix = textOf(i, 'prefix');
+    const role = roleOf(i, 'role');
+    if (!channel) throw new UserError('Choose the channel for the panel.');
+    const taken = () => {
+      if (c.ctx.store.getPanelByName(c.guild.id, name)) throw new UserError(`There is already a panel called ${plainText(truncate(name, 60))}. To change its channel, use **Move a panel**.`);
+    };
+    taken();
+    await ask(c, i, [`Create a flight panel for **${plainText(truncate(name, 60))}** in <#${channel.id}>.`, `Who can reserve: ${role ? `<@&${role.id}>` : 'everyone who can see the channel'}.`], async (p) => {
+      taken();
+      const r = await fullResult(c, p, 'panel-add', { airline: name, channel, prefix, role });
+      const made = c.ctx.store.getPanelByName(c.guild.id, name);
+      // A panel a role adds is one of that role's airlines from then on.
+      if (made && c.access.roleId !== null) c.ctx.store.addRoleAirline(c.access.id, made.id);
+      await c.ctx.menus?.restore();
+      return r;
+    });
+  },
+};
+
+const panelRemoveScreen: Screen = {
+  async home(c) {
+    return view(c, ['Deletes this flight panel from Discord, with its flights and reservations. **This cannot be undone.**'], [row(button(c, 'delete', 'Delete this panel', ButtonStyle.Danger), closeButton(c, 'Cancel'))]);
+  },
+  async press(c, action, i) {
+    if (action !== 'delete') return;
+    await ask(
+      c,
+      i,
+      [`Delete the **${plainText((c.panel as Panel).airlineName)}** panel, its flights and reservations? This cannot be undone.`],
+      async (p) => {
+        const r = await fullResult(c, p, 'panel-remove');
+        await c.ctx.menus?.restore();
+        return { ...r, final: true };
+      },
+      { label: 'Yes, delete it', danger: true },
+    );
+  },
+};
+
+const lookNow = (panel: Panel): string[] => [
+  `Layout: **${panel.layout === 'grid' ? 'Grid' : 'Cards'}**${panel.layout === 'grid' ? ` · dates ${panel.gridDates === 'mdy' ? 'month first' : 'day first'}` : ''}`,
+  `Days of flights shown: **${panel.showDays}**`,
+  `Completed flights: ${panel.completedChannelId ? `posted in <#${panel.completedChannelId}>` : '**shown on the panel**'}`,
+];
+
+const panelLookScreen: Screen = {
+  async home(c) {
+    return view(c, lookNow(c.panel as Panel), [row(button(c, 'layout', 'Layout', ButtonStyle.Primary), button(c, 'days', 'Days shown', ButtonStyle.Primary), button(c, 'completed', 'Completed flights', ButtonStyle.Primary)), row(closeButton(c))]);
+  },
+  async press(c, action, i) {
+    const panel = c.panel as Panel;
+    if (action === 'layout') {
+      return void (await i.showModal(
+        modal(c, 'layout', 'Panel layout', choiceField('mode', 'Layout', [{ label: 'Cards: one card for each flight', value: 'cards' }, { label: 'Grid: one button for each flight', value: 'grid' }], panel.layout), choiceField('dates', 'Dates on the grid', [{ label: 'Day first (16/11)', value: 'dmy' }, { label: 'Month first (11/16)', value: 'mdy' }], panel.gridDates)),
+      ));
+    }
+    if (action === 'days') {
+      const days = Array.from({ length: PANEL_DAYS_MAX - PANEL_DAYS_MIN + 1 }, (_x, n) => PANEL_DAYS_MIN + n);
+      return void (await i.showModal(modal(c, 'days', 'Days shown', choiceField('days', 'Days of flights on the panel', days.map((d) => ({ label: `${d} day${d === 1 ? '' : 's'}`, value: String(d) })), String(panel.showDays)))));
+    }
+    if (action === 'completed') {
+      return void (await i.showModal(
+        modal(c, 'completed', 'Completed flights', choiceField('where', 'Where are they shown?', [{ label: 'On the panel', value: 'panel' }, { label: 'In a channel of their own', value: 'channel' }], panel.completedChannelId ? 'channel' : 'panel'), channelField('channel', 'Channel (only for their own channel)', false, panel.completedChannelId)),
+      ));
+    }
+  },
+  async submit(c, form, i) {
+    if (form === 'layout') {
+      const mode = choiceOf(i, 'mode');
+      const dates = choiceOf(i, 'dates');
+      return ask(c, i, [`Layout: **${mode === 'grid' ? 'Grid' : 'Cards'}**, dates ${dates === 'mdy' ? 'month first' : 'day first'}.`], (p) => savedResult(c, p, 'layout', { mode, dates }, lookNow));
+    }
+    if (form === 'days') {
+      const days = Number(choiceOf(i, 'days'));
+      return ask(c, i, [`Show **${days}** day${days === 1 ? '' : 's'} of flights on the panel.`], (p) => savedResult(c, p, 'window', { days }, lookNow));
+    }
+    if (form === 'completed') {
+      const where = choiceOf(i, 'where');
+      const channel = channelOf(i, 'channel');
+      if (where === 'channel' && !channel) throw new UserError('Choose the channel for completed flights.');
+      return ask(c, i, [where === 'channel' ? `Post completed flights in <#${channel!.id}>.` : 'Show completed flights on the panel itself.'], (p) => savedResult(c, p, 'completed', where === 'channel' ? { channel } : { mode: 'panel' }, lookNow));
+    }
+  },
+};
+
+const whoNow = (panel: Panel): string[] => [`Who can reserve flights: ${panel.requiredRoleId ? `<@&${panel.requiredRoleId}>` : '**everyone who can see the panel**'} (server admins always can)`];
+
+const panelWhoScreen: Screen = {
+  async home(c) {
+    const panel = c.panel as Panel;
+    return view(c, whoNow(panel), [row(button(c, 'role', 'Choose a role', ButtonStyle.Primary), button(c, 'everyone', 'Let everyone reserve', ButtonStyle.Secondary, panel.requiredRoleId === null)), row(closeButton(c, 'Cancel'))]);
+  },
+  async press(c, action, i) {
+    if (action === 'role') {
+      const menu = new RoleSelectMenuBuilder().setCustomId(bid(c, 'role-pick')).setPlaceholder('Which role may reserve?');
+      return show(i, view(c, ['Which role may reserve?'], [row(menu), row(button(c, 'home', 'Go back'), closeButton(c, 'Cancel'))]));
+    }
+    if (action === 'everyone') return ask(c, i, ['Let **everyone who can see the panel** reserve flights?'], (p) => savedResult(c, p, 'panel-role', {}, whoNow));
+    if (action === 'role-pick' && i.isRoleSelectMenu()) {
+      const id = i.values[0] as string;
+      return ask(c, i, [id === c.guild.id ? 'Let **everyone who can see the panel** reserve flights?' : `Only <@&${id}> may reserve flights.`], (p) => savedResult(c, p, 'panel-role', { role: { id } }, whoNow));
+    }
+  },
+};
+
+/* ------------------------------------------------------------------ pilots */
+
+const pilotIdScreen: Screen = {
+  async home(c) {
+    return view(c, ["Set a pilot's FsHub ID when theirs is wrong. The pilot is told."], [row(button(c, 'open', 'Choose the pilot', ButtonStyle.Primary), closeButton(c, 'Cancel'))]);
+  },
+  async press(c, action, i) {
+    if (action !== 'open') return;
+    const who = new LabelBuilder().setLabel('Pilot').setUserSelectMenuComponent(new UserSelectMenuBuilder().setCustomId('user'));
+    await i.showModal(modal(c, 'id', "Correct a pilot's FsHub ID", who, textField('id', 'Correct FsHub ID, or profile link', { max: 100 })));
+  },
+  async submit(c, _form, i) {
+    const user = i.fields.getSelectedUsers('user')?.first();
+    if (!user) throw new UserError('Choose the pilot.');
+    const id = textOf(i, 'id');
+    await ask(c, i, [`Set the FsHub ID of <@${user.id}> to \`${plainText(truncate(id, 80))}\`. They are told.`], (p) => fullResult(c, p, 'id-add', { user, id }));
+  },
+};
+
+const fshubNow = (panel: Panel): string[] => [
+  `Linked to FsHub: ${panel.fshubAirlineId === null ? '**no**' : `**${plainText(truncate(panel.fshubAirlineName ?? `airline ${panel.fshubAirlineId}`, 60))}**`}`,
+  ...(panel.fshubAirlineId === null ? [] : [`Reading the airline's FsHub flights: ${onOff(panel.fshubConfirm)}`, `Completing flown flights automatically: ${onOff(panel.fshubConfirm && panel.fshubAutoComplete)}`]),
+];
+
+const fshubScreen: Screen = {
+  async home(c) {
+    const panel = c.panel as Panel;
+    const first = [button(c, 'link', panel.fshubAirlineId === null ? 'Link to FsHub' : 'Link to a different airline', ButtonStyle.Primary)];
+    const rows = [row(...first)];
+    if (panel.fshubAirlineId !== null) {
+      first.push(button(c, 'read', 'Read from FsHub now'), button(c, 'unlink', 'Unlink'));
+      rows[0] = row(...first);
+      rows.push(row(button(c, panel.fshubConfirm ? 'confirm-off' : 'confirm-on', panel.fshubConfirm ? 'Stop reading flights' : 'Read flights'), button(c, panel.fshubAutoComplete ? 'auto-off' : 'auto-on', panel.fshubAutoComplete ? 'Stop automatic completion' : 'Complete flights automatically')));
+    }
+    rows.push(row(closeButton(c)));
+    return view(c, fshubNow(panel), rows);
+  },
+  async press(c, action, i) {
+    if (action === 'link') return void (await i.showModal(modal(c, 'link', 'Link to FsHub', textField('link', "The airline's FsHub short name or link", { placeholder: 'For example SKY, or its fshub.io page', max: 200 }))));
+    if (action === 'read') {
+      await working(i, '⏳ Reading FsHub…');
+      const r = await fullResult(c, i, 'fshub');
+      return show(i, { content: r.content, components: [afterRows(c)] });
+    }
+    const changes: Record<string, { question: string; values: Record<string, unknown> }> = {
+      unlink: { question: 'Unlink this airline from FsHub?', values: { link: 'none' } },
+      'confirm-on': { question: "Read the airline's FsHub flights?", values: { confirm: 'on' } },
+      'confirm-off': { question: "Stop reading the airline's FsHub flights? The ones kept are deleted.", values: { confirm: 'off' } },
+      'auto-on': { question: 'Complete flown flights automatically, once an hour?', values: { autocomplete: 'on' } },
+      'auto-off': { question: 'Stop completing flown flights automatically?', values: { autocomplete: 'off' } },
+    };
+    const change = changes[action];
+    if (change) await ask(c, i, [change.question], (p) => fullResult(c, p, 'fshub', change.values));
+  },
+  async submit(c, _form, i) {
+    const link = textOf(i, 'link');
+    await ask(c, i, [`Link this airline to **${plainText(truncate(link, 80))}** on FsHub?`], (p) => fullResult(c, p, 'fshub', { link }));
+  },
+};
+
+const liveScreen = toggleScreen({
+  sub: 'live-tracking',
+  current: (p) => p.liveTracking,
+  now: (p) => [`Live flight tracking: ${onOff(p.liveTracking)}`],
+  question: (on) => (on ? "Follow pilots' flights while they are in the air?" : 'Stop following flights live?'),
+});
+
+const departNow = (panel: Panel): string[] => [panel.departWarningMinutes === 0 ? 'Late departure warning: **Off**' : `Late departure warning: **${panel.departWarningMinutes} minutes** before the latest take-off that still makes the flight`];
+
+const departuresScreen: Screen = {
+  async home(c) {
+    const panel = c.panel as Panel;
+    const buttons = [button(c, 'set', 'Set the time', ButtonStyle.Primary), panel.departWarningMinutes === 0 ? button(c, 'on', `Turn on (${DEPART_WARNING_DEFAULT_MINUTES} minutes)`) : button(c, 'off', 'Turn off')];
+    return view(c, departNow(panel), [row(...buttons), row(closeButton(c))]);
+  },
+  async press(c, action, i) {
+    if (action === 'set') {
+      const current = (c.panel as Panel).departWarningMinutes;
+      return void (await i.showModal(modal(c, 'set', 'Late departure warning', textField('minutes', `Minutes before (${DEPART_WARNING_MIN_MINUTES} to ${DEPART_WARNING_MAX_MINUTES})`, { value: current ? String(current) : '', max: 3 }))));
+    }
+    if (action === 'on' || action === 'off') return ask(c, i, [action === 'on' ? `Warn pilots ${DEPART_WARNING_DEFAULT_MINUTES} minutes before?` : 'Turn the late departure warning off?'], (p) => savedResult(c, p, 'depart-warning', { mode: action }, departNow));
+  },
+  async submit(c, _form, i) {
+    const minutes = wholeNumber(textOf(i, 'minutes'), 'The number of minutes');
+    if (minutes < DEPART_WARNING_MIN_MINUTES || minutes > DEPART_WARNING_MAX_MINUTES) throw new UserError(`Choose a number of minutes from ${DEPART_WARNING_MIN_MINUTES} to ${DEPART_WARNING_MAX_MINUTES}.`);
+    await ask(c, i, [`Warn pilots **${minutes} minutes** before the latest take-off.`], (p) => savedResult(c, p, 'depart-warning', { minutes }, departNow));
+  },
+};
+
+const remindersNow = (panel: Panel): string[] => [
+  `Daily reminder of flights with no pilot: ${panel.reminderMode === 'off' ? '**Off**' : panel.reminderMode === 'role' ? `pings <@&${panel.reminderRoleId}>` : panel.requiredRoleId ? `pings <@&${panel.requiredRoleId}>` : 'pings **@here**'}`,
+  ...(panel.reminderMode === 'off' ? [] : [`Each reminder is deleted at 23:59 UTC: **${panel.reminderCleanup ? 'Yes' : 'No'}**`]),
+];
+
+const remindersScreen: Screen = {
+  async home(c) {
+    return view(c, remindersNow(c.panel as Panel), [row(button(c, 'change', 'Change', ButtonStyle.Primary), closeButton(c, 'Cancel'))]);
+  },
+  async press(c, action, i) {
+    if (action !== 'change') return;
+    const panel = c.panel as Panel;
+    await i.showModal(
+      modal(
+        c,
+        'set',
+        'Daily reminders',
+        choiceField('mode', 'Who is pinged?', [{ label: 'The role that can reserve, or @here', value: 'auto' }, { label: 'A role I choose', value: 'role' }, { label: 'Nobody: no daily reminder', value: 'off' }], panel.reminderMode),
+        roleField('role', "Role (only for 'A role I choose')", panel.reminderRoleId),
+        choiceField('cleanup', 'Delete each reminder at 23:59 UTC?', [{ label: 'Yes', value: 'on' }, { label: 'No', value: 'off' }], panel.reminderCleanup ? 'on' : 'off'),
+      ),
+    );
+  },
+  async submit(c, _form, i) {
+    const mode = choiceOf(i, 'mode');
+    const role = roleOf(i, 'role');
+    const cleanup = choiceOf(i, 'cleanup');
+    if (mode === 'role' && !role && !(c.panel as Panel).reminderRoleId) throw new UserError('Choose which role to ping.');
+    const who = mode === 'off' ? 'Nobody: no daily reminder' : mode === 'role' ? `<@&${role?.id ?? (c.panel as Panel).reminderRoleId}>` : 'The role that can reserve, or @here';
+    await ask(c, i, [`Who is pinged: ${who}.`, `Delete each reminder at 23:59 UTC: ${cleanup === 'on' ? 'Yes' : 'No'}.`], (p) => savedResult(c, p, 'reminders', { mode, cleanup, ...(mode === 'role' && role ? { role } : {}) }, remindersNow));
+  },
+};
+
+/* ------------------------------------------------------------------ server boards */
+
+const marketScreen: Screen = {
+  async home(c) {
+    const board = c.ctx.store.getMarketBoard(c.guild.id);
+    const buttons = [button(c, 'set', board ? 'Move it' : 'Turn on', ButtonStyle.Primary)];
+    if (board) buttons.push(button(c, 'off', 'Turn off'));
+    return view(c, [board ? `Market price board: **On**, in <#${board.channelId}>` : 'Market price board: **Off**'], [row(...buttons, closeButton(c, 'Cancel'))]);
+  },
+  async press(c, action, i) {
+    if (action === 'set') return void (await i.showModal(modal(c, 'set', 'Market price board', channelField('channel', 'Channel for the board', true, c.ctx.store.getMarketBoard(c.guild.id)?.channelId))));
+    if (action === 'off') return ask(c, i, ['Remove the market price board?'], (p) => fullResult(c, p, 'market', { mode: 'off' }));
+  },
+  async submit(c, _form, i) {
+    const channel = channelOf(i, 'channel');
+    if (!channel) throw new UserError('Choose the channel for the board.');
+    await ask(c, i, [`Show the market price board in <#${channel.id}>.`], (p) => fullResult(c, p, 'market', { mode: 'on', channel }));
+  },
+};
+
+const weatherScreen: Screen = {
+  async home(c) {
+    const board = c.ctx.store.getWeatherBoard(c.guild.id);
+    const buttons = [button(c, 'set', board ? 'Change it' : 'Turn on', ButtonStyle.Primary)];
+    if (board) buttons.push(button(c, 'off', 'Turn off'));
+    return view(c, [board ? `Weather board: **On**, in <#${board.channelId}> · airports: ${(board.airports.length > 0 ? board.airports : DEFAULT_WEATHER_AIRPORTS).join(' ')}` : 'Weather board: **Off**'], [row(...buttons, closeButton(c, 'Cancel'))]);
+  },
+  async press(c, action, i) {
+    const board = c.ctx.store.getWeatherBoard(c.guild.id);
+    if (action === 'set') {
+      return void (await i.showModal(modal(c, 'set', 'Airport weather board', channelField('channel', 'Channel for the board', !board, board?.channelId), textField('airports', 'Airports (optional)', { required: false, max: 100, value: board?.airports.join(' ') ?? '', placeholder: 'Four-letter codes, up to 8, like KBOS EGLL' }))));
+    }
+    if (action === 'off') return ask(c, i, ['Remove the weather board?'], (p) => fullResult(c, p, 'weather', { mode: 'off' }));
+  },
+  async submit(c, _form, i) {
+    const channel = channelOf(i, 'channel');
+    const airports = textOf(i, 'airports');
+    const board = c.ctx.store.getWeatherBoard(c.guild.id);
+    if (!channel && !board) throw new UserError('Choose the channel for the board.');
+    await ask(c, i, [`Show the weather board in <#${channel?.id ?? board!.channelId}>.`, airports ? `Airports: ${plainText(truncate(airports, 100))}` : null].filter((l): l is string => l !== null), (p) => fullResult(c, p, 'weather', { mode: 'on', channel, airports }));
+  },
+};
+
+/* ------------------------------------------------------------------ landing safety */
+
+const safetySettings = (c: Cx): AirlineSettings => new AirlineSettings({ store: c.ctx.store, profits: c.ctx.profits ?? null, fshub: c.ctx.fshub !== null, now: c.ctx.now });
+
+const safetyLines = (v: SafetyView): string[] => [
+  `Pay cuts for hard landings: ${onOff(v.on)}`,
+  `Landing limits (feet per minute): warning **-${v.defaults.warn}**, Tier 1 **-${v.defaults.tier1}**, Tier 2 **-${v.defaults.tier2}**`,
+  `After a Tier 1 landing the pilot is paid **${v.shareTier1}%** of the profit and loses **${v.lossTier1}%** of the $2,000 minimum.`,
+  `After a Tier 2 landing the pilot is paid **${v.shareTier2}%** of the profit and loses **${v.lossTier2}%** of the $2,000 minimum.`,
+  `Cuts written in the sheet's Safety Deductions column: **${v.deductions ? 'Yes' : 'No'}**`,
+  `Aircraft types with limits of their own: **${v.ownCount}**`,
+];
+
+/** Make a change to landing safety and say how it stands. */
+const safetyChange = (c: Cx, change: (settings: AirlineSettings) => unknown): ((i: Pressed) => Promise<Result>) => async (i) => {
+  const settings = safetySettings(c);
+  await change(settings);
+  c.ctx.log.info(`Task menu: landing safety changed by ${i.user.id}`);
+  return { content: ['✅ **Saved.** It applies to flights that land from now on.', ...safetyLines(settings.safety((c.panel as Panel).id))].join('\n') };
+};
+
+function fleetView(c: Cx, page: number): View {
+  const fleet = c.s.data.fleet as FleetView;
+  const pages = Math.max(1, Math.ceil(fleet.rows.length / 25));
+  const at = Math.min(Math.max(0, page), pages - 1);
+  const shown = fleet.rows.slice(at * 25, at * 25 + 25);
+  const rows: Row[] = [];
+  if (shown.length > 0) {
+    rows.push(row(select(c, 'air', 'Choose an aircraft type', shown.map((r) => ({ label: `${r.code}${r.own ? ' (its own limits)' : ''}`, value: r.code, description: `warning -${r.limits.warn} · Tier 1 -${r.limits.tier1} · Tier 2 -${r.limits.tier2}` })))));
+  }
+  const nav = pages > 1 ? [button(c, `fleet-page:${at - 1}`, '◀', ButtonStyle.Secondary, at === 0), button(c, `fleet-page:${at + 1}`, '▶', ButtonStyle.Secondary, at >= pages - 1)] : [];
+  rows.push(row(...nav, button(c, 'air-add', 'Add another type'), button(c, 'home', 'Go back'), closeButton(c)));
+  return view(c, ['**Limits by aircraft**', shown.length === 0 ? 'No aircraft types are known yet. Add one by its code.' : 'A type without limits of its own uses the airline’s limits.', pages > 1 ? `Page ${at + 1} of ${pages}` : null], rows);
+}
+
+const limitFields = (l: { warn: number; tier1: number; tier2: number }): LabelBuilder[] => [
+  textField('warn', 'Warning from (feet per minute)', { value: String(l.warn), max: 4 }),
+  textField('tier1', 'Tier 1 from (feet per minute)', { value: String(l.tier1), max: 4 }),
+  textField('tier2', 'Tier 2 from (feet per minute)', { value: String(l.tier2), max: 4 }),
+];
+
+const limitsFrom = (i: ModalSubmitInteraction) => ({ warn: wholeNumber(textOf(i, 'warn'), 'The warning limit'), tier1: wholeNumber(textOf(i, 'tier1'), 'The Tier 1 limit'), tier2: wholeNumber(textOf(i, 'tier2'), 'The Tier 2 limit') });
+
+const safetyScreen: Screen = {
+  async home(c) {
+    const v = safetySettings(c).safety((c.panel as Panel).id);
+    return view(c, [...safetyLines(v), !v.on && v.cannotTurnOn ? `⚠️ ${v.cannotTurnOn.replace(/\bthis page\b/g, 'the settings page')}` : null], [
+      row(
+        button(c, v.on ? 'off' : 'on', v.on ? 'Turn off' : 'Turn on', ButtonStyle.Primary, !v.on && v.cannotTurnOn !== null),
+        button(c, 'limits', 'Landing limits'),
+        button(c, 'pay', 'Pay after a hard landing'),
+        button(c, 'ded', v.deductions ? 'Stop writing cuts to sheet' : 'Write cuts to the sheet'),
+      ),
+      row(button(c, 'fleet', 'Limits by aircraft'), closeButton(c)),
+    ]);
+  },
+  async press(c, action, i) {
+    const panel = c.panel as Panel;
+    const settings = safetySettings(c);
+    const v = settings.safety(panel.id);
+    if (action === 'on' || action === 'off') return ask(c, i, [action === 'on' ? 'Cut pay for hard landings, for flights that land from now on?' : 'Stop cutting pay for hard landings?'], safetyChange(c, (s) => s.setSafety(panel.id, { on: action === 'on' })));
+    if (action === 'ded') return ask(c, i, [v.deductions ? 'Stop writing the cuts in the sheet?' : "Write each cut in the sheet's Safety Deductions column?"], safetyChange(c, (s) => s.setSafety(panel.id, { deductions: !v.deductions })));
+    if (action === 'limits') return void (await i.showModal(modal(c, 'limits', 'Landing limits', ...limitFields(v.defaults))));
+    if (action === 'pay') {
+      return void (await i.showModal(
+        modal(
+          c,
+          'pay',
+          'Pay after a hard landing',
+          textField('s1', 'Tier 1: % of the profit paid', { value: String(v.shareTier1), max: 3 }),
+          textField('s2', 'Tier 2: % of the profit paid', { value: String(v.shareTier2), max: 3 }),
+          textField('l1', 'Tier 1: % of the $2,000 minimum lost', { value: String(v.lossTier1), max: 3 }),
+          textField('l2', 'Tier 2: % of the $2,000 minimum lost', { value: String(v.lossTier2), max: 3 }),
+        ),
+      ));
+    }
+    if (action === 'fleet') {
+      await working(i, '⏳ Reading the airline’s aircraft…');
+      c.s.data.fleet = await settings.fleet(panel.id);
+      return show(i, fleetView(c, 0));
+    }
+    if (action.startsWith('fleet-page:') && c.s.data.fleet) return show(i, fleetView(c, Number(action.slice('fleet-page:'.length))));
+    if (action === 'air' && i.isStringSelectMenu()) {
+      const found = c.s.data.fleet?.rows.find((r) => r.code === i.values[0]);
+      if (!found) throw new UserError('Open **Limits by aircraft** again.');
+      c.s.data.aircraft = found.code;
+      return show(
+        i,
+        view(c, [`**${found.code}**: warning -${found.limits.warn}, Tier 1 -${found.limits.tier1}, Tier 2 -${found.limits.tier2} (${found.own ? 'its own limits' : 'the airline’s limits'})`], [
+          row(button(c, 'air-edit', 'Change', ButtonStyle.Primary), button(c, 'air-reset', 'Use the airline’s limits', ButtonStyle.Secondary, !found.own), button(c, 'fleet', 'Go back'), closeButton(c, 'Cancel')),
+        ]),
+      );
+    }
+    if (action === 'air-edit') {
+      const found = c.s.data.fleet?.rows.find((r) => r.code === c.s.data.aircraft);
+      if (!found) throw new UserError('Open **Limits by aircraft** again.');
+      return void (await i.showModal(modal(c, 'aircraft', `Limits for the ${found.code}`, ...limitFields(found.limits))));
+    }
+    if (action === 'air-reset') {
+      const code = c.s.data.aircraft as string;
+      return ask(c, i, [`Put the **${code}** back on the airline’s limits?`], safetyChange(c, (s) => s.setLimits(panel.id, [{ aircraft: code, limits: null }])));
+    }
+    if (action === 'air-add') return void (await i.showModal(modal(c, 'new-aircraft', 'Add an aircraft type', textField('code', 'Aircraft code (like A320 or B738)', { max: 8 }), ...limitFields(v.defaults))));
+  },
+  async submit(c, form, i) {
+    const panel = c.panel as Panel;
+    if (form === 'limits') {
+      const defaults = limitsFrom(i);
+      return ask(c, i, [`Landing limits: warning -${defaults.warn}, Tier 1 -${defaults.tier1}, Tier 2 -${defaults.tier2}.`], safetyChange(c, (s) => s.setSafety(panel.id, { defaults })));
+    }
+    if (form === 'pay') {
+      const patch = { shareTier1: wholeNumber(textOf(i, 's1'), 'The Tier 1 share'), shareTier2: wholeNumber(textOf(i, 's2'), 'The Tier 2 share'), lossTier1: wholeNumber(textOf(i, 'l1'), 'The Tier 1 loss'), lossTier2: wholeNumber(textOf(i, 'l2'), 'The Tier 2 loss') };
+      return ask(c, i, [`Tier 1: paid ${patch.shareTier1}% of the profit, loses ${patch.lossTier1}% of the minimum.`, `Tier 2: paid ${patch.shareTier2}% of the profit, loses ${patch.lossTier2}% of the minimum.`], safetyChange(c, (s) => s.setSafety(panel.id, patch)));
+    }
+    if (form === 'aircraft' || form === 'new-aircraft') {
+      const code = (form === 'new-aircraft' ? textOf(i, 'code') : (c.s.data.aircraft ?? '')).toUpperCase();
+      const limits = limitsFrom(i);
+      return ask(c, i, [`Limits for the **${plainText(truncate(code, 8))}**: warning -${limits.warn}, Tier 1 -${limits.tier1}, Tier 2 -${limits.tier2}.`], safetyChange(c, (s) => s.setLimits(panel.id, [{ aircraft: code, limits }])));
+    }
+  },
+};
+
+/* ------------------------------------------------------------------ pay */
+
+const writeScreen: Screen = {
+  async home(c) {
+    const panel = c.panel as Panel;
+    const buttons = [button(c, 'fill', 'Fill in profit and pay', ButtonStyle.Primary), button(c, 'check', 'Only check')];
+    if (panel.safetyPaySince !== null && panel.safetyDeductions) buttons.push(button(c, 'deductions', 'Add missing deductions'));
+    return view(
+      c,
+      ['**Fill in** shows the empty cells it would write. Nothing is written until you press **Write**.', '**Only check** compares the sheet with Aeroconomy and changes nothing.'],
+      [row(...buttons), row(closeButton(c, 'Cancel'))],
+    );
+  },
+  async press(c, action, i) {
+    if (action !== 'fill' && action !== 'check' && action !== 'deductions') return;
+    await working(i, '⏳ Reading Aeroconomy and your sheet. This can take a few minutes.');
+    const r = await runSetup(c, i, 'profit', { action });
+    await show(i, { content: r.ok ? r.text : `⚠️ ${r.text}`, components: [...r.components, afterRows(c)].slice(0, 5) });
+  },
+};
+
+const payScreen: Screen = {
+  async home(c, i) {
+    const panel = c.panel as Panel;
+    const payroll = c.ctx.payroll;
+    if (!payroll) return view(c, ['Paying pilots is not available in this copy of the bot.'], [row(closeButton(c))]);
+    const settings = c.ctx.store.getPayrollSettings(panel.id);
+    if (!settings?.sourceAccount || !settings.infoSheetId) return view(c, ["Paying pilots isn't set up for this airline yet. It is set up under **Change how pay works**."], [row(closeButton(c))]);
+    const draft = await payroll.prepare(panel, settings);
+    if (draft.lines.length === 0) {
+      return view(
+        c,
+        [
+          'Nothing is due to be paid right now.',
+          draft.waiting > 0 ? `⏳ ${draft.waiting} completed flight${draft.waiting === 1 ? ' has' : 's have'} no Pilot Pay yet.` : null,
+          draft.unsettled > 0 ? `⛔ ${draft.unsettled} earlier payment${draft.unsettled === 1 ? '' : 's'} never got an answer from the bank. Check ${draft.unsettled === 1 ? 'it' : 'them'} there.` : null,
+        ],
+        [row(button(c, 'history', 'Payment history'), closeButton(c))],
+      );
+    }
+    return openList(c.ctx, panel, draft, i.user.id);
+  },
+  async press(c, action, i) {
+    if (action === 'history') await show(i, { content: historyText(c.ctx, c.panel as Panel), components: [afterRows(c)] });
+  },
+};
+
+function payLines(c: Cx): string[] {
+  const s = c.ctx.store.getPayrollSettings((c.panel as Panel).id);
+  return [
+    `Daily pay list: ${s?.enabled ? `**On**, at ${runTimeText(s.runAtMinute)}` : '**Off**'}`,
+    `Pay comes from account: ${s?.sourceAccount ? `\`${s.sourceAccount}\`` : '**not set**'}`,
+    `Pilots' bank accounts are read from: ${s?.infoSheetId && s.infoGid ? `[the Pilot Info tab](${sheetViewUrl({ id: s.infoSheetId, gid: s.infoGid })})` : '**not set**'}`,
+    // With no first day, nothing is left out for being old: say so plainly, so nobody finds out from a pay list.
+    `Flights are paid from: ${s?.startDay != null ? `**${new Date(s.startDay).toISOString().slice(0, 10)}**` : '**no first day set**. Until one is, a pay list holds every completed flight not marked paid. Switching the daily list on sets it to that day.'}`,
+  ];
+}
+
+const accountLabel = (a: BankAccount): string => truncate(`${a.name} · ${a.number}`, 100);
+
+const paySetupScreen: Screen = {
+  async home(c) {
+    const payroll = c.ctx.payroll;
+    if (!payroll) return view(c, ['Paying pilots is not available in this copy of the bot.'], [row(closeButton(c))]);
+    c.s.data.accounts = [];
+    c.s.data.accountsProblem = undefined;
+    try {
+      c.s.data.accounts = await payroll.listAccounts();
+    } catch (e) {
+      if (!(e instanceof PayrollError || e instanceof AeroconomyError)) throw e;
+      c.s.data.accountsProblem = e.message;
+    }
+    const connected = payroll.gateway.connected;
+    return view(
+      c,
+      [...payLines(c), connected ? null : "⚠️ Paying isn't connected to Aeroconomy yet, so nothing can be sent.", c.s.data.accountsProblem ? `⚠️ ${c.s.data.accountsProblem}` : null],
+      [row(button(c, 'change', 'Change settings', ButtonStyle.Primary), button(c, 'test', 'Send a test payment', ButtonStyle.Secondary, !connected || (c.s.data.accounts?.length ?? 0) < 2)), row(closeButton(c))],
+    );
+  },
+  async press(c, action, i) {
+    const accounts = c.s.data.accounts ?? [];
+    const s = c.ctx.store.getPayrollSettings((c.panel as Panel).id);
+    if (action === 'change') {
+      const account =
+        accounts.length > 0 && accounts.length <= 25
+          ? choiceField('source', 'Account the pay comes from', accounts.map((a) => ({ label: accountLabel(a), value: a.number })), s?.sourceAccount ?? undefined)
+          : textField('source', 'Account the pay comes from', { value: s?.sourceAccount ?? '', placeholder: '9954-0000123', required: false, max: 40 });
+      return void (await i.showModal(
+        modal(
+          c,
+          accounts.length > 0 && accounts.length <= 25 ? 'change-pick' : 'change-type',
+          'How pay works',
+          account,
+          textField('info', 'Pilot Info tab link (empty: keep)', { required: false, max: 300, placeholder: 'Link of the tab with pilots’ bank accounts' }),
+          textField('from', 'First flight day to pay (YYYY-MM-DD)', { required: false, max: 10, value: s?.startDay != null ? new Date(s.startDay).toISOString().slice(0, 10) : '' }),
+          choiceField('daily', 'Make a pay list every day?', [{ label: 'Yes', value: 'on' }, { label: 'No', value: 'off' }], s?.enabled ? 'on' : 'off'),
+          textField('at', 'Time the list is made, Zulu (HH:MM)', { required: false, max: 5, value: runTimeText(s?.runAtMinute ?? 720).slice(0, 5) }),
+        ),
+      ));
+    }
+    if (action === 'test') {
+      if (accounts.length < 2) throw new UserError('A test needs two accounts the bot can see.');
+      const options = accounts.slice(0, 25).map((a) => ({ label: accountLabel(a), value: a.number }));
+      return void (await i.showModal(modal(c, 'test', 'Send a test payment', choiceField('from', 'From', options), choiceField('to', 'To', options), textField('amount', `Dollars (up to $${TEST_MAX_CENTS / 100}, empty: $1)`, { required: false, max: 8 }))));
+    }
+  },
+  async submit(c, form, i) {
+    const panel = c.panel as Panel;
+    if (form === 'test') {
+      const amountText = textOf(i, 'amount').replace(/^\$/, '');
+      const amount = amountText === '' ? null : Number(amountText);
+      if (amount !== null && !Number.isFinite(amount)) throw new UserError('Write the amount as a number of dollars.');
+      const transfer = planTestTransfer(c.s.data.accounts ?? [], choiceOf(i, 'from'), choiceOf(i, 'to'), amount);
+      const asked = askTest(c.ctx, i.user.id, c.guild.id, panel.airlineName, transfer, panel.id);
+      return show(i, { content: asked.content, components: [...asked.components, afterRows(c)] });
+    }
+    const source = form === 'change-pick' ? choiceOf(i, 'source') : textOf(i, 'source');
+    const input: PayrollInput = { source: source || null, pilotInfo: textOf(i, 'info') || null, startFrom: textOf(i, 'from') || null, enabled: choiceOf(i, 'daily') === 'on' ? 'on' : 'off', at: textOf(i, 'at') || null };
+    const plan = () => planPayrollSettings(panel, c.ctx.store.getPayrollSettings(panel.id), input, c.ctx.now());
+    const patch = plan();
+    await ask(
+      c,
+      i,
+      [
+        `Daily pay list: **${patch.enabled ? 'On' : 'Off'}**${patch.runAtMinute === undefined ? '' : `, at ${runTimeText(patch.runAtMinute)}`}`,
+        ...(patch.sourceAccount ? [`Pay comes from account \`${patch.sourceAccount}\``] : []),
+        ...(patch.infoSheetId ? ['Pilot bank accounts: the new Pilot Info link'] : []),
+        ...(patch.startDay === undefined || patch.startDay === null ? [] : [`Flights paid from ${new Date(patch.startDay).toISOString().slice(0, 10)}`]),
+        'Nothing is paid by changing these.',
+      ],
+      async (p) => {
+        c.ctx.store.savePayrollSettings(panel.id, { ...plan(), ownerId: p.user.id });
+        c.ctx.log.info(`Task menu: pay settings changed by ${p.user.id}`);
+        return { content: ['✅ **Saved.** Nothing was paid.', ...payLines(c)].join('\n') };
+      },
+    );
+  },
+};
+
+const SCREENS: Partial<Record<TaskId, Screen>> = {
+  pay: payScreen,
+  write: writeScreen,
+  'pay-setup': paySetupScreen,
+  safety: safetyScreen,
+  refresh: refreshScreen,
+  release: releaseScreen,
+  import: importScreen,
+  sheet: sheetScreen,
+  numbers: numbersScreen,
+  'panel-add': panelAddScreen,
+  'panel-remove': panelRemoveScreen,
+  'panel-look': panelLookScreen,
+  'panel-who': panelWhoScreen,
+  'pilot-id': pilotIdScreen,
+  fshub: fshubScreen,
+  live: liveScreen,
+  departures: departuresScreen,
+  reminders: remindersScreen,
+  market: marketScreen,
+  weather: weatherScreen,
+};
+
+/* ------------------------------------------------------------------ opening and routing */
+
+/** Why this person can't do this (any more), or the screen context. Read afresh on every press. */
+function contextFor(ctx: BotContext, s: Session, i: Pressed): Cx | string {
+  const guild = i.guild;
+  if (!guild || guild.id !== s.guildId) return 'This only works in the server it was opened in.';
+  const access = ctx.store.getRoleAccess(s.accessId);
+  const task = taskOf(s.task);
+  if (!access || !task || access.guildId !== guild.id || !holdsEntry(access, standingOfInteraction(i))) return "You can't use this menu.";
+  if (!access.tasks.includes(s.task)) return `You aren't allowed to do “${task.label}” any more.`;
+  let panel: Panel | null = null;
+  if (s.panelId !== null) {
+    panel = ctx.store.getPanel(s.panelId);
+    if (!panel || panel.guildId !== guild.id || !access.panelIds.includes(panel.id)) return 'You can no longer work on that airline.';
+  }
+  return { ctx, s, access, guild, panel, task };
+}
+
+async function openHome(c: Cx, i: Pressed): Promise<void> {
+  c.s.pending = null;
+  const screen = SCREENS[c.s.task] as Screen;
+  await show(i, await screen.home(c, i));
+}
+
+/** Somebody chose a task from a menu: show them, and only them, its first screen. */
+async function start(ctx: BotContext, i: StringSelectMenuInteraction, accessId: number): Promise<void> {
+  await i.deferReply({ flags: MessageFlags.Ephemeral });
+  const access = ctx.store.getRoleAccess(accessId);
+  // The drop-down is put back as it was, so the same task can be chosen again straight away.
+  if (access) {
+    const menu = menuMessage(ctx.store, access);
+    if (menu) void Promise.resolve(i.message?.edit(menu)).catch(() => undefined);
+  }
+  const say = (content: string) => i.editReply({ content, components: [], allowedMentions: noPings });
+  const guild = i.guild;
+  if (!guild || !access || access.guildId !== guild.id) return void (await say('This menu is no longer in use.'));
+  if (!holdsEntry(access, standingOfInteraction(i))) {
+    return void (await say(access.roleId === null ? 'This menu is for the server owner and admins.' : `This menu is for <@&${access.roleId}>.`));
+  }
+  const task = taskOf(i.values[0] ?? '');
+  if (!task || !task.menu || !access.tasks.includes(task.id)) return void (await say('That task is not on this menu any more.'));
+  const now = ctx.now();
+  for (const [key, s] of sessions) if (s.expires <= now) sessions.delete(key);
+  const s: Session = { token: randomBytes(9).toString('hex'), userId: i.user.id, guildId: guild.id, accessId, task: task.id, panelId: null, expires: now + SESSION_MS, pending: null, data: {} };
+  sessions.set(s.token, s);
+
+  if (task.scope === 'airline') {
+    const panels = access.panelIds.map((id) => ctx.store.getPanel(id)).filter((p): p is Panel => p !== null && p.guildId === guild.id);
+    if (panels.length === 0) return void (await say('There is no airline for you to work on. The server owner chooses it on the settings page, under Who can do what.'));
+    if (panels.length > 1) {
+      const c: Cx = { ctx, s, access, guild, panel: null, task };
+      return show(i, airlinePicker(c, panels, 0, 'airline', 'airlines', false));
+    }
+    s.panelId = (panels[0] as Panel).id;
+  }
+  const c = contextFor(ctx, s, i);
+  if (typeof c === 'string') return void (await say(c));
+  try {
+    await openHome(c, i);
+  } catch (e) {
+    const text = refusalText(e);
+    if (text === null) throw e;
+    await show(i, { content: `⚠️ ${text}`, components: [row(closeButton(c))] });
+  }
+}
+
+export const managerHandler: ComponentHandler = {
+  prefix: 'mgr',
+  async handle(ctx, given) {
+    const interaction = given as Pressed;
+    const [, kind, key = '', ...rest] = interaction.customId.split(':');
+    if (kind === 'menu') {
+      if (interaction.isStringSelectMenu()) await start(ctx, interaction, Number(key));
+      return;
+    }
+    const action = rest.join(':');
+    const s = sessions.get(key);
+    if (!s || s.expires <= ctx.now() || s.userId !== interaction.user.id) {
+      await show(interaction, { content: EXPIRED, components: [] });
+      return;
+    }
+    s.expires = ctx.now() + SESSION_MS;
+    if (kind === 'b' && action === 'close') {
+      sessions.delete(s.token);
+      await show(interaction, { content: 'Closed.', components: [] });
+      return;
+    }
+    if (kind === 'b' && action === 'airline' && interaction.isStringSelectMenu()) s.panelId = Number(interaction.values[0]);
+
+    const c = contextFor(ctx, s, interaction);
+    if (typeof c === 'string') {
+      sessions.delete(s.token);
+      await show(interaction, { content: `⚠️ ${c} Nothing was changed.`, components: [] });
+      return;
+    }
+    if (kind === 'b' && action.startsWith('airlines:')) {
+      await show(interaction, airlinePicker(c, airlinesOf(c), Number(action.slice('airlines:'.length)), 'airline', 'airlines', false));
+      return;
+    }
+    const screen = SCREENS[s.task] as Screen;
+    try {
+      if (kind === 'm' && interaction.isModalSubmit()) {
+        await screen.submit?.(c, action, interaction);
+      } else if (action === 'airline' || action === 'home') {
+        await working(interaction);
+        await openHome(c, interaction);
+      } else if (action === 'apply') {
+        const run = s.pending;
+        // Taken before anything is waited for, so pressing twice does it once.
+        s.pending = null;
+        if (!run) {
+          await show(interaction, { content: 'That was already done, or is no longer waiting. Nothing more was changed.', components: [afterRows(c)] });
+          return;
+        }
+        await answerOrPutBack(() => working(interaction), () => (s.pending ??= run));
+        const done = await run(interaction);
+        await show(interaction, { content: truncate(done.content, 1990), components: [...(done.components ?? []), afterRows(c, done.final)].slice(0, 5), ...(done.files ? { files: done.files } : {}) });
+      } else if (!interaction.isModalSubmit()) {
+        await screen.press?.(c, action, interaction);
+      }
+    } catch (e) {
+      const text = refusalText(e);
+      if (text === null) throw e;
+      await show(interaction, { content: `⚠️ ${text}`, components: [afterRows(c)] });
+    }
+  },
+};
+
+/** For tests: forget every open screen. */
+export const forgetScreens = (): void => sessions.clear();

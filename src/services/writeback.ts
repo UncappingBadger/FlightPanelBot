@@ -5,6 +5,7 @@ import { normalizeFlightNumber, type NumberlessRow } from '../jobs/types.js';
 import { isUnsetPay, parseMoney } from './contributions.js';
 import { colLetter, findHeader, isCancelled, isTicked, PAID_COLUMNS, parseScheduleValues, parseSheetDate, sheetRefOf, type ParsedSchedule, type SheetRef } from '../jobs/sheet.js';
 import { plainNumber } from './flightPairing.js';
+import { carry, repair, targetOf } from './sheetCheck.js';
 import { DEBUG_BUILD, callerPath, dbg } from '../util/debugBuild.js';
 import { silentLogger, type Logger } from '../util/log.js';
 import { appNow, realMs } from '../util/clock.js';
@@ -25,7 +26,14 @@ export type WriteBackErrorCode =
   /** The sheet already shows the flight as completed or cancelled. */
   | 'CLOSED'
   /** Google refused or couldn't be reached. */
-  | 'GOOGLE';
+  | 'GOOGLE'
+  /** The write was sent, but the tab couldn't be read again to see that it is there. */
+  | 'UNCHECKED'
+  /** The sheet changed while it was being written to, and could not be made to say what was meant. */
+  | 'NOT_APPLIED';
+
+/** The failures that may pass: such a write is worth making again a little later. */
+export const RETRYABLE: ReadonlySet<WriteBackErrorCode> = new Set(['GOOGLE', 'UNCHECKED', 'NOT_APPLIED', 'NO_COLUMNS', 'ROWS_CHANGED', 'FLIGHT_NOT_FOUND']);
 
 /** A write to the sheet that could not be done. `message` is safe to show to a pilot. */
 export class WriteBackError extends Error {
@@ -151,6 +159,9 @@ interface Located {
   /** The flight's *Backup Pilot* cell, and what is in it. Null where the sheet has no such column. */
   backupCell: string | null;
   backup: string;
+  /** The whole tab as it was just read, to check a write against. */
+  values: string[][];
+  panel: Panel;
 }
 
 /**
@@ -164,13 +175,21 @@ interface Located {
  * admin has asked for exactly that and confirmed it (`fillProfits`, from `/setup profit`); and blank Distance and Flight Number cells (`fillDistances`,
  * `fillFlightNumbers`, as a schedule is read). It never changes any other cell that has anything in it.
  * The one more is the Pilot Paid box of a flight whose pilot has just been paid (`markPilotsPaid`, from `/payroll`), which it only ever ticks.
+ *
+ * Every write is read back (`checkedUpdate`): if a row was added or taken out between the read and the write, the cell it landed on is given back
+ * what it had and the write is made on the right row.
  */
+/** The most times a write is made, read back and put right before a person is asked to look. */
+const WRITE_ROUNDS = 6;
+/** How long the bot waits before putting something right (a little longer each time, up to three times this), so that whoever is editing the sheet can finish. */
+const SETTLE_MS = 1_000;
 /** A write to the sheet (its wait in line and its own time together) longer than this is noted in the log. */
 const SLOW_WRITE_MS = 2_000;
 
 export class SheetWriteBack {
   private readonly now: () => number;
   private readonly log: Logger;
+  private readonly settleMs: number;
   /**
    * Writes to one sheet's tab happen one at a time, so two pilots acting at once can't trample each other. Each tab has its own line: a pilot
    * of one airline is never kept waiting behind another airline's write, or behind a long fill of somebody else's sheet.
@@ -179,13 +198,16 @@ export class SheetWriteBack {
 
   /** Says what the bot knows of the flight with a key. Without it a row is found by its key alone. */
   private readonly flightOf: ((panelId: number, sourceKey: string) => FlightHint | null) | null;
+  /** Told of places a person should look at, after the sheet changed under a write (see `repair`). */
+  onUnsure: ((panel: Panel, places: string[]) => void) | null = null;
 
   constructor(
     private readonly api: SheetsPort,
     /** The service account's address: what a sheet owner shares the sheet with. */
     readonly accountEmail: string,
-    opts: { now?: () => number; logger?: Logger; flightOf?: (panelId: number, sourceKey: string) => FlightHint | null } = {},
+    opts: { now?: () => number; logger?: Logger; flightOf?: (panelId: number, sourceKey: string) => FlightHint | null; settleMs?: number } = {},
   ) {
+    this.settleMs = opts.settleMs ?? SETTLE_MS;
     this.now = opts.now ?? appNow;
     this.log = opts.logger ?? silentLogger;
     this.flightOf = opts.flightOf ?? null;
@@ -403,7 +425,7 @@ export class SheetWriteBack {
           }
         }
         if (cells.length > 0) {
-          await this.api.update(ref, tab.title, cells);
+          await this.checkedUpdate(panel, ref, tab.title, tab.values, cells, stored.values);
           this.log.info(`Wrote ${result.written.length} blank Profit Made cell${result.written.length === 1 ? '' : 's'} and ${result.paid.length} blank Pilot Pay cell${result.paid.length === 1 ? '' : 's'} in the airline's sheet (asked for by an admin): ${cells.map((c) => c.a1).join(', ')}`);
         }
         return result;
@@ -471,7 +493,7 @@ export class SheetWriteBack {
           result.written.push({ sourceKey: w.sourceKey, cell: a1, value: w.value });
         }
         if (cells.length > 0) {
-          await this.api.update(ref, tab.title, cells);
+          await this.checkedUpdate(panel, ref, tab.title, tab.values, cells, stored.values);
           this.log.info(`Wrote ${result.written.length} blank Safety Deductions cell${result.written.length === 1 ? '' : 's'} in the airline's sheet (asked for by an admin)`);
         }
         return result;
@@ -546,7 +568,7 @@ export class SheetWriteBack {
           result.ticked.push({ sourceKey: t.sourceKey, cell: a1 });
         }
         if (cells.length > 0) {
-          await this.api.update(ref, tab.title, cells);
+          await this.checkedUpdate(panel, ref, tab.title, tab.values, cells, stored.values);
           this.log.info(`Ticked ${cells.length} Pilot Paid box${cells.length === 1 ? '' : 'es'} in the airline's sheet (pilots were paid): ${cells.map((c) => c.a1).join(', ')}`);
         }
         return result;
@@ -597,7 +619,7 @@ export class SheetWriteBack {
           const misleading = rows.filter((r) => MISLEADING_FORMATS.has(formats.types.get(r) ?? ''));
           if (DEBUG_BUILD) dbg(this.log, `distances: number formats of the cells to write: ${[...new Set(rows.map((r) => formats.types.get(r) ?? 'none'))].join(', ')}; ${misleading.length} would show a distance as something else${misleading.length > 0 ? ' and get a plain number format' : ''}`);
           if (misleading.length > 0) await this.api.setNumberFormat(ref, formats.sheetId, col, misleading, DISTANCE_FORMAT);
-          await this.api.update(ref, tab.title, cells);
+          await this.checkedUpdate(panel, ref, tab.title, tab.values, cells, stored.values);
           this.log.info(`Wrote ${cells.length} blank Distance cell${cells.length === 1 ? '' : 's'} in the airline's sheet: ${cells.map((c) => c.a1).join(', ')}${misleading.length > 0 ? ` (${misleading.length} of them were formatted as dates, money or the like, and were given a plain number format)` : ''}`);
         }
         return { written: cells.length };
@@ -642,7 +664,7 @@ export class SheetWriteBack {
           cells.push({ a1: `${colLetter(col)}${row}`, value: number });
         });
         if (cells.length > 0) {
-          await this.api.update(ref, tab.title, cells);
+          await this.checkedUpdate(panel, ref, tab.title, tab.values, cells, stored.values);
           this.log.info(`Wrote ${cells.length} blank Flight Number cell${cells.length === 1 ? '' : 's'} in the airline's sheet: ${cells.map((c) => c.a1).join(', ')}`);
         }
         return { written: cells.length };
@@ -772,16 +794,92 @@ export class SheetWriteBack {
         ticked: isTicked(cells[parsed.cols.done] ?? ''),
         backupCell: iBackup >= 0 ? `${colLetter(iBackup)}${row}` : null,
         backup: iBackup >= 0 ? (cells[iBackup] ?? '').trim() : '',
+        values: tab.values,
+        panel,
       };
     } catch (e) {
       throw this.wrap(e);
     }
   }
 
+  /**
+   * Write cells, then read the tab again to see that the sheet says what was meant (see `repair`): a row added or taken out between the read and
+   * the write would have put a value on another flight. What is wrong is put right, and looked at again. `before` is the tab as read just before;
+   * `stored` the same with formulas as they are stored, where a cell put back might hold one.
+   */
+  private async checkedUpdate(panel: Panel, ref: SheetRef, title: string, before: string[][], cells: Cell[], stored: string[][] = before): Promise<void> {
+    let snapshot = before;
+    let held = stored;
+    let writing = cells;
+    let lost: string | null = null;
+    /** Something was found wrong: from then on, giving up means a person has to look. */
+    let troubled = false;
+    const touched = new Set<number>();
+    const unsure = new Set<string>();
+    // A person is asked to look at that part of the sheet. A little wider than what was written to: the rows have been moving.
+    const askToLook = (): void => {
+      const rows = [...touched].sort((a, b) => a - b);
+      const where = `rows ${Math.max(1, (rows[0] as number) - 2)} to ${(rows.at(-1) as number) + 2}`;
+      this.log.warn(`I could not put the airline's sheet right after it changed under a write; please check ${where}`);
+      this.onUnsure?.(panel, [where]);
+    };
+    try {
+      // Every write is read back, the ones that put things right among them: the sheet may be edited under those too.
+      for (let round = 0; round < WRITE_ROUNDS && writing.length > 0; round++) {
+        for (const c of writing) touched.add(targetOf(c).row);
+        await this.api.update(ref, title, writing);
+        let after = await this.readBack(ref);
+        const fix = repair(snapshot, after, writing.map(targetOf), held);
+        troubled ||= fix.cells.length > 0 || fix.lost !== null;
+        if (fix.cells.length > 0) {
+          // Something is wrong. Wait a moment for whoever is editing, then carry what is to be done to wherever those rows are by now.
+          await new Promise<void>((r) => setTimeout(r, this.settleMs * Math.min(round + 1, 3)));
+          const later = await this.readBack(ref);
+          const carried = carry(fix.cells, after, later);
+          fix.cells = carried.cells;
+          fix.lost ??= carried.lost;
+          after = later;
+        }
+        for (const cell of fix.unsure) unsure.add(cell);
+        lost ??= fix.lost;
+        if (fix.cells.length > 0 || fix.lost) {
+          this.log.warn(`The airline's sheet changed while I was writing ${writing.map((c) => c.a1).join(', ')} to it${fix.cells.length > 0 ? `; putting right ${fix.cells.map((c) => c.a1).join(', ')}` : ''}${fix.lost ? ` (${fix.lost})` : ''}`);
+        }
+        snapshot = after;
+        held = after;
+        writing = fix.cells;
+      }
+    } catch (e) {
+      if (troubled) askToLook(); // Google failed with a repair half done: what is out of place stays until somebody sees to it
+      throw e;
+    }
+    if (lost === null && writing.length === 0) {
+      if (unsure.size > 0) this.onUnsure?.(panel, [...unsure].map((c) => `cell ${c}`));
+      return;
+    }
+    // Not put right: a person is asked to look, and whoever asked for the write is told it may not be there.
+    askToLook();
+    throw new WriteBackError('NOT_APPLIED', 'The sheet changed while I was writing to it, so my change may not be in it.');
+  }
+
+  /** The tab, read again after a write; tried twice. */
+  private async readBack(ref: SheetRef): Promise<string[][]> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return (await this.api.readTab(ref)).values;
+      } catch (e) {
+        if (attempt >= 1) {
+          this.log.warn(`Wrote to the sheet but could not read it again to check: ${e instanceof Error ? e.message : e}`);
+          throw new WriteBackError('UNCHECKED', "I couldn't read the sheet back to check the change.");
+        }
+      }
+    }
+  }
+
   private async write(at: Located, cells: Cell[]): Promise<void> {
     if (cells.length === 0) return;
     try {
-      await this.api.update(at.ref, at.title, cells);
+      await this.checkedUpdate(at.panel, at.ref, at.title, at.values, cells);
       this.log.info(`Wrote ${cells.map((c) => c.a1).join(', ')} in the airline's sheet`);
       if (DEBUG_BUILD) dbg(this.log, `write-back: ${at.title} ${cells.map((c) => `${c.a1}=${JSON.stringify(c.value)}`).join(', ')} (was pilot "${at.pilot}", ticked ${at.ticked}) via ${callerPath(2, 5)}`);
     } catch (e) {

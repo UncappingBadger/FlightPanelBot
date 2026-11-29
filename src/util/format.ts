@@ -15,7 +15,17 @@ export function durationText(minutes: number): string {
 }
 
 export function truncate(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, Math.max(0, max - 1))}…`;
+  if (text.length <= max) return text;
+  let cut = Math.max(0, max - 1);
+  // An emoji is two code units: cutting between them would leave a broken character on the end.
+  const last = text.charCodeAt(cut - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut--;
+  return `${text.slice(0, cut)}…`;
+}
+
+/** A sentence put in brackets inside another: without its own full stop, so it never reads "(...read.)." */
+export function aside(sentence: string): string {
+  return sentence.trim().replace(/\.+$/, '');
 }
 
 export function mention(discordId: string): string {

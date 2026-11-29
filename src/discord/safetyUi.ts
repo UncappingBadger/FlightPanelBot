@@ -112,7 +112,7 @@ function tier2Question(panel: Panel, tier1: number): SafetyReply {
 /** Who is told about a penalty, in words: the manager roles, or the server owner when none is set. */
 function managersText(ctx: BotContext, panel: Panel): string {
   const roles = managerRoles(ctx.store, panel);
-  return roles.length > 0 ? `members of ${roles.map((r) => `<@&${r}>`).join(', ')}` : 'the server owner (no manager role is set: `/setup refresh-roles` sets one)';
+  return roles.length > 0 ? `members of ${roles.map((r) => `<@&${r}>`).join(', ')}` : 'the server owner (no role is ticked to receive hard landing reports)';
 }
 
 /** The most people named in the line saying who a report reaches. */
@@ -139,11 +139,15 @@ export async function reachText(ctx: BotContext, panel: Panel): Promise<string> 
   };
   const owner = check.ids.length > 0 ? ` (${people(check.ids)})` : '';
   const roleList = roles.map((r) => `<@&${r}>`).join(', ');
-  if (roles.length === 0) return `**Who is sent them:** only the server owner${owner}, since no manager role is set. \`/setup refresh-roles\` sets the role whose members should get them as well.`;
+  if (roles.length === 0) return `**Who is sent them:** only the server owner${owner}, since no role is ticked to receive hard landing reports. Tick one under **Who can do what** on the settings page.`;
   if (!check.readable) {
     return `⚠️ **Who is sent them:** I can't read this server's member list, so I can't tell who holds ${roleList} and every report goes to the server owner${owner} alone. To fix it, open the bot in the Discord Developer Portal, go to **Bot**, switch on **Server Members Intent**, then look here again.`;
   }
   if (check.found === 0) return `⚠️ **Who is sent them:** nobody holds ${roleList} at the moment, so every report goes to the server owner${owner}.`;
+  const left = check.found - check.ids.length;
+  if (left > 0) {
+    return `⚠️ **Who is sent them:** ${check.found} members hold ${roleList} now, but I send a report to no more than ${check.ids.length} people: ${people(check.ids)}. The other ${left} ${left === 1 ? 'is' : 'are'} not sent it. For everyone to get it, tick a role that no more than ${check.ids.length} members hold.`;
+  }
   return `**Who is sent them:** the ${check.found === 1 ? '1 member' : `${check.found} members`} holding ${roleList} now: ${people(check.ids)}.`;
 }
 

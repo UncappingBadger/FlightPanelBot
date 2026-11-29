@@ -9,60 +9,102 @@ export function renderPage(version: string): string {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Flight Panel Bot</title>
+<title>Flight Panel Bot v${safeVersion} (By Badger)</title>
 <style>
-  :root { --bg:#f6f7fb; --card:#fff; --ink:#1c2230; --muted:#5b6478; --line:#dfe3ee; --accent:#3b5bdb; --ok:#2b9348; --warn:#e8a200; --bad:#d64045; --code:#eef1f8; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#12151c; --card:#1b2030; --ink:#e9ecf5; --muted:#9aa3b8; --line:#2b3248; --accent:#7c93ff; --ok:#4cc26a; --warn:#f2b632; --bad:#ff6b70; --code:#232a3f; } }
+  /* The look of the TruckHub and ZoidHub apps: dark only, a title bar, a gold accent, and tabs that run into the panel they open. */
+  :root { color-scheme: dark; --page:#0e0e0e; --card:#161616; --panel:#1e1e1e; --bar:#202020; --box:#242424; --field:#2a2a2a; --hover:#3a3a3a; --edge:#404040; --rule:#333333; --ink:#eeeeee; --muted:#9d9d9d; --dim:#808080; --gold:#e0a030; --gold-bg:#3d2f12; --gold-hover:#4f3d17; --ok:#5fd85f; --bad:#ff7b7b; }
   * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 system-ui,"Segoe UI",sans-serif; }
-  main { max-width: 1120px; margin: 0 auto; padding: 24px 16px 64px; }
-  h1 { font-size: 22px; margin: 0 0 4px; } h1 small { color:var(--muted); font-weight:400; font-size:13px; margin-left:8px; }
-  h2 { font-size: 16px; margin: 0 0 10px; }
-  p { margin: 0 0 10px; } .muted { color: var(--muted); }
-  section, .status { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 18px; margin:14px 0; }
-  .status { display:flex; gap:12px; align-items:center; } .dot { width:14px; height:14px; border-radius:50%; background:var(--warn); flex:none; }
-  .dot.online { background:var(--ok); } .dot.error { background:var(--bad); } .dot.update { background:var(--accent); } .status b { display:block; }
-  .status.update { border-color:var(--accent); } label.check { display:flex; gap:8px; align-items:center; font-weight:400; margin:10px 0 0; }
-  .top { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; } .top h1 { min-width:0; }
-  button.danger { background:#c62828; color:#fff; flex:none; } button.danger:hover { background:#a81f1f; }
-  dialog { width:min(560px, calc(100vw - 32px)); border:2px solid #c62828; border-radius:12px; padding:18px 20px; background:var(--card); color:var(--ink); }
-  dialog::backdrop { background:rgba(0,0,0,.6); } dialog h2 { color:var(--bad); } .row.end { justify-content:flex-end; }
-  ol { padding-left: 20px; margin: 0 0 12px; } li { margin: 4px 0; }
-  label { display:block; font-weight:600; margin:12px 0 4px; }
-  input[type=password], input[type=text] { width:100%; padding:9px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink); font:inherit; }
-  button, a.btn { display:inline-block; border:0; border-radius:8px; padding:9px 14px; background:var(--accent); color:#fff; font:inherit; font-weight:600; cursor:pointer; text-decoration:none; }
-  button.secondary { background:transparent; color:var(--accent); border:1px solid var(--line); }
-  button:disabled { opacity:.55; cursor:default; }
-  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:12px; }
-  .msg { margin-top:10px; padding:8px 10px; border-radius:8px; background:var(--code); } .msg.bad { color:var(--bad); }
-  code { background:var(--code); padding:1px 5px; border-radius:4px; }
-  table { width:100%; border-collapse:collapse; margin-top:8px; } td { padding:6px 4px; border-top:1px solid var(--line); }
-  pre { background:var(--code); border-radius:8px; padding:10px; max-height:260px; overflow:auto; font-size:12px; white-space:pre-wrap; word-break:break-word; margin:8px 0 0; }
-  .hidden { display:none; }
-  h3 { font-size:14px; margin:18px 0 4px; }
-  select, input[type=number] { padding:7px 8px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink); font:inherit; }
-  select { width:100%; } input.num { width:96px; }
+  html { background:var(--page); scrollbar-color:var(--edge) transparent; }
+  body { margin:0; background:var(--page); color:var(--ink); font:14px/1.5 "Segoe UI",system-ui,sans-serif; }
+  main { width:calc(100% - 24px); max-width:1160px; margin:20px auto 48px; background:var(--card); border:1px solid var(--edge); border-radius:10px; box-shadow:0 18px 50px rgba(0,0,0,.6); }
+  .titlebar { display:flex; justify-content:space-between; align-items:center; gap:16px; padding:10px 12px 10px 16px; background:var(--bar); border-bottom:1px solid var(--rule); border-radius:9px 9px 0 0; }
+  .brand { display:flex; align-items:center; flex-wrap:wrap; gap:4px 10px; min-width:0; }
+  h1 { margin:0; font-size:17px; font-weight:700; text-transform:uppercase; letter-spacing:.02em; color:#fff; }
+  .by { color:var(--gold); font-size:12px; font-weight:700; padding-top:3px; }
+  .ver { background:var(--field); border:1px solid var(--edge); border-radius:4px; padding:0 6px; color:#aaaaaa; font-size:11px; font-weight:700; line-height:18px; }
+  .content { padding:12px 16px 16px; }
+  h2 { font-size:15px; font-weight:700; color:#fff; margin:0 0 10px; }
+  h3 { font-size:14px; font-weight:700; color:#fff; margin:20px 0 4px; }
+  p { margin:0 0 10px; } .muted { color:var(--muted); }
+  a { color:var(--gold); }
+  .status { display:flex; gap:12px; align-items:center; background:var(--box); border:1px solid var(--edge); border-radius:6px; padding:10px 14px; margin:10px 0; }
+  .status.update b { display:block; }
+  .dot { width:11px; height:11px; border-radius:50%; background:var(--gold); flex:none; }
+  .dot.online { background:var(--ok); box-shadow:0 0 8px rgba(95,216,95,.55); } .dot.error { background:var(--bad); box-shadow:0 0 8px rgba(255,123,123,.55); } .dot.update { background:var(--gold); }
+  .status.update { background:var(--gold-bg); border-color:var(--gold); } .status.update .muted { color:#dccca4; }
+  button, a.btn { display:inline-block; border:1px solid var(--gold); border-radius:4px; padding:7px 14px; background:var(--gold-bg); color:var(--gold); font:inherit; font-weight:600; cursor:pointer; text-decoration:none; }
+  button:hover, a.btn:hover { background:var(--gold-hover); }
+  button.secondary { background:var(--field); color:var(--ink); border-color:var(--edge); } button.secondary:hover { background:var(--hover); }
+  button.danger { background:#c62828; color:#fff; border-color:#c62828; flex:none; } button.danger:hover { background:#a81f1f; }
+  button.small { padding:3px 9px; font-size:13px; }
+  button:disabled { opacity:.5; cursor:default; }
+  button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline:2px solid var(--gold); outline-offset:2px; }
+  label { display:block; font-weight:600; margin:12px 0 4px; color:#cccccc; }
+  input[type=password], input[type=text], input[type=number], select { padding:7px 10px; border:1px solid var(--edge); border-radius:4px; background:var(--field); color:#fff; font:inherit; }
+  input[type=password], input[type=text], select { width:100%; } input.num { width:96px; }
+  input::placeholder { color:#7c7c7c; }
+  select:disabled { opacity:.6; }
+  input[type=file] { color:var(--muted); font:inherit; max-width:100%; }
+  input[type=file]::file-selector-button { margin-right:10px; border:1px solid var(--edge); border-radius:4px; padding:7px 12px; background:var(--field); color:var(--ink); font:inherit; font-weight:600; cursor:pointer; }
+  input[type=file]::file-selector-button:hover { background:var(--hover); }
+  input[type=checkbox] { appearance:none; width:15px; height:15px; margin:0; flex:none; border:1px solid #555555; border-radius:3px; background:var(--field) center / 10px 8px no-repeat; cursor:pointer; }
+  input[type=checkbox]:checked { border-color:var(--gold); background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 8'%3E%3Cpath d='M1 4l2.700 2.700L9 1' fill='none' stroke='%23e0a030' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+  input[type=checkbox]:disabled { opacity:.5; cursor:default; }
+  label.check { display:flex; gap:8px; align-items:center; font-weight:400; margin:10px 0 0; }
+  ol, ul { padding-left:20px; margin:0 0 12px; } li { margin:4px 0; }
+  summary { cursor:pointer; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:12px; } .row.end { justify-content:flex-end; }
+  .msg, .out { margin-top:10px; padding:8px 12px; border:1px solid var(--rule); border-radius:6px; background:var(--box); }
+  .msg.bad, .out.bad { color:var(--bad); border-color:#5a2a2a; }
+  .out { overflow-wrap:anywhere; } .out div + div { margin-top:3px; }
+  code { background:var(--field); padding:1px 5px; border-radius:3px; font-family:Consolas,ui-monospace,monospace; font-size:.93em; }
+  table { width:100%; border-collapse:collapse; margin-top:10px; } td { padding:7px 4px; border-top:1px solid var(--rule); }
+  table.fleet th { text-align:left; font-weight:700; padding:6px 4px; color:var(--dim); font-size:12px; text-transform:uppercase; letter-spacing:.04em; } table.fleet td { vertical-align:middle; }
+  pre { background:#101010; border:1px solid var(--rule); border-radius:6px; padding:10px 12px; max-height:360px; overflow:auto; color:#c8c8c8; font:12px/1.5 Consolas,ui-monospace,monospace; white-space:pre-wrap; word-break:break-word; margin:10px 0 0; }
+  dialog { width:min(560px, calc(100vw - 32px)); border:2px solid #c62828; border-radius:10px; padding:18px 20px; background:var(--panel); color:var(--ink); box-shadow:0 18px 60px rgba(0,0,0,.7); }
+  dialog::backdrop { background:rgba(0,0,0,.72); } dialog h2 { color:var(--bad); }
+  dialog.ask { border:1px solid var(--edge); } dialog.ask h2 { color:#fff; } dialog dt { color:var(--dim); font-size:13px; margin-top:8px; } dialog dd { margin:0; }
+  .chips { display:flex; gap:8px; flex-wrap:wrap; margin:10px 0; } .chips button.secondary.on { background:var(--gold-bg); color:var(--gold); border-color:var(--gold); }
+  .ticks { columns:2 260px; column-gap:12px; } .grp { break-inside:avoid; background:var(--box); border:1px solid var(--rule); border-radius:6px; padding:8px 12px; margin:0 0 12px; } .grp h4 { margin:0 0 4px; font-size:13px; color:#fff; }
+  label.tick { display:flex; gap:9px; align-items:flex-start; font-weight:400; margin:7px 0; cursor:pointer; color:var(--ink); } label.tick input { margin-top:3px; } label.tick .help { display:block; color:var(--muted); font-size:12.5px; }
+  .badge { display:inline-block; background:var(--field); border:1px solid var(--edge); color:#aaaaaa; border-radius:4px; padding:0 5px; font-size:11px; margin-left:6px; }
   .fields { display:flex; gap:14px; flex-wrap:wrap; margin-top:8px; } .fields .field { max-width:230px; } .field label { margin:0 0 3px; font-size:13px; }
-  table.fleet th { text-align:left; font-weight:600; padding:6px 4px; color:var(--muted); font-size:13px; } table.fleet td { vertical-align:middle; }
-  button.small { padding:4px 9px; font-size:13px; }
-  .layout { display:grid; grid-template-columns: 220px minmax(0,1fr); gap:18px; align-items:start; }
-  nav#nav { position:sticky; top:12px; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:8px; margin:14px 0; max-height:calc(100vh - 24px); overflow:auto; }
-  nav#nav h4 { margin:12px 8px 4px; font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); } nav#nav h4:first-child { margin-top:4px; }
-  nav#nav button { display:block; width:100%; text-align:left; background:transparent; color:var(--ink); font-weight:500; padding:6px 10px; border-radius:8px; }
-  nav#nav button:hover { background:var(--code); } nav#nav button.on { background:var(--accent); color:#fff; }
-  .scope { display:flex; gap:14px; flex-wrap:wrap; align-items:end; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:10px 18px 14px; margin:14px 0; }
-  .scope .field { flex:1 1 220px; } .scope label { margin-top:4px; }
-  .out { background:var(--code); border-radius:8px; padding:10px 12px; margin-top:10px; overflow-wrap:anywhere; } .out.bad { color:var(--bad); } .out div + div { margin-top:3px; }
-  .field.wide { margin-top:12px; } .field.wide label { margin:0 0 3px; } .field.wide input[type=text], .field.wide select { width:100%; } .field .help { margin:3px 0 0; font-size:13px; color:var(--muted); }
-  @media (max-width: 800px) { .layout { grid-template-columns: 1fr; } nav#nav { position:static; max-height:none; } }
+  .field.wide { margin-top:12px; } .field .help { margin:3px 0 0; font-size:12.5px; color:var(--muted); }
+  .scope { display:flex; gap:14px; flex-wrap:wrap; align-items:end; background:var(--box); border:1px solid var(--edge); border-radius:6px; padding:8px 14px 12px; margin:14px 0 0; }
+  .scope .field { flex:1 1 220px; } .scope label { margin-top:2px; }
+  .layout { display:grid; grid-template-columns:212px minmax(0,1fr); align-items:stretch; margin-top:14px; }
+  /* Right to left only to put its scrollbar on the outside: the other side is where the open tab meets its panel. */
+  nav#nav { position:sticky; top:8px; align-self:start; max-height:calc(100vh - 16px); overflow:auto; scrollbar-width:thin; padding:0 0 8px; direction:rtl; }
+  nav#nav > * { direction:ltr; }
+  nav#nav h4 { margin:14px 12px 4px; font-size:11px; text-transform:uppercase; letter-spacing:.07em; color:var(--dim); } nav#nav h4:first-child { margin-top:6px; }
+  nav#nav button { display:block; width:100%; text-align:left; background:transparent; color:#9a9a9a; border:0; border-left:3px solid transparent; border-radius:8px 0 0 8px; padding:6px 10px; font-size:13px; }
+  nav#nav button:hover { background:var(--box); color:#fff; } nav#nav button.on { background:var(--panel); color:#fff; border-left-color:var(--gold); }
+  nav#nav button:focus-visible { outline-offset:-2px; }
+  #panes { background:var(--panel); border-radius:8px; padding:2px 20px 20px; min-width:0; }
+  section { padding:16px 0 0; } #s-invite { border-top:1px solid var(--rule); margin-top:18px; }
+  #pane-note, #panes > p[data-pane] { margin-top:16px; }
+  @media (max-width: 800px) {
+    .layout { grid-template-columns:minmax(0,1fr); }
+    nav#nav { position:static; max-height:none; display:flex; flex-wrap:wrap; gap:4px; padding:0 0 10px; direction:ltr; }
+    nav#nav h4, nav#nav h4:first-child { flex-basis:100%; margin:8px 2px 0; }
+    nav#nav button { width:auto; background:var(--field); border-left:0; border-radius:4px; }
+    nav#nav button.on { background:var(--gold-bg); color:var(--gold); }
+    #panes { padding:2px 14px 16px; }
+  }
+  .hidden { display:none; }
 </style>
 </head>
 <body>
 <main>
-  <div class="top">
-    <h1>Flight Panel Bot <small>v${safeVersion}</small></h1>
+  <header class="titlebar">
+    <div class="brand">
+      <h1>Flight Panel Bot</h1>
+      <span class="by">By Badger</span>
+      <span class="ver">v${safeVersion}</span>
+    </div>
     <button class="danger" id="reset-open" type="button">Reset everything</button>
-  </div>
+  </header>
+  <div class="content">
   <dialog id="reset-dialog" aria-labelledby="reset-title">
     <h2 id="reset-title">Reset everything? This cannot be undone.</h2>
     <p>Everything this app has saved on this computer is deleted:</p>
@@ -91,7 +133,7 @@ export function renderPage(version: string): string {
   <nav id="nav" aria-label="Settings"></nav>
   <div id="panes">
 
-  <div class="scope hidden" id="scope">
+  <div class="scope" id="scope" style="display:none">
     <div class="field" id="scope-server"><label for="pick-server">Server</label><select id="pick-server"></select></div>
     <div class="field" id="scope-airline"><label for="pick-airline">Airline</label><select id="pick-airline"></select></div>
   </div>
@@ -101,7 +143,7 @@ export function renderPage(version: string): string {
     <h2 id="cmd-title"></h2>
     <p class="muted" id="cmd-intro"></p>
     <p id="cmd-scope" style="font-weight:600"></p>
-    <div class="hidden" id="cmd-status-box"><h3 style="margin-top:6px">Current settings (read just now)</h3><div class="out" id="cmd-status"></div></div>
+    <div id="cmd-status-box" style="display:none"><h3 style="margin-top:6px">Current settings (read just now)</h3><div class="out" id="cmd-status"></div></div>
     <div id="cmd-form"></div>
     <div class="row"><button id="cmd-run">Apply</button></div>
     <div class="out hidden" id="cmd-out"></div>
@@ -162,7 +204,7 @@ export function renderPage(version: string): string {
     <input type="text" id="twitch-channel" autocomplete="off" spellcheck="false" placeholder="for example yourchannel">
     <label for="twitch-pilot">Optional: the streamer's FsHub pilot number</label>
     <input type="text" id="twitch-pilot" autocomplete="off" spellcheck="false" placeholder="Leave empty to use the owner of the FsHub token">
-    <label class="check"><input type="checkbox" id="twitch-commands" checked> Answer <code>!flight</code>, <code>!distance</code>, <code>!landing</code>, <code>!aircraft</code> and <code>!eta</code></label>
+    <label class="check"><input type="checkbox" id="twitch-commands" checked> <span>Answer <code>!flight</code>, <code>!distance</code>, <code>!landing</code>, <code>!aircraft</code> and <code>!eta</code></span></label>
     <label class="check"><input type="checkbox" id="twitch-banter" checked> Reply to chat's compliments, jokes and insults</label>
     <div class="row"><button id="twitch-save">Save</button></div>
     <details style="margin-top:10px"><summary class="muted">Advanced: my own Twitch application ID</summary>
@@ -170,6 +212,34 @@ export function renderPage(version: string): string {
       <input type="text" id="twitch-client" autocomplete="off" spellcheck="false" placeholder="Client ID">
     </details>
     <div class="msg hidden" id="twitch-msg"></div>
+  </section>
+
+  <section id="s-roles" style="display:none">
+    <h2>Who can do what</h2>
+    <p class="muted">Choose what each Discord role may do, which airlines it works on, and the channel where it does it. The bot posts a menu in that channel with only the tasks you tick. What someone does from the menu is shown only to them.</p>
+    <p id="roles-state" class="muted">Loading…</p>
+    <div id="roles-body" class="hidden">
+      <div class="chips" id="role-chips"></div>
+      <p class="muted hidden" id="role-owner-note">The server owner and anyone with Manage Server can always do everything. Choose a channel to give yourselves a menu with every task.</p>
+      <div id="role-pick-box">
+        <label for="role-pick">Discord role</label>
+        <select id="role-pick"></select>
+      </div>
+      <h3>Which airlines can this role work on?</h3>
+      <div id="role-airlines"></div>
+      <label for="role-channel">Which channel will they work in?</label>
+      <select id="role-channel"></select>
+      <h3>What can this role do?</h3>
+      <div id="role-tasks" class="ticks"></div>
+      <div class="row"><button id="role-save">Save</button><button class="secondary hidden" id="role-remove">Remove this role</button></div>
+      <div class="msg hidden" id="role-msg"></div>
+    </div>
+    <p class="muted" style="margin-top:14px">Only you, on this page: sign-ins and tokens, Reset everything, who can do what, updates, restart and logs.</p>
+    <dialog id="role-dialog" class="ask" aria-labelledby="role-dialog-title">
+      <h2 id="role-dialog-title">Check before saving</h2>
+      <dl id="role-summary"></dl>
+      <div class="row end"><button class="secondary" id="role-back" type="button">Go back</button><button id="role-yes" type="button">Yes, save</button></div>
+    </dialog>
   </section>
 
   <section id="s-airline" style="display:none">
@@ -227,6 +297,15 @@ export function renderPage(version: string): string {
     <div class="msg hidden" id="update-msg"></div>
   </section>
 
+  <section data-pane="backups">
+    <h2>Backups</h2>
+    <p id="backup-state" class="muted">Checking…</p>
+    <label class="check"><input type="checkbox" id="backup-auto"> <span>Back up the database every day</span></label>
+    <p class="muted" style="margin-top:8px">The database holds your airlines, flights, reservations and payment history. A copy of it is kept in the <code>data\\backups\\daily</code> folder inside the bot's data folder: one a day, the newest 7. Your Discord, Google and FsHub keys are not in it. The Aeroconomy tokens pilots gave for payment messages are left out of the copies.</p>
+    <p class="muted">To go back to a copy: quit the bot from the tray, copy the file into the <code>data</code> folder and name it <code>bot.sqlite</code>, delete <code>bot.sqlite-wal</code> and <code>bot.sqlite-shm</code> there if they exist, and start the bot again. Everything recorded after that copy was made is gone. If the bot pays your pilots, <b>first tick Pilot Paid in your sheet for every flight paid since that copy</b>, or such a flight can be paid again.</p>
+    <div class="msg hidden" id="backup-msg"></div>
+  </section>
+
   <section data-pane="activity">
     <h2>Activity</h2>
     <div class="row" style="margin-top:0"><button class="secondary" id="restart">Restart the bot</button><button class="secondary" id="logs-refresh">Refresh log</button></div>
@@ -234,6 +313,7 @@ export function renderPage(version: string): string {
   </section>
 
   <p class="muted" data-pane="activity">To stop the bot, right-click the tray icon (near the clock) and choose Quit. Your settings and data stay on this computer, in <code>%APPDATA%\\FlightPanelBot</code>.</p>
+  </div>
   </div>
   </div>
 </main>
@@ -247,7 +327,7 @@ export function renderPage(version: string): string {
     return fetch(path, opts).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || 'Something went wrong.'); return j; }); });
   }
   function show(el, text, bad) { el.textContent = text; el.className = 'msg' + (bad ? ' bad' : ''); }
-  var PHASES = { 'needs-setup': 'Needs setup', starting: 'Starting…', online: 'Online', retrying: 'Can\\u2019t reach Discord', error: 'Needs attention', stopped: 'Stopped' };
+  var PHASES = { 'needs-setup': 'Needs setup', starting: 'Starting…', online: 'Online', retrying: 'Not online yet', error: 'Needs attention', stopped: 'Stopped' };
   var CMD = { registered: 'ready', unchanged: 'ready', pending: 'setting up\\u2026', failed: 'couldn\\u2019t set up commands, will retry on restart', 'no-access': 'added without command access: remove the bot and add it again with the link above' };
 
   function render(s) {
@@ -269,6 +349,7 @@ export function renderPage(version: string): string {
       });
     } else { t.className = 'hidden'; }
     renderUpdate(s.update);
+    renderBackup(s.backup);
     var g = s.configured.google;
     $('google-state').textContent = g.present ? (g.email ? 'Key saved. Share your sheet with ' + g.email + ' as an Editor.' : (g.problem || 'A key is saved but unusable.')) : 'No key saved: the bot only reads your sheet.';
     $('google-remove').style.display = g.present ? '' : 'none';
@@ -300,6 +381,15 @@ export function renderPage(version: string): string {
     $('update-check').style.display = u.supported ? '' : 'none';
     $('update-auto').checked = !!u.auto;
     $('update-auto').disabled = !u.supported;
+  }
+  function renderBackup(b) {
+    if (!b) return;
+    var line;
+    if (b.error) line = 'The last backup failed: ' + b.error + '. It is tried again by itself.';
+    else if (b.last) line = 'Last backup ' + ago(b.last) + '. ' + b.kept + ' kept.';
+    else line = b.on ? 'No backup yet. The first is made a minute after the app starts.' : 'No backup has been made.';
+    $('backup-state').textContent = (b.on ? '' : 'Daily backups are off. ') + line;
+    $('backup-auto').checked = !!b.on;
   }
   var twitchWait = null;
   function renderTwitch(t) {
@@ -336,7 +426,7 @@ export function renderPage(version: string): string {
     }, Math.max(intervalSec, 3) * 1000);
   }
   /* ---- Tabs. The host's own settings come first; every /setup command is a tab of its own, made from the command's definition. ---- */
-  var HOST_TABS = [['bot', 'Discord bot'], ['google', 'Google Sheets key'], ['fshub-token', 'FsHub token'], ['twitch', 'Twitch chat'], ['updates', 'Updates'], ['activity', 'Activity']];
+  var HOST_TABS = [['bot', 'Discord bot'], ['google', 'Google Sheets key'], ['fshub-token', 'FsHub token'], ['twitch', 'Twitch chat'], ['updates', 'Updates'], ['backups', 'Backups'], ['activity', 'Activity']];
   var tabs = [], tabById = {}, current = '', online = false, setupLoaded = false, servers = [], choices = { channels: [], roles: [] };
   var scope = { guild: '', panel: '' };
   var airlineId = '', fleetDefaults = { warn: 400, tier1: 500, tier2: 600 };
@@ -366,6 +456,8 @@ export function renderPage(version: string): string {
     function item(id, label) { var b = add(nav, 'button', label); b.setAttribute('data-tab', id); b.onclick = function () { selectTab(id); }; }
     add(nav, 'h4', 'This computer');
     HOST_TABS.forEach(function (t) { item(t[0], t[1]); });
+    add(nav, 'h4', 'Roles');
+    item('roles', 'Who can do what');
     var group = '';
     tabs.forEach(function (t) { if (t.group !== group) { group = t.group; add(nav, 'h4', group); } item(t.id, t.label); });
   }
@@ -392,8 +484,10 @@ export function renderPage(version: string): string {
     [].forEach.call(document.querySelectorAll('[data-pane]'), function (p) {
       p.style.display = !def && p.getAttribute('data-pane') === id ? '' : 'none';
     });
-    $('scope').style.display = def ? '' : 'none';
+    $('scope').style.display = def || id === 'roles' ? '' : 'none';
     $('scope-airline').style.display = def && def.scope === 'airline' ? '' : 'none';
+    $('s-roles').style.display = id === 'roles' ? '' : 'none';
+    if (id === 'roles') loadRoles();
     $('cmd').style.display = def && !def.custom ? '' : 'none';
     $('s-airline').style.display = def && def.custom === 'safety' ? '' : 'none';
     if (!def) return;
@@ -483,6 +577,115 @@ export function renderPage(version: string): string {
     if (def.confirm && !window.confirm(def.confirm)) return;
     $('cmd-run').disabled = true; show($('cmd-out'), 'Working\u2026 nothing is final until the answer appears here.', false);
     runCommand(def, false).catch(function (e) { show($('cmd-out'), e.message, true); }).then(function () { $('cmd-run').disabled = false; });
+  };
+  /* ---- Who can do what: one entry for each Discord role, plus the owner and admins. ---- */
+  var roles = null, rolePicked = '';
+  function roleKey(e) { return e.owner ? 'owner' : e.roleId; }
+  function roleEntry() { return roles.entries.filter(function (e) { return roleKey(e) === rolePicked; })[0] || null; }
+  function loadRoles(keep) {
+    var why = needScope({ scope: 'server' });
+    if (why) { $('roles-body').className = 'hidden'; $('roles-state').textContent = why; return Promise.resolve(); }
+    var guild = scope.guild;
+    return api('/api/roles?guild=' + encodeURIComponent(guild)).then(function (r) {
+      if (current !== 'roles' || guild !== scope.guild) return;
+      roles = r;
+      if (rolePicked !== 'new' && !roleEntry()) rolePicked = r.entries.length > 1 ? roleKey(r.entries[1]) : 'new';
+      $('roles-state').textContent = '';
+      $('roles-body').className = '';
+      if (!keep) $('role-msg').className = 'msg hidden';
+      renderRole();
+    }).catch(function (e) { $('roles-body').className = 'hidden'; $('roles-state').textContent = e.message; });
+  }
+  function renderRole() {
+    var chips = $('role-chips'); chips.textContent = '';
+    function chip(key, label) {
+      var b = add(chips, 'button', label, 'secondary' + (rolePicked === key ? ' on' : '')); b.type = 'button';
+      b.onclick = function () { rolePicked = key; $('role-msg').className = 'msg hidden'; renderRole(); };
+    }
+    roles.entries.forEach(function (e) { chip(roleKey(e), e.name); });
+    chip('new', '+ Add a role');
+    var e = rolePicked === 'new' ? null : roleEntry();
+    var owner = !!(e && e.owner);
+    $('role-owner-note').className = owner ? 'muted' : 'muted hidden';
+    $('role-pick-box').className = owner ? 'hidden' : '';
+    var pick = $('role-pick'); pick.textContent = '';
+    option(pick, '', 'Choose a role');
+    var used = roles.entries.map(function (x) { return x.roleId; });
+    roles.roles.forEach(function (x) { if (e ? x.id === e.roleId : used.indexOf(x.id) < 0) option(pick, x.id, '@' + x.name); });
+    if (e && !owner && !roles.roles.some(function (x) { return x.id === e.roleId; })) option(pick, e.roleId, e.name);
+    pick.value = e && !owner ? e.roleId : '';
+    pick.disabled = !!e;
+    var air = $('role-airlines'); air.textContent = '';
+    if (!roles.airlines.length) add(air, 'p', 'There is no airline yet. Create one in the Add or change a panel tab, then tick it here.', 'muted');
+    roles.airlines.forEach(function (a) {
+      var l = add(air, 'label', undefined, 'tick'), c = add(l, 'input'); c.type = 'checkbox'; c.value = String(a.id); c.setAttribute('data-label', a.name);
+      c.checked = owner || !!(e && e.panelIds.indexOf(a.id) >= 0); c.disabled = owner; add(l, 'span', a.name);
+    });
+    var ch = $('role-channel'); ch.textContent = '';
+    option(ch, '', 'Choose a channel');
+    roles.channels.forEach(function (x) { option(ch, x.id, '#' + x.name); });
+    ch.value = e && e.channelId ? e.channelId : '';
+    var box = $('role-tasks'); box.textContent = '';
+    var group = '', grp = null;
+    roles.tasks.forEach(function (t) {
+      if (t.group !== group) { group = t.group; grp = add(box, 'div', undefined, 'grp'); add(grp, 'h4', group); }
+      var l = add(grp, 'label', undefined, 'tick'), c = add(l, 'input'); c.type = 'checkbox'; c.value = t.id; c.setAttribute('data-label', t.label);
+      c.checked = owner || !!(e && e.tasks.indexOf(t.id) >= 0); c.disabled = owner;
+      var text = add(l, 'span'), name = add(text, 'span', t.label);
+      if (t.scope === 'server') add(name, 'span', 'Whole server', 'badge');
+      add(text, 'span', t.help, 'help');
+    });
+    $('role-remove').className = e && e.id !== null ? 'secondary' : 'secondary hidden';
+    $('role-remove').textContent = owner ? 'Remove our menu' : 'Remove this role';
+  }
+  function ticked(box) { return [].filter.call($(box).querySelectorAll('input'), function (c) { return c.checked; }); }
+  function roleForm() {
+    var e = rolePicked === 'new' ? null : roleEntry(), owner = !!(e && e.owner);
+    var pick = $('role-pick'), ch = $('role-channel');
+    return {
+      owner: owner,
+      roleId: owner ? null : pick.value,
+      who: owner ? e.name : pick.value ? pick.options[pick.selectedIndex].textContent : '',
+      channelId: ch.value,
+      channel: ch.value ? ch.options[ch.selectedIndex].textContent : '',
+      airlines: ticked('role-airlines'),
+      tasks: ticked('role-tasks')
+    };
+  }
+  function labelsOf(list) { return list.map(function (c) { return c.getAttribute('data-label'); }); }
+  $('role-save').onclick = function () {
+    var f = roleForm();
+    var why = !f.owner && !f.roleId ? 'Choose a Discord role first.'
+      : !f.owner && roles.airlines.length && !f.airlines.length ? 'Tick at least one airline.'
+      : !f.channelId ? 'Choose a channel.'
+      : !f.owner && !f.tasks.length ? 'Tick at least one thing this role can do.' : '';
+    if (why) { show($('role-msg'), why, true); return; }
+    $('role-msg').className = 'msg hidden';
+    var dl = $('role-summary'); dl.textContent = '';
+    function row(term, lines) { add(dl, 'dt', term); lines.forEach(function (x) { add(dl, 'dd', x); }); }
+    row('Who', [f.who]);
+    row('Airlines', f.owner ? ['Every airline'] : f.airlines.length ? labelsOf(f.airlines) : ['None yet']);
+    row('Channel', [f.channel]);
+    row('They will be able to', f.owner ? ['Do everything'] : labelsOf(f.tasks));
+    $('role-dialog').showModal(); $('role-yes').focus();
+  };
+  $('role-back').onclick = function () { $('role-dialog').close(); };
+  $('role-yes').onclick = function () {
+    var f = roleForm();
+    $('role-yes').disabled = true;
+    api('/api/roles/save', { guild: scope.guild, roleId: f.roleId, channelId: f.channelId, panelIds: f.airlines.map(function (c) { return Number(c.value); }), tasks: f.tasks.map(function (c) { return c.value; }) }).then(function (r) {
+      rolePicked = r.entry.owner ? 'owner' : r.entry.roleId;
+      var said = r.warnings.length ? 'Saved, but check this: ' + r.warnings.join(' ') : 'Saved. The menu in ' + f.channel + ' is up to date.';
+      return loadRoles(true).then(function () { show($('role-msg'), said, r.warnings.length > 0); });
+    }).catch(function (e) { show($('role-msg'), e.message, true); }).then(function () { $('role-yes').disabled = false; $('role-dialog').close(); });
+  };
+  $('role-remove').onclick = function () {
+    var e = roleEntry(); if (!e || e.id === null) return;
+    if (!window.confirm(e.owner ? 'Delete the menu for you and your server admins? You can add it again.' : 'Remove ' + e.name + '? Its menu is deleted, and its members can no longer do these things.')) return;
+    api('/api/roles/remove', { guild: scope.guild, id: e.id }).then(function () {
+      rolePicked = '';
+      return loadRoles(true).then(function () { show($('role-msg'), 'Removed.', false); });
+    }).catch(function (err) { show($('role-msg'), err.message, true); });
   };
   /* The server and the airline the tabs act on. */
   function fillAirlines() {
@@ -643,6 +846,9 @@ export function renderPage(version: string): string {
       show($('update-msg'), u.ok === false ? 'I could not reach GitHub. Try again later.' : u.available ? 'A newer version is available.' : 'You are up to date.', u.ok === false);
     }).catch(function (e) { show($('update-msg'), e.message, true); }).then(function () { $('update-check').disabled = false; });
   };
+  $('backup-auto').onchange = function () {
+    api('/api/backup/auto', { enabled: $('backup-auto').checked }).then(renderBackup).catch(function (e) { show($('backup-msg'), e.message, true); });
+  };
   $('update-auto').onchange = function () {
     api('/api/update/auto', { enabled: $('update-auto').checked }).then(renderUpdate).catch(function (e) { show($('update-msg'), e.message, true); });
   };
@@ -706,11 +912,12 @@ export function renderPage(version: string): string {
   buildNav();
   var wanted = 'bot';
   try { wanted = localStorage.getItem('fpb-tab') || 'bot'; } catch (e) {}
-  selectTab(HOST_TABS.some(function (t) { return t[0] === wanted; }) ? wanted : 'bot');
+  function isHost(id) { return id === 'roles' || HOST_TABS.some(function (t) { return t[0] === id; }); }
+  selectTab(isHost(wanted) ? wanted : 'bot');
   api('/api/setup/tabs').then(function (r) {
     tabs = r.tabs; tabs.forEach(function (t) { tabById[t.id] = t; });
     buildNav();
-    selectTab(tabById[wanted] || HOST_TABS.some(function (t) { return t[0] === wanted; }) ? wanted : 'bot');
+    selectTab(tabById[wanted] || isHost(wanted) ? wanted : 'bot');
   }).catch(function () {});
   poll(); logs(); twitchPoll(); setInterval(poll, 2500); setInterval(logs, 5000); setInterval(twitchPoll, 5000);
 })();

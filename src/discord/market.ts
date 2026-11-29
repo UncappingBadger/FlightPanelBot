@@ -5,7 +5,7 @@ import { silentLogger, type Logger } from '../util/log.js';
 import { renderMarket } from './aerodaqUi.js';
 import { isMissingAccess, isUnknownMessage } from './errors.js';
 import { noPings } from './ui.js';
-import { appNow } from '../util/clock.js';
+import { appNow, since } from '../util/clock.js';
 
 /**
  * - `updated`: edited the existing message in place
@@ -80,7 +80,14 @@ export class MarketService {
       }
       const payload = { embeds: renderMarket(stocks, this.now()), allowedMentions: noPings };
 
-      const lookup = (id: string) => ('messages' in channel ? channel.messages.fetch({ message: id, force: true }).catch(() => null) : Promise.resolve(null));
+      // Only a message that is gone counts as gone: one the bot may not look at just now, taken for deleted, would be posted a second time.
+      const lookup = (id: string) =>
+        'messages' in channel
+          ? channel.messages.fetch({ message: id, force: true }).catch((e: unknown) => {
+              if (isUnknownMessage(e)) return null;
+              throw e;
+            })
+          : Promise.resolve(null);
       let result: MarketRefreshResult = 'posted';
 
       if ('messages' in channel && board.messageIds.length === 1) {
@@ -122,7 +129,7 @@ export class MarketService {
     try {
       for (const board of this.store.listMarketBoards()) {
         const last = board.lastAttemptAt;
-        if (last !== null && this.now() - last < MARKET_REFRESH_MS) continue;
+        if (last !== null && since(last, this.now()) < MARKET_REFRESH_MS) continue;
         await this.refresh(board.guildId).catch((e) => this.log.warn('Market board refresh failed', e));
       }
     } finally {

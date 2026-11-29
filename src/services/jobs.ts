@@ -583,6 +583,24 @@ export class JobService {
   }
 
   /**
+   * The callsigns a number on its own could have been meant for (`TWD1003` for `1003`), of the open flights. The letters are part of a callsign:
+   * a flight known by one is not found by its digits alone, so whoever sends only those is told what to send.
+   */
+  callsignsFor(panel: Panel, typed: string): string[] {
+    const digits = typed.trim();
+    if (!/^\d{1,6}$/.test(digits) || this.findByCode(panel, digits)) return [];
+    const now = this.now();
+    const found = new Set<string>();
+    for (const job of this.store.listJobs(panel.id, 'open')) {
+      if (job.deadline !== null && job.deadline <= now) continue;
+      const callsign = job.code.replace(/-\d{2}[A-Z]{3}$/, '');
+      const m = /^[A-Z]{2,4}(\d{1,6})$/.exec(callsign);
+      if (m && Number(m[1]) === Number(digits)) found.add(callsign);
+    }
+    return [...found];
+  }
+
+  /**
    * Every flight named in a message that may hold several IDs (`DMO-004, DMO-007 and DMO-011`, or one to a line), in the
    * order they were written, each flight once however many times or ways it was named. A word that names no open flight
    * is reported back as `unknown` when it has a number in it (it looks like an ID that was mistyped, or is closed); a word with

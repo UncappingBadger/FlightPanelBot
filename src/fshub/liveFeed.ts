@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { readTextCapped } from '../util/http.js';
 import { silentLogger, type Logger } from '../util/log.js';
+import { since } from '../util/clock.js';
 
 /**
  * A small, read-only client for FsHub's public live-flight feed (https://movements.fshub.io), which says who is flying right now
@@ -302,7 +303,7 @@ export class LiveFeed {
     const now = this.now();
     const have = this.airlines.get(code);
     if (have?.pending) return have.pending;
-    if (have?.flights && now - have.at < this.airlineCacheMs) return have.flights;
+    if (have?.flights && since(have.at, now) < this.airlineCacheMs) return have.flights;
     const pending = this.readAirline(code).then(
       (flights) => {
         this.airlines.set(code, { at: this.now(), flights });
@@ -345,7 +346,7 @@ export class LiveFeed {
   /** The JSON at a path, or null for a 404. Anything else that is not a good answer throws. */
   private async get(path: string): Promise<unknown | null> {
     const now = this.now();
-    while (this.sent.length > 0 && now - (this.sent[0] as number) > 60_000) this.sent.shift();
+    while (this.sent.length > 0 && since(this.sent[0] as number, now) > 60_000) this.sent.shift();
     if (this.sent.length >= REQUESTS_PER_MINUTE) throw new LiveFeedError('Too many requests to the live feed in a minute; waiting.');
     this.sent.push(now);
 

@@ -87,10 +87,10 @@ By UncappingBadger. Unofficial: not affiliated with, endorsed by, or sponsored b
 9. **Commands** (DM the bot **`commands`**, or run **`/commands`** in a server) lists everything you can do with the bot **at your
    level**: what a DM understands (`reserve`, `backup`, `flights`, `my contributions`, `metar`, `notifications`, `name`, `fshub`,
    `/banking`, `/monitor`, `cancel`), the commands anyone can use in a server, and, for each server you share with the bot,
-   whether you are a member (and which airlines you may reserve for, naming the role one needs when you lack it), a **manager**
-   (a role the admins chose with the **Staff roles** tab: `/setup refresh` and `/setup id-add`) or a **server admin** (Manage Server:
-   the three `/setup` commands that are in Discord, each with what it does). The list is read from the commands themselves, so it cannot fall behind them;
-   a long one comes as several messages, and in a server it is shown only to you. `help` works in a DM too.
+   whether you are a member (and which airlines you may reserve for, naming the role one needs when you lack it) or a **server
+   admin**. If you have a task menu (see *Who can do what* below), it also says what you can choose from it and in which channel.
+   The list is read from the commands themselves, so it cannot fall behind them; a long one comes as several messages, and in a
+   server it is shown only to you. `help` works in a DM too.
 
 ### A flight number flown on more than one day
 
@@ -225,7 +225,7 @@ it (the last message of the panel, with no buttons, saying *Completed in the las
 show it says so), as `✅ DMO-004 · EGLL → EGCC · ✈ A320 · flown by <name>`. The name is the Discord person who
 reserved it, the pilot named in the schedule, or both. It can no longer be reserved or released, and nobody is
 DM'd that it was "removed". After a day it drops off the panel. A box ticked in the sheet is noticed the next
-time the sheet is read (every hour, or straight away with `/setup refresh`), and the day is counted from then.
+time the sheet is read (every hour, or straight away with *Update the flight list now* or the **Refresh now** tab), and the day is counted from then.
 Flights that were completed long before a sheet was linked are not listed. On a panel linked to the airline's
 FsHub, a completed flight also shows the aircraft FsHub recorded for it (see [Confirming flights](#fshub-optional)).
 
@@ -276,13 +276,17 @@ file that carries the bot and the Node.js it needs, so the host installs nothing
 1. Double-click it. (Windows may warn that the program is unsigned: **More info**, then **Run anyway**.)
 2. A tray icon appears near the clock and the setup page opens in the browser. The host creates **their own
    Discord bot** (a bot token belongs to one bot, so tokens are never shared), pastes its token, and presses
-   **Add the bot to a server**. The bot gives itself its slash commands in each server it joins, so `/setup settings`, `/setup refresh` and `/setup id-add` work at once. The airline itself is set up on the settings page, in its tabs. There is no `.env` file and no script to run. (A FsHub token can be added on the same page,
+   **Add the bot to a server**. The bot gives itself its slash commands (`/help`, `/commands`, `/fuel`, `/eta`, `/hideunavailable`) in each server it joins. The airline itself is set up on the settings page, in its tabs, and the host chooses who else may do what under **Who can do what**. There is no `.env` file and no script to run. (A FsHub token can be added on the same page,
    but only if you want the [FsHub features](#fshub-optional); nothing needs one.)
 3. The icon's colour shows the state (green online, amber starting or needs setup, red needs attention). The
    menu opens the settings page (every setting is a tab there: see the *Admin guide* and *Landing safety and pay* below), copies the invite link, opens the **User manual**, shows the log and data folder,
    restarts the bot, switches **Start with Windows** on or off, and quits.
 
-Settings, the database and logs live in `%APPDATA%\FlightPanelBot`. Before the bot upgrades an existing database to a newer version it keeps a copy of it as it was, in `data\backups\before-upgrade-from-v<N>` (one copy for each version it is upgraded from, never replaced), so an upgrade can always be looked at or put back. The setup page listens on this computer
+Settings, the database and logs live in `%APPDATA%\FlightPanelBot`. Before the bot upgrades an existing database to a newer version it keeps a copy of it as it was, in `data\backups\before-upgrade-from-v<N>` (one copy for each version it is upgraded from, never replaced), so an upgrade can always be looked at or put back. The one thing such a copy does not hold is the Aeroconomy tokens pilots gave for payment messages (after putting one back, those pilots send `/banking` again); a copy made by an earlier version, which still holds them, has them taken out the next time the bot starts.
+
+**Daily backups.** Once a day a copy of the database is also made in `data\backups\daily` (`bot-YYYY-MM-DD.sqlite`), and the newest 7 are kept. It is on from the start; the **Backups** tab of the settings page switches it off. The Aeroconomy tokens pilots gave for payment messages are left out of the copies (after restoring one, those pilots send `/banking` again), and the Discord, Google and FsHub keys are not in the database at all. To restore: quit the bot, copy the file into `data` as `bot.sqlite`, delete `bot.sqlite-wal` and `bot.sqlite-shm` there if they exist, and start the bot.
+
+The setup page listens on this computer
 only, needs a secret key that only the tray program knows, and refuses requests that did not come from its own
 page, so nothing else on the machine can read the token or change it. The token is kept in that folder as
 plain text, protected by the Windows account's own folder permissions, like the `.env` file would be, and so is
@@ -353,17 +357,41 @@ You need Node.js 22.13 or newer.
 **Everything about an airline is set up on the bot's settings page**, not in Discord. It is on the computer that runs the bot
 (right-click the tray icon, **Open settings**), so it is for whoever runs the bot, usually the server owner. It listens on that computer
 only, and a key that only the tray program knows is needed to open it. **Naming the airline is an admin-only action**; pilots never do it.
-In Discord, the only gate for what is left of `/setup` is the Manage Server permission: the bot does not check anyone against an airline roster
-(the optional [FsHub connection](#fshub-optional) only matches pilots to their IDs; it never decides who may use the bot).
+There is no command for setting up in Discord. The bot does not check anyone against an airline roster (the optional
+[FsHub connection](#fshub-optional) only matches pilots to their IDs; it never decides who may use the bot).
 
-Each thing that used to be a `/setup` subcommand is **a tab of its own** on that page (24 of them, listed below in groups). Pick the **server** and the **airline** at the top
+Each thing that used to be a `/setup` subcommand is **a tab of its own** on that page (23 of them, listed below in groups). Pick the **server** and the **airline** at the top
 of the page; a tab says in words which of the two it applies to (and the tab says so again under its title). A tab's form is made from the command's own options, so the boxes,
 their choices and their limits are exactly the command's. **Every box says what leaving it empty means** (usually "no change", but for example an empty role on *Who can reserve*
 opens the panel to everyone, and a channel alone on the *Market board* tab turns the board on), and a tab whose button does something when everything is empty says so on the button.
 A tab that shows how things stand reads it when you open it, without changing anything. What the bot answers is shown under the button, headed by whether it accepted the change.
-Anything that cannot be undone asks first. Two things stay in Discord as well, because the people trusted with them need not reach the host's computer: **`/setup refresh`** and
-**`/setup id-add`** (which members with a role chosen in the *Staff roles* tab can use), and **`/setup settings`** says where the rest is. A bot that runs without the host app
-(the demo, or `npm start` while developing) has no settings page; setting the environment variable `FPB_FULL_SETUP=1` gives it the full `/setup` command in Discord instead. In the table below and in the rest of this guide, a setting written like `mode:off` or `role` means the box of that name in the tab, set to Off or filled in: the guide kept the commands' words for them, and the page puts a clearer name on each box.
+Anything that cannot be undone asks first. A bot that runs without the host app (the demo, or `npm start` while developing) has no settings page; setting the environment variable
+`FPB_FULL_SETUP=1` gives it `/setup` and `/payroll` commands in Discord instead. In the table below and in the rest of this guide, a setting written like `mode:off` or `role`
+means the box of that name in the tab, set to Off or filled in: the guide kept the commands' words for them, and the page puts a clearer name on each box.
+
+### Who can do what: task menus for the people you trust
+
+The **Who can do what** section of the settings page lets the people you choose run parts of the airline from Discord, without reaching the host's computer.
+
+- Choose a **Discord role**, the **airlines** it works on, the **channel** it works in, and **tick** what it may do. Each role is saved on its own, so different roles can do
+  different jobs. Before saving, the page shows you who, which airlines, which channel and what they will be able to do, and asks you to confirm.
+- The bot posts a message in that channel, **What would you like to do?**, with a drop-down of the ticked tasks. Choosing one opens a screen **only that person can see**:
+  how things stand, and buttons for what can be changed. A change is shown back first and made only when **Apply** is pressed (a button that sends money or deletes
+  something says so instead). A role with several airlines is asked which one.
+- Ticks are read again on every press, so unticking a box takes effect on screens already open. A screen left alone for 30 minutes expires.
+- **Server owner and admins** is a built-in entry: they may always do everything, and choosing a channel for the entry gives them a menu with every task.
+- The tasks: **Pay** (pay pilots; add profit and pay to the sheet; change how pay works; change hard landing pay cuts; receive hard landing reports), **Flights** (update
+  the flight list now; remove a pilot from a flight; upload a flight list; change the Google Sheet connection; turn automatic flight numbers on or off), **Flight panels**
+  (add or move; delete; change how the panel looks; choose who can reserve), **Pilots** (correct a FsHub ID; the FsHub connection; live tracking; late departure
+  warnings; daily reminders) and **Server boards** (market prices; airport weather). Adding a panel, correcting a FsHub ID and the two boards apply to the whole server.
+  A panel that a role adds joins that role's airlines.
+- **Only the host, on the settings page:** all sign-ins and tokens, **Reset everything**, who can do what, updates, restart and logs.
+- **A role's channel** has to be one the role can see and the bot can post in. The page warns if the role cannot see it. Typing (an account number, an ID) happens in a small
+  Discord pop-up, whose button Discord labels **Submit**; you then check the change and press **Apply**.
+
+**Upgrading from 0.4.1.2 or earlier.** The old **Staff roles** and the profit **Who may press Write** role are carried over: staff roles keep *update the flight list now* and *correct a
+FsHub ID*, write roles keep *add profit and pay* and *pay pilots*, and both keep the hard landing reports (a role that was both covers only the airlines it could pay).
+**None of them has a channel yet, so choose one for each before they can do anything.** The `/setup` and `/payroll` commands are gone.
 
 | Tab on the settings page | What it does |
 |---|---|
@@ -384,17 +412,11 @@ Anything that cannot be undone asks first. Two things stay in Discord as well, b
 | **Live tracking** tab | Follow your pilots' flights **live** with FsHub's public live feed: a late-departure warning skips a pilot already in the air, and a flight is looked for in FsHub's own record the minute its pilot lands (and completed only when FsHub shows it flown). On by default; `mode:off` switches it off, `mode:on` back on. With no options it shows the setting. See *Live tracking* below. |
 | **Landing safety** tab | Link the **pilot's pay to landing safety** (see *Landing safety and pay* below): a landing past an aircraft's **Tier 1** limit pays the pilot only the airline's **Tier 1 share** of the flight's profit (8% to start with), and one past its **Tier 2** limit the **Tier 2 share** (5%), and a pilot is sent a warning from the **warning** limit. The tab has its own page: a checkbox to turn it on, the default limits, the two shares (0 to 100), what a pilot loses of the $2,000 minimum after each tier (0 to 100), the sheet deductions, and a table of the airline's aircraft with limits for each type. It has two buttons, one for the settings above the table and one for the aircraft. |
 | **Flight numbers** tab | Take **Aeroconomy's own flight numbers** as the flights' IDs, for a flight whose sheet row has none (read from Aeroconomy's public contracts, no account or token). The panel must be linked to its airline's FsHub roster (the **FsHub roster** tab). Off by default, because it changes the IDs people know; `mode:on` turns it on and `mode:off` off. With no options it shows the setting and how many open flights have a number. Where the bot writes to the sheet and the sheet has a *Flight Number* column, it also writes each flight's number into the column's empty cells. |
-| **Profit and pay** tab | Compare what Aeroconomy says each flight **made** (its aircraft logbooks) with the sheet's **Profit Made** column. By default it only **reports** (what agrees, what differs, what is blank) and changes nothing. `action:fill` shows the blank cells it would fill in and writes them only after someone presses **Write** on that preview. `action:deductions` does the same for the **Safety Deductions** missing from flights already filled in (see *Landing safety and pay*). `send-to` chooses where that preview appears (only to you in the reply, your DMs, or a channel) and `who-can-write` / `role` lets the members of a role press **Write** too; `action:settings` shows what is set. Needs the bot's FsHub token, the panel linked to FsHub, and (to write) write-back on. Admins only. |
+| **Profit and pay** tab | Compare what Aeroconomy says each flight **made** (its aircraft logbooks) with the sheet's **Profit Made** column. By default it only **reports** (what agrees, what differs, what is blank) and changes nothing. `action:fill` shows the blank cells it would fill in and writes them only after someone presses **Write** on that preview. `action:deductions` does the same for the **Safety Deductions** missing from flights already filled in (see *Landing safety and pay*). From this tab a preview with **Write** goes to your Discord direct messages. Roles ticked to *add profit and pay* do it from their task menu. Needs the bot's FsHub token, the panel linked to FsHub, and (to write) write-back on. |
 | **Layout** tab | Choose how the panel looks: `cards` (a card for each flight, the **default**) or `grid` (a button for each flight, with Collapse and Expand buttons; much less scrolling), and, for the grid, whether its short dates are `dmy` (day first, 16/11/26, the default) or `mdy` (month first, 11/16/26). The panel is redrawn at once. With no options it shows the setting. See *The grid layout* below. |
-| `/payroll settings [enabled] [source-account] [pilot-info] [start-from] [at] [send-to] [channel] [airline]` | **Paying pilots** (see *Paying pilots* below). Shows how it is set up, or changes it: the airline's account the pay comes out of (`source-account`), the link of the sheet's **Pilot Info** tab (`pilot-info`), the first flight day to pay (`start-from`), the time of day (Zulu) the daily list is made (`at`) whether it is made every day (`enabled`), and where the list is shown (`send-to`, with `channel`; see *Where the list goes* below). Changing it pays nothing. |
-| `/payroll run [airline]` | Make the list of what is due **now** and send it to be checked. Nothing is paid until someone presses **Pay**. |
-| `/payroll history [airline]` | The latest payments the bot has made or tried, and what became of each. |
-| `/payroll accounts [airline]` | The Aeroconomy bank accounts the bot's FsHub token can see, with their numbers (to find the `source-account`, or for a test transfer). |
-| `/payroll test-transfer from to [amount] [airline]` | Send a **small test payment** (a dollar unless you say, ten at most) between two accounts the bot can see, to prove paying works before any pilot is paid. It shows what it would send and sends nothing until you press **Send**. |
 | **Completed flights** tab | Show the **completed flights in a channel of their own**, so the panel lists only the flights that can still be flown (the default is to show them below the open flights, in the same channel). Give a `channel` to move them there: the bot needs to view, write, embed links and read history in it, and the completed flights stay up for 24 hours after they are done, as before. Moving them to another channel deletes the old messages; `mode:panel` puts them back below the open flights. With no options it shows the current setting; the **All panels** tab shows it too. A pilot's List view leaves them out. |
-| **Refresh now** tab (also `/setup refresh` in Discord) | Re-fetch from an automatic source and redraw. **The first refresh after the bot is upgraded sends every panel message again**, even for a panel with no sheet (file imports), so a panel posted by an older version of the bot picks up whatever is new (new buttons, a new look) with no need to remove and re-add it. Discord allows only a few edits a second, so that takes ten seconds and more on a long panel; every refresh after it (until the next upgrade) edits only the messages that changed, and puts back any that were deleted, which takes a moment. The bot also redraws every panel each time it starts. |
-| **Staff roles** tab | Let members with a role run **`/setup refresh` and `/setup id-add`, and nothing else** (everything else is for whoever runs the bot, on the settings page, and so is this tab). Choosing a **Role** adds it (the mode **Add the role** is the default); **Remove the role** with a role takes it off; **Clear every role** takes every role off; with both boxes empty nothing changes and the tab lists them. Up to 10 roles per server, and not @everyone. **Discord also has to let those members see the settings page**: in Server Settings, Integrations, choose the bot, then the settings page, and add the role there (a bot cannot do that part itself). |
-| **Pilot FsHub ID** tab (also `/setup id-add` in Discord) | Set a pilot's **FsHub pilot ID** in the bot by hand, to fix a wrong one. `id` is the number from their profile address (fshub.io/pilot/**1234**/overview) or a link to their profile. With a FsHub token the bot checks the number exists and shows the name FsHub has for it; it refuses an ID FsHub has no pilot for, and one the airline's FsHub roster gives to a different Discord account (flights could not be completed with it). It replaces whatever was saved (and says what that was), it is not overwritten by later roster reads, the panels showing that pilot are redrawn, and the pilot is told in a DM. Admins, and members with a role from the **Staff roles** tab, can use it. |
+| **Refresh now** tab (also *Update the flight list now* in a task menu) | Re-fetch from an automatic source and redraw. **The first refresh after the bot is upgraded sends every panel message again**, even for a panel with no sheet (file imports), so a panel posted by an older version of the bot picks up whatever is new (new buttons, a new look) with no need to remove and re-add it. Discord allows only a few edits a second, so that takes ten seconds and more on a long panel; every refresh after it (until the next upgrade) edits only the messages that changed, and puts back any that were deleted, which takes a moment. The bot also redraws every panel each time it starts. |
+| **Pilot FsHub ID** tab (also *Correct a pilot's FsHub ID* in a task menu) | Set a pilot's **FsHub pilot ID** in the bot by hand, to fix a wrong one. `id` is the number from their profile address (fshub.io/pilot/**1234**/overview) or a link to their profile. With a FsHub token the bot checks the number exists and shows the name FsHub has for it; it refuses an ID FsHub has no pilot for, and one the airline's FsHub roster gives to a different Discord account (flights could not be completed with it). It replaces whatever was saved (and says what that was), it is not overwritten by later roster reads, the panels showing that pilot are redrawn, and the pilot is told in a DM. |
 | **Remove a panel** tab | Delete a panel with its flights and reservations. |
 
 ### Upgrading from a version that used FsHub
@@ -665,7 +687,7 @@ business accounts you have. It only ever **reads**. It cannot pay, move or chang
   the newest ten are sent one by one when there are many (with a line saying how many), and a payment is told once. If your DMs from the bot are closed it tries
   again after an hour; nothing is marked as told until it has reached you. If Aeroconomy is having trouble it simply looks again next time.
 - **How the token is kept.** Only **sealed**: AES-256-GCM, with a random key in a file of its own (`banking.key`, next to the database in the bot's data folder),
-  so a copy of the database alone holds nothing that works. It is never logged, never put in an address, never sent anywhere but Aeroconomy, and decrypted only
+  so a copy of the database alone holds nothing that works, and the copies the bot makes itself (daily, and before an upgrade) hold no tokens at all. It is never logged, never put in an address, never sent anywhere but Aeroconomy, and decrypted only
   for each request. It does not protect against someone who can read the whole data folder, which is the computer the bot runs on: the DM says so, and that
   whoever runs the bot can reach that computer. If the key file cannot be made, tokens are kept only in memory and people are asked again after a restart. A
   setup left half done (a token sent and no accounts chosen) is deleted after 30 minutes, and the DM says it will be. Deleted rows are overwritten in the file
@@ -712,7 +734,7 @@ the bot reads it now and then every hour. Three rules keep this safe:
 - **Reading never changes anything.** Unless you set up [write-back](#writing-to-the-sheet), the bot only reads:
   a pilot reserving through the bot shows on the Discord panel, not in the sheet, so someone still copies names
   across if the sheet is the airline's record.
-- **Rows it can't read are skipped and reported**, never allowed to stop the rest. the **Google Sheet** tab, `/setup refresh`
+- **Rows it can't read are skipped and reported**, never allowed to stop the rest. the **Google Sheet** tab, *Update the flight list now*
   and the **All panels** tab list them with their row numbers. A flight somebody holds (or stands by for) whose row can't be read just now (a half-typed date
   or route, say) is kept as it was, with its pilot, until the row is put right, and the report names it.
 
@@ -746,7 +768,7 @@ are still to come: the flights and reservations stay as they are and the **Googl
 #### The Distance column
 
 The distance of a flight is known before it is flown, so a sheet with a **Distance (NM)** column gets it filled in **when the bot reads
-the schedule** (every hour, and with `/setup refresh`). Nothing is asked of any pilot.
+the schedule** (every hour, and on a refresh). Nothing is asked of any pilot.
 
 - **How it is worked out.** The great-circle distance between the airports of the flight, in whole nautical miles, added up for a flight of
   several legs. The airports' positions are the ones the bot keeps for the late-departure warnings (OurAirports' public list), so no
@@ -783,7 +805,7 @@ the bot never writes numbers into it. The rules, so nothing surprising happens:
   column behaves as it always has.
 - **A usable number** is letters, numbers and dashes, up to 16 characters (`SKY123`, `SKY-014`, `sky 123` becomes
   `SKY123`). Anything else (`SKY*1`, a long text) can't be an ID, because the ID is typed by pilots and put in messages:
-  that flight keeps its automatic ID and the row is reported in the **Google Sheet** tab, `/setup refresh` and the **All panels** tab.
+  that flight keeps its automatic ID and the row is reported in the **Google Sheet** tab, *Update the flight list now* and the **All panels** tab.
 - **A number has to name one flight.** A number that is on two or more rows (the same flight flown on several days)
   gets the day on the end of each of those flights, in the aviation way: `SKY123` on 12 November and 13 November
   become `SKY123-12NOV` and `SKY123-13NOV`. Pilots can type that whole ID, or just the number and be asked which day (see
@@ -798,7 +820,8 @@ the bot never writes numbers into it. The rules, so nothing surprising happens:
   another row now has that number.
 - **A cell the bot can't use never turns into some other number.** A row whose cell says something that can't be an ID (or
   repeats a number on the same day) does not take a number from Aeroconomy instead: it gets an automatic ID.
-- **Pilots type it however they like**: `sky123`, `SKY 123` and `SKY123` all find the flight. The bot's own IDs keep
+- **Pilots type it however they like**: `sky123`, `SKY 123` and `SKY123` all find the flight. The letters are part of a callsign: `123`
+  on its own does not reserve `SKY123`, and the bot says to send `SKY123`. The bot's own IDs keep
   their short forms (`WA-7`, `7`), and when a flight number happens to be `7`, `7` means that flight.
 - **No two flights on a panel share an ID.** A number belongs to the flight that has it in the sheet now: a flight that
   has been flown, cancelled or taken out of the sheet gives it up (and is then known by the number with its day, like
@@ -975,30 +998,23 @@ two airports and landing window (the end of a window may differ by up to two min
 
 Aeroconomy works out what every flight made or lost and records it in the logbook of the aircraft that flew it, together with the callsign, the
 FsHub flight and the pilot. the **Profit and pay** tab reads the airline's aircraft and their logbooks and compares that with the **Profit Made** your managers
-type into the schedule sheet. **It is a command an admin runs; nothing happens by itself.** The bot never reads these logbooks, and never touches the
-sheet's numbers, unless an admin asks.
+type into the schedule sheet. **Somebody has to ask for it; nothing happens by itself.** The bot never reads these logbooks, and never touches the
+sheet's numbers, unless the host (on the settings page) or a role ticked to *add profit and pay* asks.
 
 - **the **Profit and pay** tab** (the default, `action:check`) **only reports**: how many completed flights agree with Aeroconomy (within a dollar, since the sheet
   is kept in whole dollars), which have a Profit Made that **differs** (listed by row, with the sheet's figure and Aeroconomy's, for a manager to look at:
   typing slips show up here), which have a **blank** Profit Made that Aeroconomy could fill, and how many it could not match. Nothing is changed.
 - **the **Profit and pay** tab** shows **exactly** the blank cells it would fill (row, flight, the amount rounded **up** to a whole dollar, as Aeroconomy has no cents, and Aeroconomy's figure to
-  the cent) and waits. **Nothing is written until someone who is allowed to presses *Write*** (by default only the admin who asked, and the preview
-  expires after ten minutes; see *Where the preview goes, and who can press Write* below). It then reads the sheet afresh and writes a profit only where the row is where it was, still names the same pilot, is still ticked as
+  the cent) and waits. **Nothing is written until someone who is allowed to presses *Write*** (a server admin, or a role ticked to *add profit and
+  pay* for that airline; see *Who presses Write* below). It then reads the sheet afresh and writes a profit only where the row is where it was, still names the same pilot, is still ticked as
   completed and the cell is **still empty**; anything else is skipped and reported. It writes **only blank Profit Made cells, as numbers**, in one
   request, and **never changes a cell that has anything in it**: a difference is shown, not corrected. *Empty means empty*: a note such as `TBD`, a
   stray space, a zero, an error, or a formula that happens to show nothing all count as filled, and are left exactly as they are (the bot reads what is really
   stored in the cell, not just what it displays, and the report counts those cells as left alone).
-- **Where the preview goes, and who can press Write.** The preview normally appears only to the admin who asked, in the reply to the command, and only
-  they can press *Write*. Two settings, kept for each panel, change that, so the boss does not have to be the one who does it:
-  - **`send-to`**: `here` (the default), `dm` (the preview goes to the DMs of the admin who asked) or `channel` (it is posted in the channel given with `channel:`,
-    which the bot must be able to see and write in). If the DMs are closed, or the channel has gone or the bot cannot post in it, the preview is shown in the reply
-    instead, with a line saying why: it is never lost. Whoever it goes to, nothing is written by sending it. A preview in a DM or a channel waits an hour for
-    *Write* instead of ten minutes (every cell is still checked again when *Write* is pressed).
-  - **`who-can-write`**: `admins` (the default: only the admin who asked) or `role` (with `role:`): **members of that role can press *Write* or *Cancel* as well as
-    the admin who asked**. It is checked when the button is pressed, so changing the role takes effect on previews that are already up. `@everyone` is refused. A
-    preview in a channel says who may press it, and after it is written or cancelled says **who pressed the button**. If two people press at the same moment
-    only the first writes. Nobody else (not even another admin who did not ask, unless they are in the role) can press it.
-  - the **Profit and pay** tab shows what is set; giving any of the options on their own (without `action`) saves them and reads nothing from Aeroconomy.
+- **Who presses Write.** Asked for from a task menu, the preview appears only to the person who asked, and expires after ten minutes. Asked for on the settings page, which
+  has no buttons for it, it goes to the host's Discord direct messages and waits an hour (if the DMs are closed it is shown on the page's answer instead). Only a server admin,
+  or a role ticked to *add profit and pay* for that airline, can press *Write* or *Cancel*; this is checked when the button is pressed. If two people press at the same moment
+  only the first writes. Every cell is checked again when *Write* is pressed.
 - **The pilot's pay, beside the profit.** If the sheet has a **Pilot Pay** column (not the *Pilot Paid* box), `fill` also offers the pay for each flight it
   fills, worked out by the airline's rule: a flight that made a profit pays the pilot **15% of the profit, rounded up to the next whole dollar (Aeroconomy has no cents), and never less than $2,000**; a flight that made
   a **loss** still pays **$2,000, plus $1,000 for every further 500 nautical miles beyond the first 1,000** (a started 500 counts, so 1,001 nm pays $3,000
@@ -1126,7 +1142,7 @@ in when FsHub gave none); a flight with no type is judged by the airline's defau
   landing, or a Tier 1 or 2 landing that took nothing off) writes nothing. The preview and the check report say how many would be written, and whether the sheet has no such
   column, and the **Write** button counts the cells. It is worked out when the profit is filled in. For flights **filled in before you switched it on**, use the backfill below.
 - **Adding deductions to flights already filled in.** the **Profit and pay** tab looks at the completed flights in the sheet that landed after safety pay was turned on and
-  shows a preview, like `fill` does (the same `send-to` and `who-can-write` settings apply, and nothing is written until someone presses **Write**). A flight is offered only
+  shows a preview, like `fill` does (the same people may press **Write**, and nothing is written until someone does). A flight is offered only
   when its **Pilot Pay is exactly what the cut gives**: the bot works the pay out afresh from the Profit Made in the sheet and FsHub's landing rate and distance, and writes the
   deduction (what the flight would have paid, less that) only if the pay in the sheet is that amount. So a deduction is never recorded beside a pay it doesn't explain. It leaves
   alone, and counts in the report: a flight **paid in full** despite a hard landing (nothing was taken off), a flight whose pay is **something else** (somebody changed it, or the
@@ -1148,24 +1164,22 @@ in when FsHub gave none); a flight with no type is judged by the airline's defau
   FsHub Flight ID. A file kept by an earlier version (it has no Aircraft column, and its Tier 2 and Tier 3 are today's Tier 1 and Tier 2) is **not changed**: it is renamed `hard-landings-before-limits.csv` the first time a row is added, and a new file starts. It is made, with a heading, the first time; it opens in Excel with accents intact; and a name or flight number that a spreadsheet could take for a formula
   is written behind an apostrophe. If the file is open in another program the row can't be added, the message to your managers says so, and the row is added the next time the flight is
   seen. The bot never reads the file back or deletes from it.
-- **Who the managers are.** The members of the roles an admin set for managing the airline: the roles of the **Staff roles** tab and the the **Profit and pay** tab write role (`who-can-write`).
+- **Who the managers are.** The members of the roles ticked to **Receive hard landing reports** for that airline, under **Who can do what**.
   Discord only lets a bot list a server's members when **Server Members Intent** is switched on for it in the Discord Developer Portal (Bot, then Privileged Gateway Intents);
-  the bot doesn't ask for that itself, so it connects either way. Without it, or with no manager role set, the reports go to the **server owner** instead, so they are never lost.
-  the **Landing safety** tab (and the message after you turn it on) has a **Who is sent them** line that looks it up there and then: the people holding the roles right now, or, with a ⚠️,
-  why it is only the server owner (no role set, nobody holds it, or the member list can't be read, and then it says to switch on Server Members Intent). A list that
-  could not be read is looked up again after a minute, so switching the intent on takes effect almost at once. At most 25 people are sent one. The same people are told about the flights left unfilled.
+  the bot doesn't ask for that itself, so it connects either way. Without it, or with no role ticked, the reports go to the **server owner** instead, so they are never lost.
+  At most 25 people are sent one. A list that could not be read is looked up again after a minute. The same people are told about the flights left unfilled.
 - **What it needs.** The bot's FsHub token, the panel linked to its airline's FsHub roster (the **FsHub roster** tab) and FsHub flights being read (the **FsHub roster** tab, the default). The bot says what is missing when you try to turn it on, and the **Profit and pay** tab refuses to fill pay for a panel with it on and no token, rather than
   pay without the landing rates.
-- **Payroll.** `/payroll` pays the Pilot Pay cell exactly as it stands when safety pay is on, because the cut was made when the cell was filled and raising it to
+- **Payroll.** Paying pilots pays the Pilot Pay cell exactly as it stands when safety pay is on, because the cut was made when the cell was filled and raising it to
   the usual minimum would undo it.
 - **It is a house rule, not a verdict.** A simulator's reading is noisier than an aeroplane's instruments, and FsHub does not say how it measures; the tiers and shares are the
   airline's own rules, set by the CEO of the airline, not something the bot decides. That is why a reading it can't trust is left for a person.
 
-### Paying pilots: `/payroll`
+### Paying pilots
 
-The bot can pay your pilots from the airline's Aeroconomy bank account. It does the sums and the bookkeeping, and an admin looks at the list and presses **Pay**: **nothing is
-ever paid without someone pressing it.** It is on for every copy of the bot, and nothing happens until an admin sets it up with `/payroll settings` (a person who runs the bot and
-wants none of it can set the environment variable `FPB_DISABLE_PAYROLL=1`, and the command is not registered).
+The bot can pay your pilots from the airline's Aeroconomy bank account. It does the sums and the bookkeeping; a person looks at the list, presses **Pay** and confirms: **nothing is
+ever paid without someone doing that.** It is done from a task menu (*Who can do what*): **Change how pay works** sets it up and **Pay pilots** does the paying. Nothing happens until it
+is set up (a person who runs the bot and wants none of it can set the environment variable `FPB_DISABLE_PAYROLL=1`).
 
 **What it needs**
 - The bot's **FsHub token** (the same one the **FsHub roster** tab uses). Aeroconomy accepts it as its API key, and it acts as the account it belongs to, so that account must be an owner or
@@ -1173,55 +1187,51 @@ wants none of it can set the environment variable `FPB_DISABLE_PAYROLL=1`, and t
 - The airline's schedule sheet with a **Pilot Pay** column, as for the **Profit and pay** tab (see *Profit and loss from Aeroconomy*), and a **Pilot Info** tab in the same sheet that lists each
   pilot: a name, a **FSHUB ID** and a **Bank Acct** column (the titles can be written a few ways; if the tab has none the bot says which titles it did find). An account looks like
   `2002-0001234`.
-- `/payroll settings source-account:<the airline's account> pilot-info:<the link of that tab> enabled:on`. The link must be the Pilot Info tab's own (it ends with `#gid=` and a
-  number). `/payroll accounts` lists the accounts the token can see, with their numbers. Turning it on starts paying from the day it was switched on: earlier flights are never put on a
-  list unless you give an earlier `start-from`.
+- **Change how pay works** in the task menu: choose the account the pay comes from (the bot lists the accounts the token can see), give the link of the Pilot Info tab, and
+  switch the daily list on. The link must be the Pilot Info tab's own (it ends with `#gid=` and a number). Switching it on starts paying from that day: earlier flights are
+  never put on a list unless you give an earlier first day.
 
-**Try it first: the test transfer.** `/payroll test-transfer from:<account> to:<account> amount:1` works out a one-dollar payment, shows it with a **Send** button and sends nothing
-until the admin who asked presses it. It only ever moves money between two accounts the token can see (never to an account typed in that it cannot), never more than $10, and
-pressing the button twice sends it once. It tells you Aeroconomy's transaction number and what the source account then holds. Do it once each way, say from the airline's account to
-yours and back, to know that paying works.
+**Try it first: the test payment.** **Change how pay works**, then **Send a test payment**, works out a payment of a dollar (up to $10) between two accounts the token can see,
+shows it with a **Send** button and sends nothing until the person who asked presses it. Pressing the button twice sends it once. It tells you Aeroconomy's transaction number and
+what the source account then holds. Do it once each way to know that paying works.
 
-**The daily list.** Every day at the time you chose (12:00 Zulu if you didn't) the bot reads the sheet and makes a list of what is due: each flight ticked as **completed** whose
-**Pilot Pay** has an amount, on or after the first day to pay, that hasn't been paid (its **Pilot Paid** box isn't ticked and the bot's ledger has no payment for it).
-`/payroll run` makes one now.
-- **Who may work on a list:** the admin who set up paying (or who asked for the list), and members of the **Profit and pay** tab's **who-can-write** role. That role is trusted with pay: its
-  members can change a line's account number and amount, and press **Pay**.
-- **Where the list goes** is chosen for pay lists alone, with `/payroll settings send-to:`, because a list shows pilots' **bank account numbers**. It does **not** follow where profit
-  previews go. Until you choose, `/payroll run` shows the list only to whoever runs it (in the reply) and the daily list goes to the DMs of the admin who last changed the settings.
-  `send-to:` can also be their DMs, or a channel (`channel:`), where **everyone who can read the channel sees the account numbers**, so pick a private one. If the DM or the channel
-  can't be used, the list goes somewhere private instead and says why. A role member can only work on a list they can see, so use a channel if the role is to work on lists.
+**The daily notice.** Every day at the time you chose (12:00 Zulu if you didn't), if anything is due the bot posts a short notice in each task menu channel that pays that
+airline, pinging its role. It holds no names, amounts or account numbers. With no such channel the host is told by direct message. **Pay pilots** in the menu then shows the list:
+each flight ticked as **completed** whose **Pilot Pay** has an amount, on or after the first day to pay, that hasn't been paid (its **Pilot Paid** box isn't ticked and the bot's
+ledger has no payment for it).
+- **Who may work on a list:** server admins, and roles ticked to **Pay pilots** for that airline. They can change a line's account number and amount, and press **Pay**.
+- **The list is shown only to the person who opened it**, because it holds pilots' bank account numbers. Making a new list replaces the last one.
 - **The amount** is the Pilot Pay cell, but never less than the airline's rule: at least **$2,000** a flight, and a flight that lost money gets $2,000 for its first 1,000 nm and $1,000
   more for each further 500 nm, by the distance FsHub recorded. (Where the **Landing safety** tab is on, the cell is paid exactly as it stands, because a hard landing has already cut it.)
   The list says when it raised a pay and why. A payment is never more than $500,000.
 - **Each payment has a unique ID**, like `32411-KORD-EGLL-111926` (the pilot's FsHub ID, the airports and the date), with the flight number's digits added when the same pilot flies the
   same route twice in a day. It is kept in a **ledger**, and Aeroconomy is sent it as the payment's *idempotency key*, so sending the same payment twice pays once.
-- **Flags.** A line with anything about it to check is **not paid** until someone **amends** it (submitting a line unchanged counts as having checked it): the pilot isn't on the Pilot Info
+- **Flags.** A line with anything about it to check is **not paid** until someone presses **Change a payment** and saves it (saving it unchanged counts as having checked it): the pilot isn't on the Pilot Info
   tab (or is on it twice), has no bank account or one that isn't an account number, has no FsHub ID the bot knows, has a FsHub ID or name that doesn't match what the bot knows, is being paid
   into a different account from last time, or the amount is out of range, or a loss flight's distance couldn't be read, or the flight **may already have been paid**: a
   payment the bot made no longer matches its row (rows added or removed, or a date or route corrected) and could be this flight, so check the bank and, if it was paid, tick **Pilot Paid**.
   Names are compared in any alphabet.
-- **Amend** turns the list into a menu of its payments; pick one and a form opens with its account, amount and unique ID. Amending a payment's amount to **0** leaves it out of that run: it stays unpaid and comes up on the next list.
-- **Pay** pays everything that is ready. Before each payment the sheet is read again, and a row that has changed (a different pay, no longer completed, the pilot changed) is skipped and comes
+- **Change a payment** turns the list into a menu of its payments; pick one and a form opens with its account, amount and unique ID. Changing a payment's amount to **0** leaves it out of that run: it stays unpaid and comes up on the next list.
+- **Pay** asks once more, naming the total and the account; **Yes, send the money** pays everything that is ready. The bot cannot take a payment back. Before each payment the sheet is read again, and a row that has changed (a different pay, no longer completed, the pilot changed) is skipped and comes
   up on the next list as it now is. A flight paid meanwhile from another list is skipped too, even if its row has moved.
 
 **What happens when it pays**
 - The payment is written to the ledger **before** Aeroconomy is asked, so it can never be made twice.
 - Aeroconomy takes it, or refuses it (not enough money, an account it doesn't know: nothing is sent, and the line is back on the next list), or **gives no answer**. In that last case the bot
   tries again with the same ID (which is safe), and if there is still no answer nobody knows whether the money moved, so the payment is left marked **no answer**, stays off every list and is
-  never tried again by itself. `/payroll history` shows it, and you check the account on Aeroconomy. Once any try has gone without an answer, a later refusal or "slow down" is
+  never tried again by itself. **Payment history** on the list shows it, and you check the account on Aeroconomy. Once any try has gone without an answer, a later refusal or "slow down" is
   treated the same way: it is not taken to mean that nothing was sent.
 - A payment is only counted as paid if Aeroconomy's answer is the payment that was sent: the same amount, to the same account.
 - After a payment goes through, the bot ticks **Pilot Paid** on its row (only an empty box is ever ticked) when write-back is on for the panel (the **Sheet write-back** tab), and otherwise lists the
   rows to tick by hand.
 
 **What the token can do, and what the bot does with it.** Aeroconomy's API has no separate permission for paying, so the FsHub token can move money from every account its owner controls.
-The bot only ever pays from the `source-account` you set, only to the account on a pilot's line (or, for a test transfer, one of the accounts the token can see), and only after a person presses
+The bot only ever pays from the account you set, only to the account on a pilot's line (or, for a test transfer, one of the accounts the token can see), and only after a person presses
 **Pay** or **Send**. The token is only ever sent to `aeroconomy.com` and FsHub, redirects are never followed, it is never shown or logged, and accounts appear in the log only by their last four
 digits. Keep the token to someone you trust with the airline's account, as you would a bank card.
 
-**Who this trusts.** Anyone with **Manage Server** in a server that has one of your panels can use `/payroll` with that token: see the accounts, send test transfers and choose the account pay
-comes from. Only add panels to servers whose admins you trust with it.
+**Who this trusts.** Anyone with **Manage Server**, and any role you tick, in a server that has one of your panels can use that token for what is ticked: **Change how pay works**
+chooses which account the pay comes from and sends test payments, and **Pay pilots** sends money. Tick them only for people you trust with the airline's account.
 
 ### Twitch chat (optional)
 
@@ -1335,6 +1345,18 @@ wrote for the pilot. It never changes any other cell that has anything in it. It
 sheet already names someone else or shows the flight finished, and a *completion* is never recorded if the sheet
 can't be updated, so the two never disagree. Names are written as plain text, never as formulas.
 
+**Every write is checked.** After writing, the bot reads the tab again. Google offers no way to write a cell only if its row has not
+moved, so a row added or removed in that moment could put a value on the flight next to it: the bot then gives that cell back what it
+had and writes on the right row, waiting a moment and checking again if the sheet is still being edited. Where it can't make the sheet
+certain (it never stops changing, or a row arrived already filled in), the airline's managers are told which part to look at.
+
+**A change that does not take is tried again.** If Google can't be reached, or the write can't be made certain, the person is told the bot
+will try again in 5 minutes. That covers reserving, giving back, backup and standing down, a new `name`, **Complete**, and an admin
+releasing somebody. If the second try fails too, the airline's managers are told what to do by hand and the pilot is told a manager was
+asked. What is waiting is kept in the database, so a restart does not lose it. "Managers" are the members of the roles ticked to
+**Receive hard landing reports** for that airline, or the server owner when there are none. If the sheet itself says no (someone else is
+named, or the flight is finished), that is an answer and not a failure: it is not retried.
+
 Setting it up needs credentials only a person can create: **[docs/WRITEBACK_SETUP.md](docs/WRITEBACK_SETUP.md)**
 is the step-by-step (about ten minutes), and it suggests trying it on a copy of the sheet first.
 the **Sheet write-back** tab checks it and can switch it off per panel. Without credentials nothing changes: the bot only
@@ -1347,11 +1369,11 @@ A linked Google Sheet is re-read **every hour**; any other automatic source (the
 failed fetch keeps the existing flights, records the error in the **All panels** tab, and retries in the next hourly slot, see below). Flights keep their IDs and reservations
 across refreshes; new flights get the next ID; flights the source drops are closed and their holders told; a
 flight whose route changed loses the reservation on the changed leg. Panels fed by file import don't fetch,
-since an admin decides when the list changes. `/setup refresh` re-reads a sheet on demand.
+since an admin decides when the list changes. *Update the flight list now*, or the **Refresh now** tab, re-reads a sheet on demand.
 
 ### When something is slow
 
-The time a pilot waits is almost never the bot's own work (reading and applying a schedule of a thousand flights takes about a twentieth of a second); it is Google, FsHub and Discord answering, and waiting in line. The log says when that was long, in a plain line that names what it was and never who asked or what they typed: `Slow: /setup refresh took 14.4 s`, `Slow: a write to the airline's sheet waited 3.1 s in line and took 1.2 s`, `Slow: drawing panel 6 (updated) took 4.8 s`. Nothing is logged for a quick one. A message sent to the bot in a DM shows "typing" when the reply takes more than a moment. A sheet's writes go one at a time **for each sheet**, so a pilot of one airline never waits behind another airline's, the name of the tab is kept for five minutes instead of being asked for before every read, a panel is checked with one request to Discord rather than one for each of its messages, and when several airlines' schedules are due in the same minute a few are read at a time.
+The time a pilot waits is almost never the bot's own work (reading and applying a schedule of a thousand flights takes about a twentieth of a second); it is Google, FsHub and Discord answering, and waiting in line. The log says when that was long, in a plain line that names what it was and never who asked or what they typed: `Slow: a write to the airline's sheet waited 3.1 s in line and took 1.2 s`, `Slow: drawing panel 6 (updated) took 4.8 s`. Nothing is logged for a quick one. A message sent to the bot in a DM shows "typing" when the reply takes more than a moment. A sheet's writes go one at a time **for each sheet**, so a pilot of one airline never waits behind another airline's, the name of the tab is kept for five minutes instead of being asked for before every read, a panel is checked with one request to Discord rather than one for each of its messages, and when several airlines' schedules are due in the same minute a few are read at a time.
 
 ### The hourly slot: all the hourly checks together
 
@@ -1364,7 +1386,7 @@ this order: the sheets first (so the flights are current), then the FsHub roster
   time the bot runs (between 3 and 56 past the hour, so not on the hour itself) and kept in the database, so every copy of the bot does not ask
   FsHub, Google and Aeroconomy at the same instant. It never changes.
 - **A check is due when it has not been done since the slot began.** A restart does not move it, a check missed while the bot was off is done as soon
-  as it is back, and a read somebody asked for (`/setup refresh`) in the middle of a slot is not done again in that slot.
+  as it is back, and a read somebody asked for (a refresh) in the middle of a slot is not done again in that slot.
 - **A failure waits for the next slot**: a sheet that could not be read is tried again in the next slot. A FsHub roster or completing check that
   failed for a reason that may pass by itself (FsHub down or busy) is tried again after ten minutes, and then waits for the next slot.
 - Not hourly, and so not part of this: the FsHub flight read (every five minutes), live tracking (every 45 seconds), expected landing times
@@ -1408,7 +1430,7 @@ An airline that turns on the **Landing safety** tab also gets one plain file bes
 
 **What the bot contacts**, and when: Discord (always); Google Sheets (`docs.google.com`, for a linked sheet, and
 the Sheets API only if write-back is set up); `aerodaq.com` (only for `/fuel` or a market board); `aeroconomy.com` (its public contract pages, only for a panel that has the **Flight numbers** tab on; and, only when an admin runs the **Profit and pay** tab, the airline's aircraft and logbooks, read with the FsHub token in plain `GET` requests);
-`aeroconomy.com` payments (`POST /banking/payments`, with the FsHub token, **only** when an admin presses **Pay** under `/payroll`, or **Send** on a `/payroll test-transfer`; and `GET /banking/accounts` for `/payroll accounts` and test transfers); `aeroconomy.com` banking (`/banking/accounts` and each account's transactions, read with a pilot's own token, in plain `GET` requests, only for a pilot who turned on `/banking`, every five minutes for each account they chose; see *Payment messages*); `movements.fshub.io` is also asked for the airline of any flight someone is watching with `/monitor`, once a minute (see *Watching a flight*);
+`aeroconomy.com` payments (`POST /banking/payments`, with the FsHub token, **only** when someone allowed to presses **Pay** and confirms, or **Send** on a test payment; and `GET /banking/accounts` for `/payroll accounts` and test transfers); `aeroconomy.com` banking (`/banking/accounts` and each account's transactions, read with a pilot's own token, in plain `GET` requests, only for a pilot who turned on `/banking`, every five minutes for each account they chose; see *Payment messages*); `movements.fshub.io` is also asked for the airline of any flight someone is watching with `/monitor`, once a minute (see *Watching a flight*);
 `metar.vatsim.net` (VATSIM's public METAR service, no account or key, only when someone DMs the bot `metar <airport>`, presses an airport on a weather board or uses its Search button, and, for a server with a weather board, once every ten minutes, all its airports in one request; only the airport codes are sent; read-only; see *Weather reports* and *The weather board*);
 `movements.fshub.io` (FsHub's public live-flight feed, no account or key: an airline's list of flights, one request for the airline about once a minute, shared by the landing estimates, live tracking and `/monitor`; and, only for a followed pilot that list does not have, the list of pilots online and the current flight of that pilot if online, asked about by their public FsHub ID, at most about once every 45 seconds and only while someone is being followed; read-only, nothing else is sent; see *Live tracking*); `davidmegginson.github.io` (OurAirports' public airport list, `airports.csv`, a plain download of about 12 MB with no account or key, read when a late-departure warning or a sheet's Distance column needs the position of an airport the bot does not know yet, never twice within ten minutes and otherwise at most twice a day; the positions of all the airports in it that have an airline-style code are kept (about 35,000, 2 to 3 MB), and nothing else from it; nothing is sent but the request itself);
 `api.github.com` (the Windows app's daily update check, which can be switched off); and `fshub.io`, **only if

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { readTextCapped } from '../util/http.js';
 import { silentLogger, type Logger } from '../util/log.js';
+import { since } from '../util/clock.js';
 
 /**
  * A small, read-only client for FsHub's REST API (v3). It exists for two things: checking that a pilot ID
@@ -336,7 +337,7 @@ export class FsHubClient implements FsHubApi {
 
   async account(): Promise<FsHubAccount> {
     const cached = this.account_;
-    if (cached && this.now() - cached.at < ACCOUNT_TTL_MS) return cached.value;
+    if (cached && since(cached.at, this.now()) < ACCOUNT_TTL_MS) return cached.value;
     const res = await this.get('/user');
     const value = parseAccount(res.json);
     this.account_ = { at: this.now(), value };
@@ -346,7 +347,7 @@ export class FsHubClient implements FsHubApi {
   async pilot(id: number): Promise<FsHubPilot | null> {
     safeId(id);
     const cached = this.pilots.get(id);
-    if (cached && this.now() - cached.at < (cached.value ? PILOT_TTL_MS : MISSING_TTL_MS)) return cached.value;
+    if (cached && since(cached.at, this.now()) < (cached.value ? PILOT_TTL_MS : MISSING_TTL_MS)) return cached.value;
     const res = await this.get(`/pilot/${id}`);
     const value = res.status === 404 ? null : parsePilot(res.json);
     this.remember(this.pilots, id, value);
@@ -356,7 +357,7 @@ export class FsHubClient implements FsHubApi {
   async airline(id: number): Promise<FsHubAirline | null> {
     safeId(id);
     const cached = this.airlines.get(id);
-    if (cached && this.now() - cached.at < (cached.value ? PILOT_TTL_MS : MISSING_TTL_MS)) return cached.value;
+    if (cached && since(cached.at, this.now()) < (cached.value ? PILOT_TTL_MS : MISSING_TTL_MS)) return cached.value;
     const res = await this.get(`/airline/${id}`);
     const value = res.status === 404 ? null : parseAirline(dataOf(res.json));
     if (res.status !== 404 && value === null) throw new FsHubError('bad-response', 'FsHub sent an airline I could not read.');
@@ -431,7 +432,7 @@ export class FsHubClient implements FsHubApi {
   /** One GET. 404 and 204 come back as plain statuses; everything else that isn't a success throws a FsHubError. */
   private async get(path: string): Promise<{ status: number; json: unknown }> {
     const t = this.now();
-    while (this.stamps.length > 0 && t - (this.stamps[0] as number) >= 60_000) this.stamps.shift();
+    while (this.stamps.length > 0 && since(this.stamps[0] as number, t) >= 60_000) this.stamps.shift();
     if (this.stamps.length >= REQUESTS_PER_MINUTE) throw new FsHubError('rate-limited', 'FsHub is busy right now. Try again in a minute.');
     this.stamps.push(t);
 

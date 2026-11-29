@@ -6,7 +6,7 @@ import type { FlightTime, FlightTimes } from './flightTime.js';
 import type { JobService } from './jobs.js';
 import type { LiveStatus, LiveTracker } from './liveTracker.js';
 import { NOTICE_HINT } from './notices.js';
-import { appNow } from '../util/clock.js';
+import { appNow, since } from '../util/clock.js';
 
 /** How many minutes before the latest take-off a pilot is warned, when the server has not chosen. */
 export const DEPART_WARNING_DEFAULT_MINUTES = 30;
@@ -145,7 +145,7 @@ export class DepartureWarnings {
           if (!this.store.wantsNotice(t.discordId, 'takeoff')) return false;
           if (this.store.wasWarned(job.id, t.discordId)) return false;
           const failed = this.failedAt.get(`${job.id}:${t.discordId}`);
-          return failed === undefined || now - failed >= RETRY_AFTER_FAILURE_MS;
+          return failed === undefined || since(failed, now) >= RETRY_AFTER_FAILURE_MS;
         });
         if (pending.length === 0) continue;
 

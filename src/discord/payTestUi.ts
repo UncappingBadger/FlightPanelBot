@@ -4,7 +4,7 @@ import { NOT_CONNECTED_TEXT } from '../services/payGateway.js';
 import { testRequest, type TestTransfer } from '../services/payTest.js';
 import { plainText } from '../util/format.js';
 import type { BotContext, ComponentHandler } from './context.js';
-import { UserError } from './errors.js';
+import { answerOrPutBack, UserError } from './errors.js';
 import { mayConfirm } from './profitUi.js';
 import { noPings } from './ui.js';
 
@@ -19,6 +19,7 @@ const PENDING_MS = 10 * 60_000;
 interface Pending {
   userId: string;
   guildId: string;
+  panelId: number | undefined;
   transfer: TestTransfer;
   /** The payment's unique ID, made once, here: it is the payment's idempotency key. */
   uniqueId: string;
@@ -27,7 +28,7 @@ interface Pending {
 
 const pending = new Map<string, Pending>();
 
-const GONE = 'That test transfer has expired, or was already used. Nothing was sent. `/payroll test-transfer` makes a fresh one.';
+const GONE = 'That test transfer has expired, or was already used. Nothing was sent. Choose **Change how pay works**, then **Send a test payment**, to make a new one.';
 const last4 = (n: string): string => n.slice(-4);
 
 /** An amount in cents as dollars and cents, which a test of a dollar needs (`$1.00`, `$48,749.00`). */
@@ -36,11 +37,11 @@ const dollarsText = (cents: number): string => `$${(cents / 100).toLocaleString(
 const who = (a: { name: string; number: string }): string => `**${plainText(a.name)}** (\`${a.number}\`)`;
 
 /** The message that asks for the go-ahead, and keeps the transfer waiting for it. */
-export function askTest(ctx: BotContext, userId: string, guildId: string, airline: string, transfer: TestTransfer): { content: string; components: ActionRowBuilder<MessageActionRowComponentBuilder>[] } {
+export function askTest(ctx: BotContext, userId: string, guildId: string, airline: string, transfer: TestTransfer, panelId?: number): { content: string; components: ActionRowBuilder<MessageActionRowComponentBuilder>[] } {
   const now = ctx.now();
   for (const [k, v] of pending) if (v.expires <= now) pending.delete(k);
   const token = randomBytes(9).toString('hex');
-  pending.set(token, { userId, guildId, transfer, uniqueId: `fpb-test-${randomBytes(8).toString('hex')}`, expires: now + PENDING_MS });
+  pending.set(token, { userId, guildId, panelId, transfer, uniqueId: `fpb-test-${randomBytes(8).toString('hex')}`, expires: now + PENDING_MS });
   return {
     content: [
       `💷 **Test transfer** · ${plainText(airline)}`,
@@ -56,7 +57,7 @@ export function askTest(ctx: BotContext, userId: string, guildId: string, airlin
   };
 }
 
-/** `paytest:go:<token>` and `paytest:no:<token>`. Only the admin who asked can press them. */
+/** `paytest:go:<token>` and `paytest:no:<token>`. Only the person who asked can press them, while they are still allowed to. */
 export const payTestHandler: ComponentHandler = {
   prefix: 'paytest',
   async handle(ctx, interaction) {
@@ -69,8 +70,8 @@ export const payTestHandler: ComponentHandler = {
       await interaction.update({ content: GONE, components: [], allowedMentions: noPings });
       return;
     }
-    if (!(await mayConfirm(interaction, { userId: kept.userId, guildId: kept.guildId }, null))) {
-      await interaction.reply({ content: 'Only the admin who asked for this test can confirm it.', flags: MessageFlags.Ephemeral, allowedMentions: noPings });
+    if (interaction.user.id !== kept.userId || !(await mayConfirm(ctx, interaction, { userId: kept.userId, guildId: kept.guildId, ...(kept.panelId === undefined ? {} : { panelId: kept.panelId }) }, 'pay-setup'))) {
+      await interaction.reply({ content: 'Only the person who asked for this test can confirm it.', flags: MessageFlags.Ephemeral, allowedMentions: noPings });
       return;
     }
     // Nothing is awaited between the check and taking it off the list, so when it is pressed twice at once only one press goes on.
@@ -88,7 +89,7 @@ export const payTestHandler: ComponentHandler = {
       return;
     }
     const t = kept.transfer;
-    await interaction.update({ content: `Sending ${dollarsText(t.cents)} from ${who(t.from)} to ${who(t.to)}…`, components: [], allowedMentions: noPings });
+    await answerOrPutBack(() => interaction.update({ content: `Sending ${dollarsText(t.cents)} from ${who(t.from)} to ${who(t.to)}…`, components: [], allowedMentions: noPings }), () => pending.set(token, kept));
     let text: string;
     try {
       const result = await gateway.pay(testRequest(t, kept.uniqueId));

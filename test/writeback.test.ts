@@ -235,7 +235,7 @@ describe('writing to the sheet', () => {
   beforeEach(async () => {
     h = await makeHarness();
     g = new FakeGoogle(publicKey);
-    wb = new SheetWriteBack(new SheetsApi(tokenProvider(account, g.fetchFn, () => h.clock.now), g.fetchFn), account.email, { now: () => h.clock.now });
+    wb = new SheetWriteBack(new SheetsApi(tokenProvider(account, g.fetchFn, () => h.clock.now), g.fetchFn), account.email, { now: () => h.clock.now, settleMs: 0 });
     h.store.updatePanel(h.panel.id, { sheetId: SHEET_ID, sheetGid: String(TAB_GID) });
   });
   afterEach(async () => {
@@ -255,6 +255,164 @@ describe('writing to the sheet', () => {
     assert.equal(wb.enabledFor(panel()), true);
     assert.equal(wb.enabledFor({ ...panel(), writeback: false }), false);
     assert.equal(wb.enabledFor({ ...panel(), sheetId: null }), false);
+  });
+
+  describe('when rows are added or taken out in the moment between reading and writing', () => {
+    const grid = () => g.values.map((r) => [...r]);
+    /** Rows as the sheet shows them: empty cells at the end of a row say nothing. */
+    const shown = (v: string[][]) => v.map((r) => r.join(';').replace(/;+$/, ''));
+    const newRow = () => flightRow('EGLL-EGBB', '11/12/2026');
+    /** The tab as it would be had no write gone astray: `edit` applied, then the one cell. */
+    const expected = (before: string[][], edit: (v: string[][]) => void, row: number, col: number, value: string) => {
+      const v = before.map((r) => [...r]);
+      edit(v);
+      v[row - 1]![col] = value;
+      return v;
+    };
+
+    it('moves a name that landed on the row above to the flight it was for, and leaves that row as it was', async () => {
+      const before = grid();
+      const edit = (v: string[][]) => v.splice(1, 0, newRow());
+      g.beforeNextWrite = () => edit(g.values);
+      await wb.claim(panel(), K.open, 'Alex');
+      assert.deepEqual(shown(g.values), shown(expected(before, edit, 4, 4, 'Alex')));
+    });
+
+    it('does the same when a row above is deleted', async () => {
+      const before = grid();
+      const edit = (v: string[][]) => v.splice(1, 1);
+      g.beforeNextWrite = () => edit(g.values);
+      await wb.claim(panel(), K.open, 'Alex');
+      assert.deepEqual(shown(g.values), shown(expected(before, edit, 2, 4, 'Alex')));
+    });
+
+    it('gives back a name it would have wiped when taking another off', async () => {
+      await wb.claim(panel(), K.open, 'Alex');
+      const start = grid();
+      // A row above goes, so that Alex's old row 3 is now Taylor's when the bot's empty cell arrives.
+      const gone = (v: string[][]) => v.splice(1, 1);
+      g.beforeNextWrite = () => gone(g.values);
+      assert.equal(await wb.unclaim(panel(), K.open, 'Alex'), true);
+      assert.equal(g.cell('E3'), 'Taylor', 'Taylor keeps their flight');
+      assert.deepEqual(shown(g.values), shown(expected(start, gone, 2, 4, '')), 'and Alex is off theirs');
+    });
+
+    it('asks for a person to look when a row that arrived with things in it is written over', async () => {
+      const told: string[][] = [];
+      wb.onUnsure = (_panel, places) => void told.push(places);
+      const rows = g.values.length;
+      g.beforeNextWrite = () => g.values.splice(2, 0, flightRow('EGLL-EGNX', '11/12/2026', 'Sam'));
+      await wb.claim(panel(), K.open, 'Alex');
+      assert.equal(g.cell('E4'), 'Alex', 'the name is on its flight');
+      assert.equal(g.cell('E3'), '', 'what the new row held there cannot be known');
+      assert.deepEqual(told, [['cell E3']]);
+      assert.equal(g.values.length, rows + 1);
+    });
+
+    it('puts a ticked box back as a box when completing', async () => {
+      const before = grid();
+      const edit = (v: string[][]) => v.splice(2, 0, newRow());
+      g.beforeNextWrite = () => edit(g.values);
+      await wb.complete(panel(), K.open, 'Alex');
+      const want = expected(before, edit, 4, 4, 'Alex');
+      want[3]![7] = 'TRUE';
+      assert.deepEqual(shown(g.values), shown(want));
+      const restored = g.writes[1]!.data.find((d) => d.range.endsWith('!H3'))!.values[0]![0];
+      assert.equal(restored, false, 'the box above is unticked again, as a box and not as a word');
+    });
+
+    it('says so, and damages nothing, when the row of the flight itself has gone', async () => {
+      const before = grid();
+      g.beforeNextWrite = () => g.values.splice(2, 1);
+      const e = await failure(wb.claim(panel(), K.open, 'Alex'));
+      assert.equal(e.code, 'NOT_APPLIED');
+      before.splice(2, 1);
+      assert.deepEqual(shown(g.values), shown(before));
+    });
+
+    it('tries a failed read-back once more, and says it could not check when that fails too', async () => {
+      g.beforeNextWrite = () => {
+        g.mode = 'down';
+      };
+      const e = await failure(wb.claim(panel(), K.open, 'Alex'));
+      assert.equal(e.code, 'UNCHECKED', 'sent, but nobody can say it arrived');
+      g.mode = 'ok';
+      g.values[2]![4] = '';
+      g.beforeNextWrite = () => {
+        g.beforeNextRead = () => {
+          g.beforeNextRead = null; // only this one fails
+          throw new Error('gone');
+        };
+      };
+      await wb.claim(panel(), K.open, 'Alex');
+      assert.equal(g.cell('E3'), 'Alex');
+    });
+
+    it('keeps putting things right while the sheet goes on moving', async () => {
+      const before = grid();
+      let edits = 0;
+      const again = () => {
+        // A row goes in above under the first three writes, each repair among them.
+        if (edits++ < 3) {
+          g.values.splice(1, 0, flightRow('EGLL-EGBB', '11/12/2026'));
+          g.beforeNextWrite = again;
+        }
+      };
+      g.beforeNextWrite = again;
+      await wb.claim(panel(), K.open, 'Alex');
+      assert.equal(g.cell('E6'), 'Alex');
+      assert.equal(g.values.filter((r) => r[4] === 'Alex').length, 1, 'on its flight and nowhere else');
+      assert.equal(g.values.filter((r) => r[4] === 'Taylor').length, 1);
+      assert.equal(g.values.length, before.length + 3);
+    });
+
+    it('asks for a person to look when the sheet never stops moving', async () => {
+      const told: string[][] = [];
+      wb.onUnsure = (_panel, places) => void told.push(places);
+      const again = () => {
+        g.values.splice(1, 0, flightRow('EGLL-EGBB', '11/12/2026'));
+        g.beforeNextWrite = again;
+      };
+      g.beforeNextWrite = again;
+      const e = await failure(wb.claim(panel(), K.open, 'Alex'));
+      g.beforeNextWrite = null;
+      assert.equal(e.code, 'NOT_APPLIED');
+      assert.equal(told.length, 1);
+      assert.match(told[0]![0]!, /^rows \d+ to \d+$/); // wider than the rows written to
+      assert.equal(g.values.filter((r) => r[4] === 'Taylor').length, 1, 'nobody else’s name is lost');
+    });
+
+    it('asks for a person to look when Google fails with a repair half done', async () => {
+      const told: string[][] = [];
+      wb.onUnsure = (_panel, places) => void told.push(places);
+      g.beforeNextWrite = () => {
+        g.values.splice(1, 0, flightRow('EGLL-EGBB', '11/12/2026'));
+        g.beforeNextWrite = () => {
+          g.mode = 'down';
+        };
+      };
+      await failure(wb.claim(panel(), K.open, 'Alex'));
+      assert.equal(told.length, 1);
+    });
+
+    it('costs one read more than before, and one write', async () => {
+      await wb.claim(panel(), K.open, 'Alex');
+      assert.equal(g.writes.length, 1);
+      assert.equal(g.calls.filter((c) => c.method === 'GET' && c.url.includes('/values/')).length, 2);
+    });
+
+    it('waits before putting something right, and judges it by the sheet as it is then', async () => {
+      const slow = new SheetWriteBack(new SheetsApi(tokenProvider(account, g.fetchFn, () => h.clock.now), g.fetchFn), account.email, { now: () => h.clock.now, settleMs: 40 });
+      g.beforeNextWrite = () => {
+        g.values.splice(1, 0, flightRow('EGLL-EGBB', '11/12/2026'));
+        // while the bot waits, the person goes on: another row, after the read-back that showed the trouble
+        setTimeout(() => g.values.splice(1, 0, flightRow('EGLL-EGNX', '11/12/2026')), 10);
+      };
+      await slow.claim(panel(), K.open, 'Alex');
+      assert.equal(g.cell('E5'), 'Alex');
+      assert.equal(g.values.filter((r) => r[4] === 'Alex').length, 1);
+      assert.equal(g.writes.length, 2, 'one repair was enough');
+    });
   });
 
   describe('putting a pilot against a flight', () => {
@@ -877,7 +1035,7 @@ describe('pilots reserving, releasing and completing flights with write-back on'
       const f = fakeInteraction({ sub: 'release', admin: true, options: { code: 'TST-001' } });
       await setup.execute(d.ctx, f.i);
       assert.equal(g.cell('E3'), '');
-      assert.match(f.calls.edits.at(-1).content, /Released <@\d+> \(leg 1\) on TST-001\. They have been told\. I've taken their name off the airline's sheet too\./);
+      assert.match(f.calls.edits.at(-1).content, /Released <@\d+> \(leg 1\) on TST-001\. They are sent a private message about it, which only arrives if their direct messages are open\. I've taken their name off the airline's sheet too\./);
     });
 
     it('says when it could not', async () => {

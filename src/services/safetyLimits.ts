@@ -1,4 +1,5 @@
 import { AeroconomyError } from '../aeroconomy/http.js';
+import { aside } from '../util/format.js';
 import type { Panel, Store } from '../db/store.js';
 import { ProfitError, type AirlineProfits } from './airlineProfits.js';
 import { normalizeAircraft, type SafetyLimits } from './safetyPay.js';
@@ -69,10 +70,10 @@ export async function readFleet(deps: LimitsDeps, panel: Panel, again: boolean, 
         e.owned = n.owned;
         e.leased = n.leased;
       }
-      if (fleet.problem) problem = `I could read the aircraft the airline owns, but not the ones it leases (${fleet.problem}).`;
+      if (fleet.problem) problem = `I could read the aircraft the airline owns, but not the ones it leases (${aside(fleet.problem)}).`;
     } catch (e) {
       if (e instanceof ProfitError) problem = e.message;
-      else if (e instanceof AeroconomyError) problem = `Aeroconomy would not list the airline's aircraft (${e.message}).`;
+      else if (e instanceof AeroconomyError) problem = `Aeroconomy would not list the airline's aircraft (${aside(e.message)}).`;
       else throw e;
     }
   }

@@ -4,7 +4,7 @@ import { DEBUG_BUILD, callerPath, dbg } from '../util/debugBuild.js';
 import { silentLogger, type Logger } from '../util/log.js';
 import { HourlySlot } from './hourlySlot.js';
 import { JobError, type JobService, type SyncResult } from './jobs.js';
-import { TEST_BUILD, appNow } from '../util/clock.js';
+import { TEST_BUILD, appNow, since } from '../util/clock.js';
 
 /** How often an automatic source (the demo) is re-read. */
 export const REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -128,7 +128,7 @@ export class SourceRefresher {
       const quick = DEBUG_BUILD && !TEST_BUILD && hourly; // the test build's faster clock already makes an hour twelve seconds
       const due = panel.lastRefreshAt === null || (quick ? now - panel.lastRefreshAt >= DEBUG_SHEET_INTERVAL_MS : hourly ? this.slot.due(panel.lastRefreshAt, now) : now - panel.lastRefreshAt >= REFRESH_INTERVAL_MS);
       const last = this.lastAttempt.get(panel.id);
-      const cooling = last !== undefined && (quick ? now - last < DEBUG_SHEET_INTERVAL_MS : hourly ? last >= this.slot.start(now) : now - last < RETRY_AFTER_FAILURE_MS);
+      const cooling = last !== undefined && since(last, now) !== Number.POSITIVE_INFINITY && (quick ? now - last < DEBUG_SHEET_INTERVAL_MS : hourly ? last >= this.slot.start(now) : now - last < RETRY_AFTER_FAILURE_MS);
       if (!due || cooling) continue;
       dueNow.push(panel);
     }

@@ -144,33 +144,12 @@ describe('/setup id-add', () => {
       assert.match(await add('1234'), /is now/);
     });
 
-    it('members with a role an admin chose with /setup refresh-roles, the same ones that can run /setup refresh', async () => {
-      h.store.addRefreshRole(h.panel.guildId, MANAGER_ROLE, h.clock.now);
-      assert.match(await run({ user: pilot, id: '1234' }, { admin: false, roles: [MANAGER_ROLE] }), /is now/);
-      assert.equal(h.store.getPilotId(pilot.id), 1234);
-    });
-
-    it('nobody else: not a member with no role, nor one with some other role', async () => {
-      h.store.addRefreshRole(h.panel.guildId, MANAGER_ROLE, h.clock.now);
-      for (const roles of [[], [OTHER_ROLE]]) {
-        await assert.rejects(
-          run({ user: pilot, id: '1234' }, { admin: false, roles }),
-          (e: unknown) => e instanceof UserError && /Manage Server.*\/setup refresh-roles/.test(e.message),
-        );
+    it('nobody else through the command: other people do it from a task menu', async () => {
+      for (const roles of [[], [OTHER_ROLE], [MANAGER_ROLE]]) {
+        await assert.rejects(run({ user: pilot, id: '1234' }, { admin: false, roles }), (e: unknown) => e instanceof UserError && /Manage Server/.test(e.message));
       }
       assert.equal(h.store.getPilotLink(pilot.id), null);
       assert.equal(pilot.dms.length, 0);
-    });
-
-    it('does not give such a role anything else: every other /setup subcommand is still refused', async () => {
-      h.store.addRefreshRole(h.panel.guildId, MANAGER_ROLE, h.clock.now);
-      for (const sub of ['panel-add', 'panel-role', 'panel-remove', 'panels', 'import', 'sheet', 'reminders', 'window', 'writeback', 'market', 'fshub', 'completed', 'depart-warning', 'live-tracking', 'layout', 'refresh-roles', 'release', 'template']) {
-        await assert.rejects(
-          run({ airline: 'Test Air', channel: { id: CHANNEL }, code: 'TST-001', role: { id: OTHER_ROLE }, days: 3 }, { sub, admin: false, roles: [MANAGER_ROLE] }),
-          (e: unknown) => e instanceof UserError && /^Only server admins \(with the \*\*Manage Server\*\* permission\) can do that\.$/.test(e.message),
-          sub,
-        );
-      }
     });
 
     it('works for a pilot who already has an ID (to fix it), without changing anyone else', async () => {

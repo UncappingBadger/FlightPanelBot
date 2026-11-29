@@ -359,6 +359,8 @@ class FakeBot implements BotHandle {
   settings: BotHandle['settings'];
   /** The `/setup` console the page can run; a test that uses it gives its own. */
   setup: BotHandle['setup'];
+  /** The "Who can do what" console; no test here uses it. */
+  roles = null as unknown as BotHandle['roles'];
   constructor(
     private list: ServerInfo[] = [],
     settings?: BotHandle['settings'],

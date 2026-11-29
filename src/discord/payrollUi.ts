@@ -17,22 +17,21 @@ import {
 import type { Panel, PayrollSettings } from '../db/store.js';
 import { NOT_CONNECTED_TEXT } from '../services/payGateway.js';
 import { amendLine, dollarsText, FLAG_TEXT, summarise, type PayDraft, type PayLine } from '../services/payroll.js';
+import { rolesFor } from './roleAccess.js';
 import { PayrollError, type PayOutcome, type TickOutcome } from '../services/payrollService.js';
 import { plainText, truncate, ts } from '../util/format.js';
 import type { BotContext, ComponentHandler } from './context.js';
-import { isDmClosed, isMissingAccess, UserError } from './errors.js';
+import { answerOrPutBack, UserError } from './errors.js';
 import { mayConfirm } from './profitUi.js';
 import { noPings } from './ui.js';
 
-/** How long a list waits when it is shown only to the admin who asked (the reply goes away by itself soon after), and when it is sent or posted. */
-const HERE_TTL_MS = 60 * 60_000;
-const SENT_TTL_MS = 26 * 3_600_000;
+/** How long a list waits to be dealt with (the reply it is shown in goes away by itself soon after). */
+const LIST_TTL_MS = 60 * 60_000;
 /** What one page of the list may take of Discord's 2000 characters, and the most payments it shows. */
 const PAGE_BUDGET = 1250;
 const PAGE_MAX = 8;
 const MESSAGE_MAX = 1990;
 
-type Place = 'here' | 'dm' | 'channel';
 type View = { mode: 'list' | 'amend'; page: number };
 
 /* ------------------------------------------------------------------ drawing the list */
@@ -95,8 +94,8 @@ export function renderList(d: PayDraft, token: string, view: View, connected: bo
     [
       ...(pages.length > 1 ? [`Page ${page + 1} of ${pages.length}`] : []),
       view.mode === 'amend'
-        ? '**Amend:** choose the payment to change, by its number, from the menu.'
-        : 'Check each line, then press **Pay**. A ⚠️ line is not paid until you **Amend** it (submitting it as it is says you have checked it). Nothing is paid until someone presses **Pay**.',
+        ? '**Change a payment:** choose it, by its number, from the menu.'
+        : 'Check each line, then press **Pay**. A ⚠️ line is not paid until you press **Change a payment** and save it (saving it as it is says you have checked it). Nothing is sent until you confirm.',
       ...(connected ? [] : ["⚠️ Paying isn't connected to Aeroconomy yet: **Pay** checks the list and stops. Nothing is sent."]),
       ...(withNote && note ? [note] : []),
     ].join('\n');
@@ -130,10 +129,11 @@ export function renderList(d: PayDraft, token: string, view: View, connected: bo
     rows.push(
       new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
         ...(pages.length > 1 ? [button(`payroll:pg:${token}:${page - 1}`, '◀', ButtonStyle.Secondary, page === 0), button(`payroll:pg:${token}:${page + 1}`, '▶', ButtonStyle.Secondary, page >= pages.length - 1)] : []),
-        button(`payroll:am:${token}:${page}`, 'Amend', ButtonStyle.Primary, d.lines.length === 0),
+        button(`payroll:am:${token}:${page}`, 'Change a payment', ButtonStyle.Primary, d.lines.length === 0),
+        button(`payroll:hist:${token}`, 'Payment history', ButtonStyle.Secondary),
       ),
       new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
-        button(`payroll:pay:${token}`, ready.length === 0 ? 'Nothing to pay' : `Pay ${ready.length} · ${dollarsText(totalCents)}`, ButtonStyle.Success, ready.length === 0),
+        button(`payroll:pay:${token}`, ready.length === 0 ? 'Nothing to pay' : `Pay ${ready.length} flight${ready.length === 1 ? '' : 's'} · ${dollarsText(totalCents)}`, ButtonStyle.Success, ready.length === 0),
         button(`payroll:no:${token}`, 'Cancel', ButtonStyle.Secondary),
       ),
     );
@@ -151,7 +151,7 @@ export function amendModal(token: string, l: PayLine, page: number): ModalBuilde
   const amount = l.out ? '0' : Number.isInteger(l.cents / 100) ? String(l.cents / 100) : (l.cents / 100).toFixed(2);
   return new ModalBuilder()
     .setCustomId(`payroll:save:${token}:${l.n}:${page}`)
-    .setTitle(truncate(`Amend payment ${l.n}: ${plainText(l.pilot)}`, 45))
+    .setTitle(truncate(`Change payment ${l.n}: ${plainText(l.pilot)}`, 45))
     .addComponents(
       input('account', 'Account number', l.account ?? '', 32, '9954-0000123'),
       input('amount', 'Amount in dollars (0 = leave it out)', amount, 14, '8131. Or 0 to leave it out of this run'),
@@ -165,7 +165,6 @@ interface Kept {
   token: string;
   panelId: number;
   askerId: string;
-  place: Place;
   createdAt: number;
   expiresAt: number;
   draft: PayDraft;
@@ -178,102 +177,61 @@ function loadList(ctx: BotContext, token: string | undefined): Kept | null {
   try {
     const draft = JSON.parse(row.body) as PayDraft;
     if (!draft || !Array.isArray(draft.lines)) return null;
-    return { token: row.token, panelId: row.panelId, askerId: row.askerId, place: row.place === 'dm' ? 'dm' : row.place === 'channel' ? 'channel' : 'here', createdAt: row.createdAt, expiresAt: row.expiresAt, draft };
+    return { token: row.token, panelId: row.panelId, askerId: row.askerId, createdAt: row.createdAt, expiresAt: row.expiresAt, draft };
   } catch {
     return null;
   }
 }
 
-const keep = (ctx: BotContext, k: Kept): void => ctx.store.savePayrollDraft({ token: k.token, panelId: k.panelId, askerId: k.askerId, place: k.place, body: JSON.stringify(k.draft), createdAt: k.createdAt, expiresAt: k.expiresAt });
+const keep = (ctx: BotContext, k: Kept): void => ctx.store.savePayrollDraft({ token: k.token, panelId: k.panelId, askerId: k.askerId, place: 'here', body: JSON.stringify(k.draft), createdAt: k.createdAt, expiresAt: k.expiresAt });
 
-/* ------------------------------------------------------------------ sending the list */
-
-/** What a list can be sent to: the bot's Discord client, for a list made on its own (nobody ran a command to get it). */
-export interface ListClient {
-  users: { fetch(id: string): Promise<{ send(payload: unknown): Promise<unknown> }> };
-  channels: { fetch(id: string): Promise<unknown> };
-}
-
-function whyNot(e: unknown, where: 'dm' | 'channel'): string {
-  if (where === 'dm' && isDmClosed(e)) return 'DMs from this server are closed';
-  if (where === 'channel' && isMissingAccess(e)) return "I'm missing access or permissions there";
-  return 'something went wrong, it is in my log';
-}
+/* ------------------------------------------------------------------ making a list to work on */
 
 /**
- * Send a list to be checked, where an admin chose for pay lists (`/payroll settings send-to`): to the admin who asked in the reply, to their
- * DMs, or to a channel. It never follows where profit previews go: the list holds bank account numbers, so it is posted in a channel only when
- * one was chosen for it. A list nobody asked for (the daily one) has no reply to go in, so "here" means the DMs of the admin who set payroll
- * up. If a DM or a channel does not work the list is tried in the next, more private place, so it is never lost. Older lists of the panel are
- * dropped. Returns where it went, or null if it could not be delivered anywhere.
+ * A fresh list for one person to check, ready to be shown to them alone. It holds bank account numbers, so it is never posted where others can read
+ * it. Older lists of the panel are dropped, so there is only ever one that can be paid from.
  */
-export async function sendList(
-  ctx: BotContext,
-  panel: Panel,
-  settings: PayrollSettings,
-  draft: PayDraft,
-  who: { askerId: string; interaction?: ChatInputCommandInteraction; client?: ListClient },
-): Promise<{ where: Place; token: string } | null> {
+export function openList(ctx: BotContext, panel: Panel, draft: PayDraft, askerId: string): ReturnType<typeof renderList> {
   const now = ctx.now();
-  const connected = ctx.payroll?.gateway.connected ?? false;
-  const roleId = panel.profitRoleId;
   ctx.store.clearPayrollDrafts(panel.id, now);
-  const make = (place: Place, note: string) => {
-    const token = randomBytes(6).toString('hex');
-    keep(ctx, { token, panelId: panel.id, askerId: who.askerId, place, createdAt: now, expiresAt: now + (place === 'here' ? HERE_TTL_MS : SENT_TTL_MS), draft });
-    return { token, message: renderList(draft, token, { mode: 'list', page: 0 }, connected, note) };
-  };
-  const interaction = who.interaction;
-  let want: Place = settings.sendTo;
-  if (want === 'channel' && !settings.channelId) want = interaction ? 'here' : 'dm';
-  if (!interaction && want === 'here') want = 'dm';
-  let instead = '';
+  const token = randomBytes(6).toString('hex');
+  keep(ctx, { token, panelId: panel.id, askerId, createdAt: now, expiresAt: now + LIST_TTL_MS, draft });
+  return renderList(draft, token, { mode: 'list', page: 0 }, ctx.payroll?.gateway.connected ?? false);
+}
 
-  if (want === 'channel') {
-    const channelId = settings.channelId as string;
-    const press = roleId ? `<@${who.askerId}> or anyone with <@&${roleId}> can press **Pay**.` : `Only <@${who.askerId}> can press **Pay**.`;
-    const { token, message } = make('channel', press);
-    try {
-      const channel = (interaction ? await interaction.guild?.channels.fetch(channelId).catch(() => null) : await who.client?.channels.fetch(channelId).catch(() => null)) as { isSendable?(): boolean; send(p: unknown): Promise<{ id: string }> } | null | undefined;
-      if (!channel || !channel.isSendable?.()) throw new UserError("I can't post in that channel any more");
-      const sent = await channel.send(message);
-      if (interaction) {
-        await interaction.editReply({ content: `📣 I posted the pay list in <#${channelId}> (https://discord.com/channels/${panel.guildId}/${channelId}/${sent.id}). Nothing is paid until someone who may presses **Pay** there${roleId ? `: you, or a member of <@&${roleId}>` : ''}.`, allowedMentions: noPings });
-      }
-      return { where: 'channel', token };
-    } catch (e) {
-      ctx.store.deletePayrollDraft(token);
-      if (!(e instanceof UserError)) ctx.log.warn(`Could not post the pay list in ${channelId}`, e);
-      instead = `⚠️ I couldn't post it in <#${channelId}> (${e instanceof UserError ? e.message : whyNot(e, 'channel')}), so it is ${interaction ? 'here instead, for you alone' : 'in your DMs instead'}.`;
-      want = interaction ? 'here' : 'dm';
-    }
-  }
-  if (want === 'dm') {
-    const { token, message } = make('dm', instead);
-    try {
-      const user = interaction ? interaction.user : await who.client?.users.fetch(who.askerId);
-      if (!user) throw new UserError('nobody to send it to');
-      await user.send(message);
-      if (interaction) await interaction.editReply({ content: '📬 I sent the pay list to your DMs. Nothing is paid until you press **Pay** there.', allowedMentions: noPings });
-      return { where: 'dm', token };
-    } catch (e) {
-      ctx.store.deletePayrollDraft(token);
-      if (!isDmClosed(e) && !(e instanceof UserError)) ctx.log.warn('Could not DM the pay list', e);
-      if (!interaction) {
-        ctx.log.warn(`The pay list for ${panel.airlineName} could not be delivered: ${whyNot(e, 'dm')}`);
-        return null;
-      }
-      instead = `${instead ? `${instead}\n` : ''}⚠️ I couldn't send it to your DMs (${whyNot(e, 'dm')}), so it is here instead.`;
-    }
-  }
-  const { token, message } = make('here', instead);
-  await (interaction as ChatInputCommandInteraction).editReply(message);
-  return { where: 'here', token };
+/** The latest payments the bot has made or tried for a panel, in words. */
+export function historyText(ctx: BotContext, panel: Panel): string {
+  const rows = ctx.store.listLedger(panel.id, 12);
+  if (rows.length === 0) return `💷 **${plainText(panel.airlineName)}**: no payment has been made or tried yet.`;
+  const mark = { paid: '✅ paid', failed: '❌ refused', sending: '⛔ no answer' } as const;
+  return [
+    `💷 **${plainText(panel.airlineName)}**: the latest payments`,
+    ...rows.map((r) => `• ${mark[r.status]} · ${plainText(truncate(r.pilot, 30))} · ${dollarsText(r.cents)} · \`${r.uniqueId}\` · ${ts(r.updatedAt, 'f')}${r.status !== 'paid' && r.detail ? ` · ${truncate(r.detail, 80)}` : ''}`),
+  ].join('\n');
+}
+
+/** The question asked before any money moves. */
+function confirmPay(ctx: BotContext, token: string, draft: PayDraft): { content: string; components: ActionRowBuilder<MessageActionRowComponentBuilder>[]; allowedMentions: typeof noPings } {
+  const { ready, totalCents } = summarise(draft.lines);
+  return {
+    content: [
+      `💷 **Send ${dollarsText(totalCents)} for ${ready.length} flight${ready.length === 1 ? '' : 's'}?** (${plainText(truncate(draft.airline, 60))})`,
+      `The money comes from account \`${draft.sourceAccount}\`.`,
+      'The bot cannot take a payment back once it is sent.',
+    ].join('\n'),
+    components: [
+      new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+        new ButtonBuilder().setCustomId(`payroll:yes:${token}`).setLabel('Yes, send the money').setStyle(ButtonStyle.Danger),
+        new ButtonBuilder().setCustomId(`payroll:bk:${token}:0`).setLabel('Go back').setStyle(ButtonStyle.Secondary),
+      ),
+    ],
+    allowedMentions: noPings,
+  };
 }
 
 /* ------------------------------------------------------------------ pressing the buttons */
 
-const GONE = 'That pay list has expired, was replaced by a newer one, or was already used. Nothing was paid. `/payroll run` makes a fresh one.';
+const GONE = 'That pay list has expired, was replaced by a newer one, or was already used. Nothing was paid. Choose **Pay pilots** again to make a fresh one.';
 
 type Pressed = ButtonInteraction | StringSelectMenuInteraction | ModalSubmitInteraction;
 
@@ -321,7 +279,7 @@ export function outcomeText(o: PayOutcome, by: string, now: number): string {
   const who = (l: PayLine) => `${l.n} · ${plainText(truncate(l.pilot, 30))}`;
   // The four sections, in the order they are shown. Each has its heading and the line for every payment in it.
   const sections = [
-    { key: 'paid', head: `✅ Paid **${o.paid.length}** payment${o.paid.length === 1 ? '' : 's'}, **${money(total)}**, at ${ts(now, 't')}.`, items: o.paid.map((l) => `• ${who(l)} · ${money(l.cents)} · \`${l.uniqueId}\``), always: true },
+    { key: 'paid', head: o.paid.length === 0 ? `⚠️ **No payment is confirmed as paid** (${ts(now, 't')}).` : `✅ Paid **${o.paid.length}** payment${o.paid.length === 1 ? '' : 's'}, **${money(total)}**, at ${ts(now, 't')}.`, items: o.paid.map((l) => `• ${who(l)} · ${money(l.cents)} · \`${l.uniqueId}\``), always: true },
     { key: 'failed', head: `❌ **${o.failed.length}** refused by the bank, so nothing was sent for ${o.failed.length === 1 ? 'it' : 'them'}. ${o.failed.length === 1 ? 'It' : 'They'} will be on the next list:`, items: o.failed.map((f) => `• ${who(f.line)} · ${truncate(f.reason, 100)}`), always: false },
     { key: 'skipped', head: `⏭️ **${o.skipped.length}** left unpaid because the sheet changed since the list was made. ${o.skipped.length === 1 ? 'It comes' : 'They come'} up again on the next list if still due:`, items: o.skipped.map((s) => `• ${who(s.line)} · ${SKIP_TEXT[s.reason]}`), always: false },
     { key: 'unconfirmed', head: `⛔ **${o.unconfirmed.length}** got no answer from the bank, so nobody knows if the money moved. Check ${o.unconfirmed.length === 1 ? 'it' : 'them'} at the bank before anything else is done about ${o.unconfirmed.length === 1 ? 'it' : 'them'}:`, items: o.unconfirmed.map((l) => `• ${who(l)} · ${money(l.cents)} · \`${l.uniqueId}\``), always: false },
@@ -330,7 +288,7 @@ export function outcomeText(o: PayOutcome, by: string, now: number): string {
   const held = o.held.length > 0 ? `⏸️ **${o.held.length}** more were not tried, because of that. They come up again on the next list.` : '';
   // Every heading is always shown. What is left of the message is shared out between the payments in the order that matters most: a payment
   // with no answer first, then a refusal, then one left out, and last the ones that went through.
-  const MORE = 22;
+  const MORE = 70;
   let used = sections.reduce((sum, s) => sum + s.head.length + 1, 0) + (held ? held.length + 1 : 0) + (ticks ? ticks.length + 1 : 0) + (by ? by.length + 1 : 0);
   const shown = new Map<string, number>();
   for (const key of ['unconfirmed', 'failed', 'skipped', 'paid']) {
@@ -349,7 +307,8 @@ export function outcomeText(o: PayOutcome, by: string, now: number): string {
   for (const s of sections) {
     const n = shown.get(s.key) ?? 0;
     lines.push(s.head, ...s.items.slice(0, n));
-    if (n < s.items.length) lines.push(`…and ${s.items.length - n} more.`);
+    // "…and 277 more" after no lines at all reads as though some had been lost.
+    if (n < s.items.length) lines.push(n > 0 ? `…and ${s.items.length - n} more.` : '(No room to list them here.)');
   }
   if (ticks) lines.push(ticks);
   if (held) lines.push(held);
@@ -357,7 +316,7 @@ export function outcomeText(o: PayOutcome, by: string, now: number): string {
   return lines.join('\n');
 }
 
-/** The buttons, menu and forms of a pay list. Only the admin the list belongs to, or a member of the role chosen for it, can work on it. */
+/** The buttons, menu and forms of a pay list. Only someone allowed to pay pilots of that airline can work on it. */
 export const payrollHandler: ComponentHandler = {
   prefix: 'payroll',
   async handle(ctx, interaction) {
@@ -369,10 +328,9 @@ export const payrollHandler: ComponentHandler = {
       else await (interaction as ButtonInteraction).update({ content: GONE, components: [], allowedMentions: noPings });
       return;
     }
-    // The role is read now and not when the list was made, so changing it takes effect on lists that are already up.
-    const roleId = panel.profitRoleId;
-    if (!(await mayConfirm(interaction, { userId: kept.askerId, guildId: panel.guildId }, roleId))) {
-      await refuse(interaction, `Only the admin who set up paying${roleId ? `, or a member of <@&${roleId}>,` : ''} can work on this list.`);
+    // Read now and not when the list was made, so unticking a box takes effect on lists that are already open.
+    if (!(await mayConfirm(ctx, interaction, { userId: kept.askerId, guildId: panel.guildId, panelId: panel.id }, 'pay'))) {
+      await refuse(interaction, `You aren't allowed to pay ${plainText(truncate(panel.airlineName, 60))}'s pilots.`);
       return;
     }
     const connected = ctx.payroll?.gateway.connected ?? false;
@@ -414,21 +372,25 @@ export const payrollHandler: ComponentHandler = {
         if (!done.ok) throw new UserError(done.error);
         kept.draft = { ...kept.draft, lines: done.lines };
         keep(ctx, kept);
-        await showOn(interaction, draw({ mode: 'list', page: pageOfLine(done.lines, n) }, `✏️ Payment ${n} amended.`));
+        await showOn(interaction, draw({ mode: 'list', page: pageOfLine(done.lines, n) }, `✏️ Payment ${n} changed.`));
         return;
       }
 
       case 'no': {
         if (!ctx.store.deletePayrollDraft(kept.token)) {
-          await refuse(interaction, 'Someone else pressed this a moment ago.');
+          await refuse(interaction, 'This list was already used.');
           return;
         }
-        const by = kept.place === 'channel' ? ` Pressed by <@${interaction.user.id}>.` : '';
-        await (interaction as ButtonInteraction).update({ content: `Cancelled. No payments were made. The same flights will be on the next list.${by}`, components: [], allowedMentions: noPings });
+        await (interaction as ButtonInteraction).update({ content: 'Cancelled. No payments were made. The same flights will be on the next list.', components: [], allowedMentions: noPings });
         return;
       }
 
-      case 'pay': {
+      case 'hist':
+        await refuse(interaction, historyText(ctx, panel));
+        return;
+
+      case 'pay':
+      case 'yes': {
         const payroll = ctx.payroll;
         const { ready, totalCents } = summarise(kept.draft.lines);
         if (!payroll || !payroll.gateway.connected) {
@@ -439,21 +401,25 @@ export const payrollHandler: ComponentHandler = {
           await refuse(interaction, 'There is nothing ready to pay on this list.');
           return;
         }
+        // The first press asks; only "Yes, send the money" sends.
+        if (way === 'pay') {
+          await showOn(interaction, confirmPay(ctx, kept.token, kept.draft));
+          return;
+        }
         const settings = ctx.store.getPayrollSettings(panel.id);
         if (!settings) {
           await refuse(interaction, 'Paying is not set up for this airline any more.');
           return;
         }
-        // Nothing is awaited between the permission check and taking the list away, so when two people press at once only one of them gets it.
+        // Nothing is awaited between the permission check and taking the list away, so pressing twice at once pays once.
         if (!ctx.store.deletePayrollDraft(kept.token)) {
-          await refuse(interaction, 'Someone else pressed this a moment ago, so nothing more was paid.');
+          await refuse(interaction, 'This was pressed a moment ago, so nothing more was paid.');
           return;
         }
-        const by = kept.place === 'channel' ? `Pressed by <@${interaction.user.id}>.` : '';
-        await (interaction as ButtonInteraction).deferUpdate();
+        await answerOrPutBack(() => (interaction as ButtonInteraction).deferUpdate(), () => keep(ctx, kept));
         try {
           const outcome = await payroll.pay(panel, settings, kept.draft.lines);
-          await (interaction as ButtonInteraction).editReply({ content: outcomeText(outcome, by, ctx.now()), components: [], allowedMentions: noPings });
+          await (interaction as ButtonInteraction).editReply({ content: outcomeText(outcome, '', ctx.now()), components: [], allowedMentions: noPings });
         } catch (e) {
           if (!(e instanceof PayrollError)) throw e;
           // Nothing was sent: the list goes back as it was, so it can be tried again.
@@ -466,13 +432,24 @@ export const payrollHandler: ComponentHandler = {
   },
 };
 
-/* ------------------------------------------------------------------ the daily list */
+/* ------------------------------------------------------------------ the daily notice */
 
-/** Once a day, at the time an admin chose, makes the list of what is due and sends it to be checked. Nothing is ever paid by this. */
+/** What a notice is posted with: the bot's Discord client. */
+export interface NoticeClient {
+  users: { fetch(id: string): Promise<{ send(payload: unknown): Promise<unknown> }> };
+  channels: { fetch(id: string): Promise<unknown> };
+  guilds: { fetch(id: string): Promise<{ ownerId: string }> };
+}
+
+/**
+ * Once a day, at the time chosen, looks at what is due and, if anything is, says so where the people who pay can act on it: in each menu channel
+ * ticked for paying that airline, pinging its role. The notice holds no names, amounts or account numbers. With no such channel the server's owner
+ * is told in a private message. Nothing is ever paid by this.
+ */
 export class PayrollDaily {
   constructor(
     private readonly ctx: BotContext,
-    private readonly client: ListClient,
+    private readonly client: NoticeClient,
   ) {}
 
   async run(): Promise<void> {
@@ -483,7 +460,7 @@ export class PayrollDaily {
       const now = ctx.now();
       if (!payroll.isDue(settings, now)) continue;
       const panel = ctx.store.getPanel(settings.panelId);
-      if (!panel || !settings.ownerId) continue;
+      if (!panel) continue;
       try {
         const draft = await payroll.prepare(panel, settings);
         if (draft.lines.length === 0) {
@@ -491,8 +468,9 @@ export class PayrollDaily {
           payroll.noteRan(panel.id, now);
           continue;
         }
-        const sent = await sendList(ctx, panel, settings, draft, { askerId: settings.ownerId, client: this.client });
-        if (sent) payroll.noteRan(panel.id, now);
+        const count = draft.lines.length;
+        const text = `💷 **A pay list is ready for ${plainText(panel.airlineName)}**: ${count} flight${count === 1 ? ' is' : 's are'} waiting to be paid. Choose **Pay pilots** from the menu to check it. Nothing has been paid.`;
+        if (await this.tell(panel, text)) payroll.noteRan(panel.id, now);
         else payroll.noteTried(panel.id, now);
       } catch (e) {
         payroll.noteTried(panel.id, now);
@@ -506,14 +484,47 @@ export class PayrollDaily {
         const today = String(Math.floor(now / 86_400_000));
         if (ctx.store.getKv(told) !== today) {
           ctx.store.setKv(told, today);
-          try {
-            const user = await this.client.users.fetch(settings.ownerId);
-            await user.send({ content: `💷 I couldn't make today's pay list for **${plainText(panel.airlineName)}**: ${e.message}\nI will try again in a while.`, allowedMentions: noPings });
-          } catch {
-            /* DMs closed: it is in the log */
-          }
+          await this.tell(panel, `💷 I couldn't make today's pay list for **${plainText(panel.airlineName)}**: ${e.message}\nI will try again in a while.`);
         }
       }
+    }
+  }
+
+  /** Post to every menu channel that pays this airline, or else tell the server's owner. True if anybody was told. */
+  private async tell(panel: Panel, text: string): Promise<boolean> {
+    const { ctx } = this;
+    const channels = new Map<string, string[]>();
+    for (const a of ctx.store.listRoleAccess(panel.guildId)) {
+      if (!a.channelId || !a.tasks.includes('pay') || !a.panelIds.includes(panel.id)) continue;
+      const roles = channels.get(a.channelId) ?? [];
+      if (a.roleId !== null) roles.push(a.roleId);
+      channels.set(a.channelId, roles);
+    }
+    let told = false;
+    const paying = rolesFor(ctx.store, panel.guildId, 'pay', panel.id);
+    for (const [channelId, roles] of channels) {
+      // The owner's own channel is not posted to as well when a role is already being told, unless it shares their channel.
+      if (roles.length === 0 && paying.length > 0 && [...channels.values()].some((r) => r.length > 0)) continue;
+      try {
+        const channel = (await this.client.channels.fetch(channelId)) as { send(p: unknown): Promise<unknown> } | null;
+        if (!channel) continue;
+        const ownerId = roles.length === 0 ? (await this.client.guilds.fetch(panel.guildId)).ownerId : null;
+        const ping = roles.length > 0 ? roles.map((r) => `<@&${r}>`).join(' ') : `<@${ownerId}>`;
+        await channel.send({ content: `${ping} ${text}`, allowedMentions: roles.length > 0 ? { parse: [], roles } : { parse: [], users: [ownerId as string] } });
+        told = true;
+      } catch (e) {
+        ctx.log.warn(`Could not post the pay notice for ${panel.airlineName}`, e);
+      }
+    }
+    if (told) return true;
+    try {
+      const guild = await this.client.guilds.fetch(panel.guildId);
+      const user = await this.client.users.fetch(guild.ownerId);
+      await user.send({ content: text.replace('from the menu', 'from your task menu (set one up on the settings page, under Who can do what)'), allowedMentions: noPings });
+      return true;
+    } catch (e) {
+      ctx.log.warn(`The pay notice for ${panel.airlineName} could not be delivered`, e);
+      return false;
     }
   }
 }

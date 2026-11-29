@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { readTextCapped } from '../util/http.js';
 import { silentLogger, type Logger } from '../util/log.js';
+import { since } from '../util/clock.js';
 
 /**
  * AeroDAQ is Aeroconomy's in-game market: a pretend stock market for aviation companies, and fuel prices
@@ -196,7 +197,7 @@ export class AeroDaqClient {
   /** Every company on the market. Answers up to a minute old are reused. */
   market(): Promise<Stock[]> {
     const cached = this.market_;
-    if (cached && this.now() - cached.at < MARKET_TTL_MS) return Promise.resolve(cached.stocks);
+    if (cached && since(cached.at, this.now()) < MARKET_TTL_MS) return Promise.resolve(cached.stocks);
     if (this.marketInFlight) return this.marketInFlight;
     this.marketInFlight = this.get('/market')
       .then((body) => {
@@ -217,7 +218,7 @@ export class AeroDaqClient {
   fuel(icao: string): Promise<AirportFuel | null> {
     if (normalizeIcao(icao) !== icao) return Promise.reject(new Error(`Not an airport code: ${icao}`));
     const cached = this.fuel_.get(icao);
-    if (cached && this.now() - cached.at < FUEL_TTL_MS) return Promise.resolve(cached.value);
+    if (cached && since(cached.at, this.now()) < FUEL_TTL_MS) return Promise.resolve(cached.value);
     const running = this.fuelInFlight.get(icao);
     if (running) return running;
     const p = this.get(`/airports/${icao}/fuel`)

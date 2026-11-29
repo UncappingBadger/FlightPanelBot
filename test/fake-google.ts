@@ -78,6 +78,8 @@ export class FakeGoogle {
   failFormatChange = false;
   /** Runs once, just before the next values read answers (to simulate the sheet changing under the bot). */
   beforeNextRead: (() => void) | null = null;
+  /** Runs once, just before the next write is applied: someone editing the sheet in the moment between the bot reading it and writing to it. */
+  beforeNextWrite: (() => void) | null = null;
 
   constructor(private readonly publicKey: KeyObject) {}
 
@@ -181,6 +183,9 @@ export class FakeGoogle {
     }
     if (method === 'POST' && rest.endsWith('/values:batchUpdate')) {
       if (this.mode === 'view-only') return this.json(403, { error: { message: 'The caller does not have permission' } });
+      const hook = this.beforeNextWrite;
+      this.beforeNextWrite = null; // cleared first, so that the hook can set the next one
+      hook?.();
       this.writes.push(body);
       for (const item of body.data as Array<{ range: string; values: unknown[][] }>) {
         const m = /^'((?:[^']|'')*)'!([A-Z]+)(\d+)$/.exec(item.range);

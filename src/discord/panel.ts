@@ -11,7 +11,7 @@ import { discordErrorCode, isDmClosed, isMissingAccess, isUnknownMessage } from 
 import { availableFor } from '../services/availability.js';
 import { flightState, renderGridPanel, type GridFlight } from './gridUi.js';
 import { avatarIdsOf, defaultAvatar, listRows, noPings, panelRows, renderListParts, renderPanelParts, renderReminder, stampFiles, usesStamp, type Avatar } from './ui.js';
-import { appNow, realMs } from '../util/clock.js';
+import { appNow, realMs, since } from '../util/clock.js';
 
 /** What one message of a panel (or of a pilot's list) says and carries. */
 interface Payload {
@@ -437,7 +437,9 @@ export class PanelService {
     let looked: Awaited<ReturnType<typeof lookUpMessages>> | null = null;
     if ('messages' in channel && ids.length === payloads.length) {
       // One request for the channel's latest messages answers for the whole panel (see `lookUpMessages`), not a round trip to Discord for each message.
-      const existing = (looked = await lookUpMessages(channel.messages, ids));
+      // Strictly: a message the bot may not look at just now (a permission taken away, Discord not answering) is not a deleted one. Taken for
+      // deleted, the panel would be forgotten and posted a second time, leaving the first behind for good.
+      const existing = (looked = await lookUpMessages(channel.messages, ids, true));
       if (existing.every((m) => m && m.editable)) {
         try {
           for (let i = 0; i < payloads.length; i++) {
@@ -460,7 +462,9 @@ export class PanelService {
     // Otherwise start afresh so the messages stay in order. The old ones are looked up with one request and taken away together, not one after another
     // (a panel of fifteen messages that had to be posted again on the day's change took thirty requests, one at a time, before anything new appeared).
     if ('messages' in channel && ids.length > 0) {
-      const old = looked ?? (await lookUpMessages(channel.messages, ids));
+      // Not where the new ones could not be posted: the panel that is there would be taken away and nothing put in its place.
+      if (!this.canPost(channel)) throw Object.assign(new Error('Missing Permissions'), { code: 50013 });
+      const old = looked ?? (await lookUpMessages(channel.messages, ids, true));
       await Promise.all(old.map((m) => (m && m.deletable ? m.delete().catch(() => undefined) : undefined)));
     }
     save([]);
@@ -482,6 +486,14 @@ export class PanelService {
   }
 
   /** Whether the bot may attach files where it posts (true when that cannot be told). */
+  /** Whether a panel can be posted in this channel, as far as the bot knows its own permissions there. */
+  private canPost(channel: SendableChannels): boolean {
+    const me = 'guild' in channel ? channel.guild?.members?.me : null;
+    if (!me || !('permissionsFor' in channel)) return true;
+    const perms = channel.permissionsFor(me);
+    return perms ? [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks].every((p) => perms.has(p)) : true;
+  }
+
   private canAttachFiles(channel: SendableChannels): boolean {
     const me = 'guild' in channel ? channel.guild?.members?.me : null;
     if (!me || !('permissionsFor' in channel)) return true;
@@ -812,7 +824,7 @@ export class PanelService {
     if (!this.client) return true;
     const key = `${panel.id}:${discordId}`;
     const last = this.entitledAt.get(key);
-    if (last !== undefined && this.now() - last < ENTITLED_RECHECK_MS) return true;
+    if (last !== undefined && since(last, this.now()) < ENTITLED_RECHECK_MS) return true;
     try {
       const guild = await this.client.guilds.fetch(panel.guildId);
       const member = await guild.members.fetch({ user: discordId, force: true }); // not the copy held from before: it would never learn they had left or lost the channel

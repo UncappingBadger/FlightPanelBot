@@ -250,13 +250,14 @@ describe('who the managers are', () => {
     assert.deepEqual(managerRoles(h.store, h.panel), []);
   });
 
-  it('is the roles that can run /setup refresh and the role that can write profits, each once', () => {
-    h.store.addRefreshRole(h.panel.guildId, MANAGER_1, NOW);
-    h.store.addRefreshRole(h.panel.guildId, MANAGER_2, NOW);
-    h.store.updatePanel(h.panel.id, { profitRoleId: MANAGER_2 });
-    assert.deepEqual(managerRoles(h.store, h.store.getPanel(h.panel.id)!), [MANAGER_1, MANAGER_2]);
-    h.store.updatePanel(h.panel.id, { profitRoleId: '820000000000000003' });
-    assert.deepEqual(managerRoles(h.store, h.store.getPanel(h.panel.id)!), [MANAGER_1, MANAGER_2, '820000000000000003']);
+  it('is the roles ticked to receive hard landing reports for that airline, and no others', () => {
+    const save = (roleId: string, tasks: Array<'pay' | 'reports'>, panelIds = [h.panel.id]) => h.store.saveRoleAccess({ guildId: h.panel.guildId, roleId, channelId: null, panelIds, tasks, now: NOW });
+    save(MANAGER_1, ['reports']);
+    save(MANAGER_2, ['pay']);
+    save('820000000000000003', ['reports'], []);
+    assert.deepEqual(managerRoles(h.store, h.panel), [MANAGER_1]);
+    save(MANAGER_2, ['pay', 'reports']);
+    assert.deepEqual(managerRoles(h.store, h.panel).sort(), [MANAGER_1, MANAGER_2].sort());
   });
 });
 
@@ -846,10 +847,10 @@ describe('finding an airline\'s managers in Discord', () => {
 
 describe('the roles the server owner set, and who is sent the safety reports', () => {
   const OWNER = '555';
-  const REFRESHER = '1001'; // holds a /setup refresh-roles role
+  const REFRESHER = '1001'; // holds a role ticked for reports
   const PROFIT_ROLE = '820000000000000003';
-  const PROFITER = '1002'; // holds the /setup profit role only
-  const BYSTANDER = '1003'; // holds no manager role
+  const PROFITER = '1002'; // holds another ticked role
+  const BYSTANDER = '1003'; // holds no ticked role
   let h: Harness;
   let sent: Array<{ to: string; content: string }>;
   let listFails: boolean;
@@ -895,6 +896,8 @@ describe('the roles the server owner set, and who is sent the safety reports', (
     landingRate: -452,
   });
   const panel = () => h.store.getPanel(h.panel.id)!;
+  /** Tick "Receive hard landing reports" for a role, as the settings page does. */
+  const tick = (roleId: string) => h.store.saveRoleAccess({ guildId: SERVER, roleId, channelId: null, panelIds: [h.panel.id], tasks: ['reports'], now: NOW });
   const reports = () => sent.filter((s) => /Safety violation/.test(s.content)).map((s) => s.to);
 
   beforeEach(async () => {
@@ -908,21 +911,21 @@ describe('the roles the server owner set, and who is sent the safety reports', (
   });
   afterEach(() => h.close());
 
-  it('sends a Tier 1 or Tier 2 report to the members of the /setup refresh-roles role', async () => {
-    h.store.addRefreshRole(SERVER, MANAGER_1, NOW);
+  it('sends a Tier 1 or Tier 2 report to the members of a role ticked to receive them', async () => {
+    tick(MANAGER_1);
     await svc.check(panel(), [hard(7_000_001)]);
     assert.deepEqual(reports(), [REFRESHER], 'the role holder, and not the owner, a bystander or a bot');
   });
 
-  it('sends it to every refresh role, and to the profit role as well', async () => {
-    h.store.addRefreshRole(SERVER, MANAGER_1, NOW);
-    h.store.updatePanel(h.panel.id, { profitRoleId: PROFIT_ROLE });
+  it('sends it to every ticked role', async () => {
+    tick(MANAGER_1);
+    tick(PROFIT_ROLE);
     await svc.check(panel(), [hard(7_000_002)]);
     assert.deepEqual(reports().sort(), [REFRESHER, PROFITER].sort());
   });
 
   it('tells the left-unfilled flights to the same people', async () => {
-    h.store.addRefreshRole(SERVER, MANAGER_1, NOW);
+    tick(MANAGER_1);
     const sentTo: string[] = [];
     const told = await tellDoubts(
       { store: h.store, send: async (id) => (sentTo.push(id), true), managers: managersLookup(h.store, (g, r) => notifier.managerIds(g, r)), now: () => h.clock.now, log: silentLogger },
@@ -937,14 +940,14 @@ describe('the roles the server owner set, and who is sent the safety reports', (
     await svc.check(panel(), [hard(7_000_003)]);
     assert.deepEqual(reports(), [OWNER], 'no role set');
     sent = [];
-    h.store.addRefreshRole(SERVER, '810000000000000099', NOW); // a role nobody has
+    tick('810000000000000099'); // a role nobody has
     build();
     await svc.check(panel(), [hard(7_000_004)]);
     assert.deepEqual(reports(), [OWNER], 'nobody holds the role');
   });
 
   it("goes to the server owner alone when the member list can't be read, and finds the role holders once it can", async () => {
-    h.store.addRefreshRole(SERVER, MANAGER_1, NOW);
+    tick(MANAGER_1);
     listFails = true;
     build();
     await svc.check(panel(), [hard(7_000_005)]);
@@ -957,7 +960,7 @@ describe('the roles the server owner set, and who is sent the safety reports', (
   });
 
   it('says whether the roles could be looked up, and keeps a list that could not be read for a minute only', async () => {
-    h.store.addRefreshRole(SERVER, MANAGER_1, NOW);
+    tick(MANAGER_1);
     listFails = true;
     build();
     assert.deepEqual(await notifier.managerCheck(SERVER, [MANAGER_1]), { ids: [OWNER], found: 0, readable: false });

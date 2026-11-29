@@ -37,7 +37,8 @@ export class HourlySlot {
 
   /** Whether something last done at `lastAt` (null: never) has not been done in the slot `now` is in. */
   due(lastAt: number | null, now: number): boolean {
-    return lastAt === null || lastAt < this.start(now);
+    // Done "later than now" means the PC's clock has been put back since: waiting for it to catch up would stop the checks for that long.
+    return lastAt === null || lastAt < this.start(now) || lastAt > now + 5 * 60_000;
   }
 
   /** How many whole slots lie between the slot `lastAt` was in and the one `now` is in. */

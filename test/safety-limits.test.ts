@@ -204,7 +204,7 @@ describe('the fleet of an airline', () => {
     h.store.upsertFshubFlights(h.panel.id, [{ flightId: 1, pilotId: 1, pilotName: 'x', dep: 'EGLL', arr: 'EGKK', departedAt: NOW - HOUR, arrivedAt: NOW, aircraftIcao: 'C172', aircraftName: null, scheduleStatus: null }]);
     ownedError = new AeroconomyError('Aeroconomy is down.', 503);
     const fleet = await readFleet(deps(), h.store.getPanel(h.panel.id)!, true);
-    assert.match(fleet.problem ?? '', /would not list the airline's aircraft \(Aeroconomy is down\.\)/);
+    assert.match(fleet.problem ?? '', /would not list the airline's aircraft \(Aeroconomy is down\)\./);
     assert.deepEqual(fleet.entries.map((e) => e.code), ['C172']);
     live = null;
     const none = await readFleet(deps(), h.store.getPanel(h.panel.id)!, true);

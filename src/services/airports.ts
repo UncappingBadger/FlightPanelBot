@@ -3,6 +3,7 @@ import { parseCsv } from '../jobs/import.js';
 import { readTextCapped } from '../util/http.js';
 import { DEBUG_BUILD, dbg } from '../util/debugBuild.js';
 import { silentLogger, type Logger } from '../util/log.js';
+import { since } from '../util/clock.js';
 
 /**
  * Where airports are, for working out a distance. The positions come from OurAirports (https://ourairports.com), whose data is
@@ -89,7 +90,7 @@ export class AirportDirectory {
   private mayRead(): { read: boolean; why: string } {
     const now = this.now();
     const failed = Number(this.store.getKv(KV_FAILED) ?? 0);
-    if (failed > 0 && now - failed < RETRY_AFTER_FAILURE_MS) return { read: false, why: `the last download failed ${Math.round((now - failed) / 60_000)} minute(s) ago and it waits an hour` };
+    if (failed > 0 && since(failed, now) < RETRY_AFTER_FAILURE_MS) return { read: false, why: `the last download failed ${Math.round((now - failed) / 60_000)} minute(s) ago and it waits an hour` };
     const fetched = Number(this.store.getKv(KV_FETCHED) ?? 0);
     if (!(fetched > 0)) return { read: true, why: 'the list has never been read' };
     const age = now - fetched;

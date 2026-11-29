@@ -353,6 +353,36 @@ describe('PanelService', () => {
   });
 
   describe('telling a permissions problem from other failures', () => {
+    it('a message the bot may not look at just now is not taken for a deleted one: no second copy when access returns', async () => {
+      h.jobs.sync(pid(), [sj('a', 'EGLL-EGKK')]);
+      await d.panels.refresh(pid());
+      const ids = h.store.getPanel(pid())!.messageIds;
+      const ch = channel();
+      const fetch = ch.messages.fetch;
+      for (const code of [50001, 50013]) {
+        ch.messages.fetch = async () => {
+          throw Object.assign(new Error('Missing Access'), { code });
+        };
+        assert.equal(await d.panels.refresh(pid()), 'no-access', String(code));
+        assert.deepEqual(h.store.getPanel(pid())!.messageIds, ids, 'the panel it has is not forgotten');
+      }
+      ch.messages.fetch = fetch;
+      assert.equal(await d.panels.refresh(pid()), 'updated');
+      assert.equal(ch.live.length, 2, 'still one panel');
+    });
+
+    it('a panel that has to be posted again is left standing where the bot may not post', async () => {
+      h.jobs.sync(pid(), [sj('a', 'EGLL-EGKK')]);
+      await d.panels.refresh(pid());
+      const ch = channel();
+      const [first] = ch.live;
+      ch.deleteMessage(first!.id); // one of the two is gone, so the panel must be posted afresh
+      const before = ch.live.map((m) => m.id);
+      ch.hiddenFrom.add('the-bot');
+      assert.equal(await d.panels.refresh(pid()), 'no-access');
+      assert.deepEqual(ch.live.map((m) => m.id), before, 'what was left is still there');
+    });
+
     it('a Discord "missing permissions" error is no-access', async () => {
       h.jobs.sync(pid(), [sj('a', 'EGLL-EGKK')]);
       const ch = channel();
@@ -496,7 +526,7 @@ describe('Notifier', () => {
     h.jobs.reserve(id, [1], USER_A);
     h.jobs.adminRelease(h.store.getPanel(h.panel.id)!, 'TST-001', 1);
     await settle();
-    assert.match(alice.lastText, /leg 1.*released by a server admin/);
+    assert.match(alice.lastText, /leg 1.*released by your airline's management/);
   });
 
   it('does not fail when the person has DMs closed or cannot be found', async () => {

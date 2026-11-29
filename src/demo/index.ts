@@ -24,6 +24,7 @@ async function main(): Promise<void> {
   console.log('==================== DEMO MODE ====================');
   console.log(' Real Discord, FICTIONAL flights.');
   console.log(' Exception: /setup sheet link:<Google Sheet> reads a real, publicly shared schedule sheet.');
+  console.log(' (The /setup command exists only in the demo: the app uses its settings page and task menus.)');
   console.log(' Flights  : generated, with new ones arriving on the 24-hour refresh');
   console.log(` Database : ${DEMO_DB} (wiped on each start)`);
   console.log(' Try it   : /setup panel-add airline:Demo Air channel:#your-channel');

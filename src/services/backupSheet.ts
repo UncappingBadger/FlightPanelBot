@@ -3,7 +3,8 @@ import { sheetNameOf } from './pilotNames.js';
 import { WriteBackError, type SheetWriteBack } from './writeback.js';
 import type { JobListener } from './events.js';
 import { silentLogger, type Logger } from '../util/log.js';
-import { appNow } from '../util/clock.js';
+import { worthRetrying, type SheetRetries } from './sheetRetries.js';
+import { appNow, since } from '../util/clock.js';
 
 /**
  * Takes a backup pilot's name off the airline's sheet when their spot ends. A backup's name is put in the flight's *Backup Pilot* cell when
@@ -11,7 +12,7 @@ import { appNow } from '../util/clock.js';
  * admin or dropped from the schedule (a dropped flight's row is simply gone, which is not a problem). Only the name the bot wrote is ever
  * removed, and only while it is still in the cell; anything else is left for the airline. Best effort: a failure is logged and nothing more.
  */
-export function backupSheetCleaner(d: { store: Store; writeback: Pick<SheetWriteBack, 'enabledFor' | 'unclaimBackup'> | null; logger?: Logger }): JobListener {
+export function backupSheetCleaner(d: { store: Store; writeback: Pick<SheetWriteBack, 'enabledFor' | 'unclaimBackup'> | null; logger?: Logger; retries?: Pick<SheetRetries, 'later'> | null }): JobListener {
   const log = d.logger ?? silentLogger;
   return async (event) => {
     if (event.type !== 'backup-ended') return;
@@ -25,6 +26,8 @@ export function backupSheetCleaner(d: { store: Store; writeback: Pick<SheetWrite
       // A flight whose row is gone has nothing to take a name off; any other trouble is only worth a line in the log.
       if (e instanceof WriteBackError && e.code === 'FLIGHT_NOT_FOUND') return;
       log.warn(`Could not take ${n.sheetName} off the sheet as the backup for ${n.jobCode}: ${e instanceof Error ? e.message : String(e)}`);
+      const jobId = d.store.listJobs(panel.id).find((j) => j.sourceKey === n.sourceKey)?.id;
+      if (d.retries && jobId !== undefined && worthRetrying(e)) d.retries.later({ panelId: panel.id, kind: 'unclaim-backup', jobId, discordId: n.discordId, sourceKey: n.sourceKey, code: n.jobCode, name: n.sheetName });
     }
   };
 }
@@ -76,7 +79,7 @@ export class BackupSheetCheck {
     if (!writeback) return out;
     const now = this.now();
     const last = Number(this.d.store.getKv(KV_LAST));
-    if (!force && Number.isFinite(last) && last > 0 && now - last < BACKUP_CHECK_EVERY_MS) return out;
+    if (!force && Number.isFinite(last) && last > 0 && since(last, now) < BACKUP_CHECK_EVERY_MS) return out;
 
     let budget = MAX_PER_PASS;
     for (const panel of this.d.store.listAllPanels()) {

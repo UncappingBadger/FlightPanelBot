@@ -1,7 +1,9 @@
 import type { Message } from 'discord.js';
 import { plainText, truncate } from '../util/format.js';
+import { taskOf } from '../services/roleTasks.js';
 import { isAdminMember, lookUpMember, type GuildLike, type MemberLike } from './access.js';
 import type { BotContext } from './context.js';
+import { since } from '../util/clock.js';
 
 /** What people send to ask what they can do: `commands`, `/commands`, `list commands`, `show my commands`, `help`. */
 export const COMMANDS_REQUEST = /^\/?(?:(?:show|list)\s+)?(?:(?:my|the|all)\s+)?(?:commands?|help)\s*[?!.]*$/i;
@@ -54,9 +56,18 @@ export interface ServerStanding {
   name: string;
   /** Has Manage Server: every `/setup` command. */
   admin: boolean;
-  /** Not an admin, but holds a role the admins chose with `/setup refresh-roles`: `/setup refresh` and `/setup id-add`. */
-  manager: boolean;
+  /** The task menus this person can use: for an admin the owner's and admins' one, otherwise those of the roles they hold. */
+  menus: MenuStanding[];
   airlines: AirlineStanding[];
+}
+
+/** One task menu somebody can use. */
+export interface MenuStanding {
+  channelId: string | null;
+  /** The names of what they can choose from it. */
+  tasks: string[];
+  /** Whether they are also sent hard landing reports. */
+  reports: boolean;
 }
 
 /** What someone is in a server, from what is known of them there (admins always count as holding any role, as they do for the Reserve button). */
@@ -64,7 +75,14 @@ export function standingIn(ctx: BotContext, guildId: string, name: string, admin
   return {
     name,
     admin,
-    manager: !admin && ctx.store.listRefreshRoles(guildId).some(hasRole),
+    menus: ctx.store
+      .listRoleAccess(guildId)
+      .filter((a) => (admin ? a.roleId === null : a.roleId !== null && hasRole(a.roleId)))
+      .map((a) => ({
+        channelId: a.channelId,
+        tasks: a.tasks.map((id) => taskOf(id)).filter((t) => t?.menu).map((t) => t!.label),
+        reports: a.roleId !== null && a.tasks.includes('reports'),
+      })),
     airlines: ctx.store.listPanels(guildId).map((p) => ({
       name: p.airlineName,
       limited: p.requiredRoleId !== null,
@@ -117,7 +135,7 @@ const slashLine = (command: string, description: string): string => `• \`${com
 
 /** A server's line: what the person is there, and which airlines they may reserve for. */
 function serverLine(s: ServerStanding, where: 'dm' | 'server'): string[] {
-  const role = s.admin ? 'a server admin (you have Manage Server)' : s.manager ? 'a manager (you can run `/setup refresh` and `/setup id-add`)' : 'a member';
+  const role = s.admin ? 'a server admin (you have Manage Server)' : s.menus.length > 0 ? 'one of the people helping to run the airline' : 'a member';
   const head = where === 'dm' ? `• **${plainText(truncate(s.name, 60))}**: you are ${role}.` : `You are ${role}.`;
   if (s.airlines.length === 0) return [`${head} No airline has a panel here yet.`];
   const open = s.airlines.filter((a) => a.canBook).map((a) => `**${plainText(truncate(a.name, 40))}**`);
@@ -174,8 +192,8 @@ function pack(groups: string[][]): string[] {
 
 /**
  * Everything the person can do with the bot at their level, as messages. Whoever they are: what a DM understands, the commands anyone can
- * use in a server, and what each server they belong to makes of them (which airlines they may reserve for). Server admins also get every admin
- * command (named and described as the commands themselves describe them), and managers the two a role can be given.
+ * use in a server, and what each server they belong to makes of them (which airlines they may reserve for). People with a task menu are also told
+ * what they can choose from it.
  */
 export function commandsMessages(standings: ServerStanding[], slash: SlashCommandInfo[], o: { where: 'dm' | 'server'; unsure?: number }): string[] {
   const groups: string[][] = [];
@@ -210,14 +228,13 @@ export function commandsMessages(standings: ServerStanding[], slash: SlashComman
       ]);
     }
   }
-  const managers = standings.filter((s) => s.manager);
-  if (managers.length > 0) {
-    const setup = slash.find((c) => c.name === 'setup');
-    const lines = ['refresh', 'id-add'].flatMap((name) => {
-      const sub = setup?.subs.find((x) => x.name === name);
-      return sub ? [slashLine(`/setup ${name}`, sub.description)] : [];
-    });
-    groups.push([`**Manager** (a role your admins chose)${o.where === 'dm' ? ` in ${managers.map((s) => plainText(truncate(s.name, 40))).join(', ')}` : ''}`, ...lines]);
+  for (const s of standings) {
+    if (s.menus.length === 0) continue;
+    const lines = s.menus.flatMap((m) => [
+      ...(m.tasks.length > 0 ? [`• ${m.channelId ? `From the menu in <#${m.channelId}>` : 'From a task menu (no channel has been chosen for it yet)'}: ${m.tasks.join(', ')}.`] : []),
+      ...(m.reports ? ['• You are sent hard landing reports by direct message.'] : []),
+    ]);
+    groups.push([`**What you can run**${o.where === 'dm' ? ` in ${plainText(truncate(s.name, 40))}` : ''}`, ...lines]);
   }
   return pack(groups);
 }
@@ -226,7 +243,7 @@ export function commandsMessages(standings: ServerStanding[], slash: SlashComman
 export async function showCommands(ctx: BotContext, message: Message, send: (text: string) => Promise<void>): Promise<void> {
   const now = ctx.now();
   const last = lastAsked.get(message.author.id);
-  if (last !== undefined && now - last < COOLDOWN_MS) return;
+  if (last !== undefined && since(last, now) < COOLDOWN_MS) return;
   lastAsked.set(message.author.id, now);
   if (lastAsked.size > 5000) for (const [k, t] of lastAsked) if (now - t >= COOLDOWN_MS) lastAsked.delete(k);
 

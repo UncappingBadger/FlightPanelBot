@@ -3,7 +3,7 @@ import { isFlying, type AirlineFlight, type LiveFeed, type LivePilot } from '../
 import { silentLogger, type Logger } from '../util/log.js';
 import { trustedFshubId, type AutoCompleteResult, type AutoCompleteScope } from './autoComplete.js';
 import { callsignCode } from './flightEtas.js';
-import { appNow } from '../util/clock.js';
+import { appNow, since } from '../util/clock.js';
 
 /** Where a pilot is, as far as FsHub's live feed says. */
 export type LiveState = 'offline' | 'ground' | 'airborne';
@@ -93,7 +93,7 @@ export class LiveTracker {
   /** One pass: ask the feed if it is due, then look again for the flights of pilots who have landed. */
   async run(): Promise<void> {
     const now = this.now();
-    if (this.lastPollAt === null || now - this.lastPollAt >= POLL_MS) {
+    if (this.lastPollAt === null || since(this.lastPollAt, now) >= POLL_MS) {
       this.lastPollAt = now;
       await this.poll(now);
     }
@@ -209,7 +209,7 @@ export class LiveTracker {
         this.pending.delete(key);
         continue;
       }
-      if (p.lastTry !== null && now - p.lastTry < RETRY_MS) continue;
+      if (p.lastTry !== null && since(p.lastTry, now) < RETRY_MS) continue;
       byPanel.set(p.panelId, [...(byPanel.get(p.panelId) ?? []), [key, p]]);
     }
     for (const [panelId, list] of byPanel) {

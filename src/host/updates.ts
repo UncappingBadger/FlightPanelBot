@@ -1,7 +1,8 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { readTextCapped } from '../util/http.js';
 import { silentLogger, type Logger } from '../util/log.js';
+import { replaceFile } from '../util/files.js';
 
 /** Where releases of this app are published. The check only ever reads this repository's latest release. */
 export const UPDATE_REPO = 'UncappingBadger/FlightPanelBot';
@@ -206,7 +207,7 @@ export class UpdateChecker {
       mkdirSync(dirname(this.o.statePath), { recursive: true });
       const tmp = `${this.o.statePath}.tmp`;
       writeFileSync(tmp, JSON.stringify({ announced: this.latest }), 'utf8');
-      renameSync(tmp, this.o.statePath);
+      replaceFile(tmp, this.o.statePath);
     } catch (e) {
       this.log.warn('Could not remember which update was announced', e);
     }

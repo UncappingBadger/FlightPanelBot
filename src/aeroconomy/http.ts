@@ -57,7 +57,7 @@ export abstract class AeroHttp {
   /** The JSON at a path, or null for a 404. Anything else that is not a good answer throws. Waits its turn, and out a 429. */
   protected async fetchJson(path: string, bearer?: string): Promise<unknown | null> {
     for (let attempt = 1; ; attempt++) {
-      const wait = this.lastAt + this.gapMs - this.now();
+      const wait = Math.min(this.gapMs, this.lastAt + this.gapMs - this.now()); // never more than the gap, whatever the PC's clock did
       if (wait > 0) await this.sleep(wait);
       this.lastAt = this.now();
 

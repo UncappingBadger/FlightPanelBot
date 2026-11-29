@@ -403,7 +403,11 @@ the setup page, and only sends the program's name and version to github.com.
 The bot also uses AeroDAQ (aerodaq.com, an in-game market, not real money) for /fuel and the optional market
 board, but only when someone uses them. When someone DMs the bot "metar <airport>", it asks VATSIM's public METAR
 service (metar.vatsim.net) for that airport's weather report; only the airport code is sent. If you save a FsHub token, it also asks fshub.io (read-only) about the
-pilot IDs people type and about the roster and recent flights of an airline you link with /setup fshub.
+pilot IDs people type and about the roster and recent flights of an airline you link in the FsHub roster tab
+of the settings page.
+
+To let other people help run it, choose what each Discord role may do under "Who can do what" on the settings
+page. The /setup and /payroll commands of earlier versions are gone.
 
 The server owner's manual is inside the program: right-click the icon and choose User manual. The same PDF is
 FlightPanelBot-Server-Owner-Manual.pdf (when it is in this folder).

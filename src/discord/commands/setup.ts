@@ -15,6 +15,7 @@ import { FsHubError, type FsHubAirline } from '../../fshub/client.js';
 import { MAX_IMPORT_BYTES, parseJobsFile, sampleCsv } from '../../jobs/import.js';
 import { parseSheetUrl, SheetJobSource } from '../../jobs/sheet.js';
 import type { AutoCompleteResult } from '../../services/autoComplete.js';
+import { RETRY_PROMISE, worthRetrying } from '../../services/sheetRetries.js';
 import { DEPART_WARNING_DEFAULT_MINUTES, DEPART_WARNING_MAX_MINUTES, DEPART_WARNING_MIN_MINUTES } from '../../services/departureWarnings.js';
 import { AeroconomyError } from '../../aeroconomy/http.js';
 import { ProfitError } from '../../services/airlineProfits.js';
@@ -23,15 +24,15 @@ import { parsePilotId } from '../../services/pilotId.js';
 import type { FlightSyncResult, RosterSyncResult } from '../../services/fshubSync.js';
 import { defaultPrefix, PANEL_DAYS_MAX, PANEL_DAYS_MIN, panelHorizonMs } from '../../services/jobs.js';
 import { DEFAULT_WEATHER_AIRPORTS, MAX_TOP_AIRPORTS, parseAirportList } from '../../services/weatherAirports.js';
-import { airlineLabel, legList, plainText, truncate, ts } from '../../util/format.js';
+import { airlineLabel, aside, legList, plainText, truncate, ts } from '../../util/format.js';
 import { DEBUG_BUILD, dbg } from '../../util/debugBuild.js';
 import type { BotContext, Command } from '../context.js';
 import { checkPilotId, pilotLabel, rememberPilotId } from '../dm.js';
 import { isDmClosed, UserError } from '../errors.js';
-import { isAdmin, memberHasAnyRole, requireGuild } from '../guard.js';
+import { requireAdmin } from '../guard.js';
 import { reachText, safetyPayCommand } from '../safetyUi.js';
 import type { PanelRefreshResult } from '../panel.js';
-import { applyProfitSettings, deductionReport, profitReport, profitSettingsText, showDeductionPreview, showPreview } from '../profitUi.js';
+import { deductionReport, profitReport, showDeductionPreview, showPreview } from '../profitUi.js';
 import { noPings, reminderTarget } from '../ui.js';
 
 const REQUIRED_CHANNEL_PERMS = [
@@ -243,30 +244,6 @@ export function cleanAirlineName(raw: string): string {
   if (name.length > MAX_AIRLINE_NAME) throw new UserError(`That name is too long. Keep it to ${MAX_AIRLINE_NAME} characters or fewer.`);
   if (name.includes('@')) throw new UserError("The airline name can't contain an @.");
   return name;
-}
-
-/** The most roles that can be given `/setup refresh` in one server. */
-const MAX_REFRESH_ROLES = 10;
-/** The only `/setup` subcommands a member can run by holding one of those roles. */
-const ROLE_SUBCOMMANDS = new Set(['refresh', 'id-add']);
-
-/**
- * Who may run which `/setup` subcommand. Admins (Manage Server) may run all of them. Members with a role an admin chose with
- * `/setup refresh-roles` may run `refresh` and `id-add` and nothing else. Discord lets server owners change who can see a command, so this is
- * checked here for real. Returns the server's ID.
- */
-function setupAccess(ctx: BotContext, interaction: ChatInputCommandInteraction, sub: string): string {
-  const guildId = requireGuild(interaction);
-  const roles = ctx.store.listRefreshRoles(guildId);
-  if (DEBUG_BUILD) {
-    dbg(ctx.log, `/setup ${sub} access check: admin=${isAdmin(interaction)}, roles allowed to refresh in this server=[${roles.join(',')}], member holds one of them=${memberHasAnyRole(interaction, roles)}`);
-  }
-  if (isAdmin(interaction)) return guildId;
-  if (ROLE_SUBCOMMANDS.has(sub)) {
-    if (memberHasAnyRole(interaction, roles)) return guildId;
-    throw new UserError('Only server admins (with the **Manage Server** permission), or members with a role an admin chose with `/setup refresh-roles`, can do that.');
-  }
-  throw new UserError('Only server admins (with the **Manage Server** permission) can do that.');
 }
 
 /** Which panel an admin means: by name, abbreviation or flight prefix, or the only one if there is just one. */
@@ -525,30 +502,8 @@ export const setupCommand: Command = {
               { name: 'Check: compare, and change nothing (the default)', value: 'check' },
               { name: 'Fill: show the blank cells I would fill, then ask you to confirm', value: 'fill' },
               { name: 'Deductions: add missing Safety Deductions to flights already filled in, after you confirm', value: 'deductions' },
-              { name: 'Settings: show where the fill preview goes and who can confirm it', value: 'settings' },
             ),
         )
-        .addStringOption((o) =>
-          o
-            .setName('send-to')
-            .setDescription('Where the fill preview is shown (saved for this panel)')
-            .addChoices(
-              { name: 'Here: only to the admin who asks, in the reply (the default)', value: 'here' },
-              { name: 'DM: in the DMs of the admin who asks', value: 'dm' },
-              { name: 'Channel: posted in a channel I choose (pick it in the channel option)', value: 'channel' },
-            ),
-        )
-        .addChannelOption((o) => o.setName('channel').setDescription('The channel to post the fill preview in').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))
-        .addStringOption((o) =>
-          o
-            .setName('who-can-write')
-            .setDescription('Who can press Write on the fill preview (saved for this panel)')
-            .addChoices(
-              { name: 'Admins: only the admin who asked (the default)', value: 'admins' },
-              { name: 'A role: the admin who asked, and members of a role I choose (pick it in the role option)', value: 'role' },
-            ),
-        )
-        .addRoleOption((o) => o.setName('role').setDescription('The role whose members may press Write'))
         .addStringOption((o) => o.setName('airline').setDescription('Which panel (optional if there is only one)').setAutocomplete(true))
         .addIntegerOption((o) => o.setName('business').setDescription("The airline's Aeroconomy business number, only if I cannot find it myself").setMinValue(1)),
     )
@@ -617,18 +572,6 @@ export const setupCommand: Command = {
     )
     .addSubcommand((s) =>
       s
-        .setName('refresh-roles')
-        .setDescription('Let members with a role run /setup refresh and id-add, and nothing else (empty: show list)')
-        .addRoleOption((o) => o.setName('role').setDescription('The role to add or remove'))
-        .addStringOption((o) =>
-          o
-            .setName('mode')
-            .setDescription('Add (the default when you give a role), remove it, or clear every role')
-            .addChoices({ name: 'Add the role', value: 'add' }, { name: 'Remove the role', value: 'remove' }, { name: 'Clear every role', value: 'clear' }),
-        ),
-    )
-    .addSubcommand((s) =>
-      s
         .setName('id-add')
         .setDescription("Set a pilot's FsHub pilot ID in the bot (to fix a wrong one)")
         .addUserOption((o) => o.setName('user').setDescription('The pilot').setRequired(true))
@@ -646,7 +589,8 @@ export const setupCommand: Command = {
 
   async execute(ctx, interaction) {
     const sub = interaction.options.getSubcommand();
-    const guildId = setupAccess(ctx, interaction, sub);
+    // Checked here as well as by Discord, which lets server owners change who can see a command.
+    const guildId = requireAdmin(interaction);
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const airlineOpt = () => interaction.options.getString('airline');
 
@@ -1088,15 +1032,8 @@ export const setupCommand: Command = {
       }
 
       case 'profit': {
-        const chosenAction = interaction.options.getString('action');
-        const action = chosenAction ?? 'check';
-        // Where the fill preview goes and who may confirm it are saved first, and reading Aeroconomy is skipped when only they were asked for.
-        const applied = await applyProfitSettings(ctx, interaction, pickPanel(ctx, guildId, airlineOpt()));
-        const panel = applied.panel;
-        if (action === 'settings' || (applied.given && chosenAction === null)) {
-          await interaction.editReply({ content: `${applied.given ? 'Done. ' : ''}${profitSettingsText(panel)}`, allowedMentions: noPings });
-          return;
-        }
+        const action = interaction.options.getString('action') ?? 'check';
+        const panel = pickPanel(ctx, guildId, airlineOpt());
         const business = interaction.options.getInteger('business') ?? undefined;
         if (!ctx.profits) throw new UserError("This copy of the bot has no FsHub token, which is what I read Aeroconomy's aircraft logbooks with. Whoever runs the bot can add one on its setup page.");
         if (action === 'deductions') {
@@ -1280,7 +1217,7 @@ export const setupCommand: Command = {
           if (result === 'updated' || result === 'posted') {
             line = `✅ The AeroDAQ market board is in <#${channel.id}>. I redraw it every 15 minutes. Turn it off with \`/setup market mode:off\`.`;
           } else if (result === 'unavailable') {
-            line = `⚠️ I couldn't get the market from AeroDAQ just now (${ctx.store.getMarketBoard(guildId)?.lastError ?? 'no answer'}). The board will appear in <#${channel.id}> once it answers; I try again every 15 minutes.`;
+            line = `⚠️ I couldn't get the market from AeroDAQ just now (${aside(ctx.store.getMarketBoard(guildId)?.lastError ?? 'no answer')}). The board will appear in <#${channel.id}> once it answers; I try again every 15 minutes.`;
           } else if (result === 'no-access') {
             line = `⚠️ I couldn't post in <#${channel.id}>: ${ctx.store.getMarketBoard(guildId)?.lastError ?? 'no access'} I need View Channel, Send Messages, Embed Links and Read Message History there.`;
           } else {
@@ -1365,7 +1302,7 @@ export const setupCommand: Command = {
           if (result === 'updated' || result === 'posted') {
             line = `✅ The weather board is in <#${channel.id}>, a grid of buttons with one for each airport. Airports followed: **${topOf(saved)}**. Below them are the airports of every flight whose landing window is in the next 24 hours (from your schedule). Pressing an airport shows its METAR to that person only, and the **Search airport** button looks up any other. I check VATSIM every 10 minutes. Turn it off with \`/setup weather mode:off\`.`;
           } else if (result === 'unavailable') {
-            line = `⚠️ I couldn't get the weather from VATSIM just now (${saved.lastError ?? 'no answer'}). The board will appear in <#${channel.id}> once it answers; I try again every 10 minutes.`;
+            line = `⚠️ I couldn't get the weather from VATSIM just now (${aside(saved.lastError ?? 'no answer')}). The board will appear in <#${channel.id}> once it answers; I try again every 10 minutes.`;
           } else if (result === 'no-access') {
             line = `⚠️ I couldn't post in <#${channel.id}>: ${saved.lastError ?? 'no access'} I need View Channel, Send Messages, Embed Links and Read Message History there.`;
           } else {
@@ -1468,56 +1405,6 @@ export const setupCommand: Command = {
         return;
       }
 
-      case 'refresh-roles': {
-        const mode = interaction.options.getString('mode');
-        const picked = interaction.options.getRole('role');
-        const roles = () => ctx.store.listRefreshRoles(guildId);
-        const names = (ids: string[]) => ids.map((id) => `<@&${id}>`).join(', ');
-        const how =
-          'They can run `/setup refresh` and `/setup id-add`, and nothing else from `/setup`. For them to see `/setup` at all, Discord has to allow it too: in Server Settings, Integrations, choose this bot, then `/setup`, and add the role there.';
-
-        if (mode === 'clear') {
-          if (picked) throw new UserError('`mode:clear` removes every role, so leave the `role` option out.');
-          const n = ctx.store.clearRefreshRoles(guildId);
-          await interaction.editReply({ content: n === 0 ? 'No roles were set, so there was nothing to clear.' : `Cleared ${n} role${n === 1 ? '' : 's'}. Only admins can run \`/setup refresh\` or \`/setup id-add\` now.`, allowedMentions: noPings });
-          return;
-        }
-        if (mode === 'remove' && !picked) throw new UserError('Say which role to remove with the `role` option, or use `mode:clear` to remove them all.');
-
-        if (picked && mode === 'remove') {
-          const removed = ctx.store.removeRefreshRole(guildId, picked.id);
-          const left = roles();
-          await interaction.editReply({
-            content: [removed ? `Removed <@&${picked.id}>.` : `<@&${picked.id}> wasn't one of the roles.`, left.length > 0 ? `Roles that can refresh now: ${names(left)}.` : 'No roles are set now, so only admins can run `/setup refresh`.'].join(' '),
-            allowedMentions: noPings,
-          });
-          return;
-        }
-
-        if (picked) {
-          if (picked.id === guildId) throw new UserError("That's @everyone, which would let every member refresh the panels. Pick a particular role.");
-          if (!roles().includes(picked.id) && roles().length >= MAX_REFRESH_ROLES) {
-            throw new UserError(`${MAX_REFRESH_ROLES} roles is the most. Remove one first with \`/setup refresh-roles role:@role mode:remove\`.`);
-          }
-          const added = ctx.store.addRefreshRole(guildId, picked.id, ctx.now());
-          await interaction.editReply({
-            content: [added ? `✅ Members with <@&${picked.id}> can now refresh the panels and set pilots' FsHub IDs.` : `<@&${picked.id}> was already one of the roles.`, how, `Roles that can refresh: ${names(roles())}.`].join('\n'),
-            allowedMentions: noPings,
-          });
-          return;
-        }
-
-        const current = roles();
-        await interaction.editReply({
-          content:
-            current.length === 0
-              ? 'No roles are set, so only admins (with **Manage Server**) can run `/setup refresh`. Add one with `/setup refresh-roles role:@role`.'
-              : [`Roles that can run \`/setup refresh\`: ${names(current)}.`, how].join('\n'),
-          allowedMentions: noPings,
-        });
-        return;
-      }
-
       case 'release': {
         const panel = pickPanel(ctx, guildId, airlineOpt());
         const code = interaction.options.getString('code', true);
@@ -1537,13 +1424,16 @@ export const setupCommand: Command = {
               }
             } catch (e) {
               ctx.log.warn(`Could not take ${name} off the sheet: ${e instanceof Error ? e.message : e}`);
-              sheetNote = " ⚠️ I couldn't take their name off the airline's sheet, so you'll need to.";
+              if (ctx.sheetRetries && worthRetrying(e)) {
+                ctx.sheetRetries.later({ panelId: panel.id, kind: 'unclaim', jobId: before.job.id, discordId: notices[0]?.discordId ?? null, sourceKey: before.job.sourceKey, code: before.job.code, name });
+                sheetNote = ` ⚠️ I couldn't make sure their name is off the airline's sheet. ${RETRY_PROMISE}`;
+              } else sheetNote = " ⚠️ I couldn't take their name off the airline's sheet, so you'll need to.";
             }
           }
           if (cleared > 0 && !sheetNote) sheetNote = " I've taken their name off the airline's sheet too.";
         }
         await interaction.editReply({
-          content: notices.length === 0 ? `Nobody holds ${leg ? `leg ${leg} of ` : ''}${code.toUpperCase()}.` : `Released ${notices.map((n) => `<@${n.discordId}> (leg${n.legNos.length > 1 ? 's' : ''} ${legList(n.legNos)})`).join(', ')} on ${code.toUpperCase()}. They have been told.${sheetNote}`,
+          content: notices.length === 0 ? `Nobody holds ${leg ? `leg ${leg} of ` : ''}${code.toUpperCase()}.` : `Released ${notices.map((n) => `<@${n.discordId}> (leg${n.legNos.length > 1 ? 's' : ''} ${legList(n.legNos)})`).join(', ')} on ${code.toUpperCase()}. They are sent a private message about it, which only arrives if their direct messages are open.${sheetNote}`,
           allowedMentions: noPings,
         });
         return;

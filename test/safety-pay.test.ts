@@ -352,14 +352,13 @@ describe('/setup safety-pay', () => {
   it('says that, if in doubt, it leaves the flight alone and tells the managers, and where the reports go', async () => {
     const t = text(await run({ mode: 'on', 'minimum-loss': 0 }));
     assert.match(t, /If in doubt, I leave it alone\./);
-    assert.match(t, /is \*\*not filled in\*\* by `\/setup profit` \(neither its profit nor its pay\), and the server owner \(no manager role is set: `\/setup refresh-roles` sets one\) is told/);
+    assert.match(t, /is \*\*not filled in\*\* by `\/setup profit` \(neither its profit nor its pay\), and the server owner \(no role is ticked to receive hard landing reports\) is told/);
     assert.match(t, /When a pilot lands at Tier 1 or Tier 2, the server owner[^]*is sent a report by DM \(pilot, FsHub ID, flight, route, landing time and rate\), and a row is added to \*\*hard-landings\.csv\*\* in my data folder/);
     assert.match(t, /The light-hearted remark follows it for a landing of -600 fpm or harder \(that line is the same for every aircraft\), unless the pilot switched the remarks off/);
   });
 
-  it('names the manager roles that get the reports: the refresh roles and the profit write role', async () => {
-    h.store.addRefreshRole(panel().guildId, '810000000000000001', NOW);
-    h.store.updatePanel(pid(), { profitRoleId: '820000000000000002' });
+  it('names the roles ticked to receive the reports', async () => {
+    for (const roleId of ['810000000000000001', '820000000000000002']) h.store.saveRoleAccess({ guildId: panel().guildId, roleId, channelId: null, panelIds: [pid()], tasks: ['reports'], now: NOW });
     const t = text(await run({ mode: 'on', 'minimum-loss': 0 }));
     assert.match(t, /members of <@&810000000000000001>, <@&820000000000000002> is told/);
     assert.doesNotMatch(t, /server owner/);
@@ -583,9 +582,10 @@ describe('/setup safety-pay', () => {
       d.ctx.managerCheck = async () => check;
     };
     const reach = (t: string) => t.split('\n').find((l) => /Who is sent them/.test(l)) ?? '';
+    const tick = () => h.store.saveRoleAccess({ guildId: h.panel.guildId, roleId: ROLE, channelId: null, panelIds: [h.panel.id], tasks: ['reports'], now: NOW });
 
-    it('names the people holding the /setup refresh-roles role, when it can see them', async () => {
-      h.store.addRefreshRole(h.panel.guildId, ROLE, NOW);
+    it('names the people holding a ticked role, when it can see them', async () => {
+      tick();
       withCheck({ ids: ['1001', '1002'], found: 2, readable: true });
       const line = reach(text(await run({ mode: 'on', 'minimum-loss': 0 })));
       assert.match(line, /the 2 members holding <@&810000000000000001> now: <@1001>, <@1002>\./);
@@ -594,7 +594,7 @@ describe('/setup safety-pay', () => {
     });
 
     it("warns, and says how to fix it, when the member list can't be read", async () => {
-      h.store.addRefreshRole(h.panel.guildId, ROLE, NOW);
+      tick();
       withCheck({ ids: ['555'], found: 0, readable: false });
       const line = reach(text(await run({ mode: 'on', 'minimum-loss': 0 })));
       assert.match(line, /^• ⚠️ \*\*Who is sent them:\*\* I can't read this server's member list/);
@@ -603,21 +603,30 @@ describe('/setup safety-pay', () => {
     });
 
     it('warns when nobody holds the role, and says so plainly when no role is set', async () => {
-      h.store.addRefreshRole(h.panel.guildId, ROLE, NOW);
+      tick();
       withCheck({ ids: ['555'], found: 0, readable: true });
       assert.match(reach(text(await run({ mode: 'on', 'minimum-loss': 0 }))), /⚠️ \*\*Who is sent them:\*\* nobody holds <@&810000000000000001> at the moment, so every report goes to the server owner \(<@555>\)/);
-      h.store.removeRefreshRole(h.panel.guildId, ROLE);
-      assert.match(reach(text(await run())), /only the server owner \(<@555>\), since no manager role is set\. `\/setup refresh-roles`/);
+      h.store.deleteRoleAccess(h.store.findRoleAccess(h.panel.guildId, ROLE)!.id);
+      assert.match(reach(text(await run())), /only the server owner \(<@555>\), since no role is ticked to receive hard landing reports\. Tick one/);
     });
 
     it('names at most ten people', async () => {
-      h.store.addRefreshRole(h.panel.guildId, ROLE, NOW);
+      tick();
       const ids = Array.from({ length: 14 }, (_, i) => String(2000 + i));
       withCheck({ ids, found: 14, readable: true });
       const line = reach(text(await run({ mode: 'on', 'minimum-loss': 0 })));
       assert.match(line, /the 14 members/);
       assert.match(line, /<@2009> and 4 more\./);
       assert.doesNotMatch(line, /<@2010>/);
+    });
+
+    it('says so when the role has more members than a report is sent to', async () => {
+      tick();
+      const ids = Array.from({ length: 25 }, (_, i) => String(2000 + i));
+      withCheck({ ids, found: 31, readable: true });
+      const line = reach(text(await run({ mode: 'on', 'minimum-loss': 0 })));
+      assert.match(line, /⚠️ \*\*Who is sent them:\*\* 31 members hold <@&810000000000000001> now, but I send a report to no more than 25 people/);
+      assert.match(line, /<@2009> and 15 more\. The other 6 are not sent it\./);
     });
 
     it('says nothing of it where the bot has no way to look, or the look fails, and the status still works', async () => {
@@ -632,7 +641,7 @@ describe('/setup safety-pay', () => {
     });
 
     it('is on the message that follows the buttons too', async () => {
-      h.store.addRefreshRole(h.panel.guildId, ROLE, NOW);
+      tick();
       withCheck({ ids: ['1001'], found: 1, readable: true });
       const f = fakeComponent(alice, `safety:25:${pid()}`, { admin: true });
       await handler.handle(d.ctx, f.i);

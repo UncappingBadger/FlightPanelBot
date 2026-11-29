@@ -6,7 +6,7 @@ import { Store, type FlownFlight } from '../src/db/store.js';
 import { commands, commandSet, componentHandlers, handlerSet } from '../src/discord/commands/index.js';
 import { payrollCommand } from '../src/discord/commands/payroll.js';
 import { PAYROLL_OFF_FLAG, payrollEnabled } from '../src/features.js';
-import { amendModal, lineText, outcomeText, paginate, PayrollDaily, payrollHandler, renderList, sendList, tickText } from '../src/discord/payrollUi.js';
+import { amendModal, lineText, outcomeText, paginate, PayrollDaily, payrollHandler, renderList, tickText } from '../src/discord/payrollUi.js';
 import { noPings } from '../src/discord/ui.js';
 import { readSheetFlights, type SheetFlight } from '../src/services/contributions.js';
 import { NotConnectedGateway, type PayRequest, type PayResult, type PaymentGateway } from '../src/services/payGateway.js';
@@ -1107,15 +1107,16 @@ describe('paying pilots is on unless the person running the bot switches it off'
   it('registers no /payroll command and handles none of its buttons when it is off', () => {
     const names = (on: boolean) => commandSet(on).map((c) => c.data.name).sort();
     const prefixes = (on: boolean) => handlerSet(on).map((h) => h.prefix).sort();
-    assert.deepEqual(names(false), ['commands', 'eta', 'fuel', 'help', 'hideunavailable', 'setup']);
-    assert.deepEqual(names(true), ['commands', 'eta', 'fuel', 'help', 'hideunavailable', 'payroll', 'setup']);
-    assert.deepEqual(prefixes(false), ['banking', 'dm', 'notices', 'panel', 'profit', 'safety', 'weather']);
-    assert.deepEqual(prefixes(true), ['banking', 'dm', 'notices', 'panel', 'payroll', 'paytest', 'profit', 'safety', 'weather']);
+    assert.deepEqual(names(false), ['commands', 'eta', 'fuel', 'help', 'hideunavailable']);
+    assert.deepEqual(names(true), ['commands', 'eta', 'fuel', 'help', 'hideunavailable'], 'paying is done from the task menus, not a command');
+    assert.deepEqual(commandSet(true, true).map((c) => c.data.name).sort(), ['commands', 'eta', 'fuel', 'help', 'hideunavailable', 'payroll', 'setup'], 'a bot without the host app can ask for them');
+    assert.deepEqual(prefixes(false), ['banking', 'dm', 'mgr', 'notices', 'panel', 'profit', 'safety', 'weather']);
+    assert.deepEqual(prefixes(true), ['banking', 'dm', 'mgr', 'notices', 'panel', 'payroll', 'paytest', 'profit', 'safety', 'weather']);
   });
 
   it('is on in the set the bot actually uses, when nobody has switched it off', () => {
     assert.equal(payrollEnabled(), true, `${PAYROLL_OFF_FLAG} must not be set when the tests run`);
-    assert.ok(commands.some((c) => c.data.name === 'payroll'));
+    assert.ok(!commands.some((c) => c.data.name === 'payroll'), 'no /payroll command is registered');
     assert.ok(componentHandlers.some((h) => h.prefix === 'payroll'));
     assert.ok(componentHandlers.some((h) => h.prefix === 'paytest'));
   });
@@ -1172,6 +1173,12 @@ describe('/payroll and its buttons', () => {
     await settle(40);
     const shown = f.calls.edits.at(-1) ?? f.calls.updates.at(-1);
     return { text: String(shown?.content ?? f.calls.replies.at(-1)?.content ?? ''), components: (shown?.components ?? []) as any[], modals: f.calls.modals, replies: f.calls.replies, updates: f.calls.updates, edits: f.calls.edits };
+  };
+  /** Press Pay, then "Yes, send the money" when it asks. */
+  const payNow = async (components: any[], o: Parameters<typeof press>[1] = {}) => {
+    const asked = await press(idStarting(components, 'payroll:pay'), o);
+    const yes = idStarting(asked.components, 'payroll:yes');
+    return yes ? press(yes, o) : asked;
   };
   const submit = async (customId: string, fields: Record<string, string>, o: { user?: FakeUser; admin?: boolean } = {}) => {
     const f = fakeModal(o.user ?? admin, customId, fields, { admin: o.admin ?? true });
@@ -1255,7 +1262,7 @@ describe('/payroll and its buttons', () => {
       assert.match(r.text, /Paying pilots: Test Air\*\* is \*\*off\*\*/);
       assert.match(r.text, /pay comes out of account: \*\*not set\*\*/);
       assert.match(r.text, /pilots' accounts are read from: \*\*not set\*\*/);
-      assert.match(r.text, /every day at \*\*12:00 Zulu\*\*/);
+      assert.match(r.text, /Every day at \*\*12:00 Zulu\*\*/);
       assert.match(r.text, /No list has been made yet/);
       assert.match(r.text, /Paying isn't connected to Aeroconomy yet/);
       assert.doesNotMatch(r.text, /^Done/);
@@ -1271,16 +1278,15 @@ describe('/payroll and its buttons', () => {
       assert.deepEqual(h.store.getPayrollSettings(pid()), { panelId: pid(), enabled: true, sourceAccount: SOURCE, infoSheetId: SHEET_ID, infoGid: INFO_GID, startDay: D10, runAtMinute: 390, ownerId: USER_A.discordId, lastRunDay: null, sendTo: 'here', channelId: null });
       assert.match(r.text, /\*\*2026-11-10\*\* on/);
       assert.match(r.text, /\*\*06:30 Zulu\*\*/);
-      assert.match(r.text, /DMs of <@111111111111111111>/);
       assert.equal(d.ctx.payroll!.gateway.connected, false);
       noDmsOrPosts();
     });
 
     it('will not switch on until the account and the tab are set, and takes the day it is switched on as the first to pay', async () => {
-      assert.match((await settingsOf({ enabled: 'on' })).error?.message ?? '', /set `source-account` and `pilot-info`/);
+      assert.match((await settingsOf({ enabled: 'on' })).error?.message ?? '', /set the account the pay comes from and the link of the Pilot Info tab/);
       assert.equal(h.store.getPayrollSettings(pid()), null, 'and saves none of it');
       await settingsOf({ 'source-account': SOURCE });
-      assert.match((await settingsOf({ enabled: 'on' })).error?.message ?? '', /set `pilot-info`/);
+      assert.match((await settingsOf({ enabled: 'on' })).error?.message ?? '', /set the link of the Pilot Info tab/);
       await settingsOf({ 'pilot-info': `https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit?gid=${INFO_GID}` });
       const on = await settingsOf({ enabled: 'on' });
       assert.equal(on.error, null);
@@ -1311,49 +1317,6 @@ describe('/payroll and its buttons', () => {
       }
     });
 
-    it('show who works on the list the way /setup profit says', async () => {
-      h.store.updatePanel(pid(), { profitRoleId: ROLE });
-      const r = await settingsOf({ 'source-account': SOURCE });
-      assert.ok(r.text.includes(`any member of <@&${ROLE}>`), r.text);
-      assert.match(r.text, /They can change a line's account and amount, and press \*\*Pay\*\*\./);
-    });
-
-    it('choose a channel for the pay list, and say that whoever reads it sees the account numbers', async () => {
-      const r = await settingsOf({ 'send-to': 'channel', channel: { id: PAY_CHANNEL } });
-      assert.equal(r.error, null);
-      assert.deepEqual([h.store.getPayrollSettings(pid())!.sendTo, h.store.getPayrollSettings(pid())!.channelId], ['channel', PAY_CHANNEL]);
-      assert.ok(r.text.includes(`posted in <#${PAY_CHANNEL}>`), r.text);
-      assert.ok(r.text.includes(`**Everyone who can read <#${PAY_CHANNEL}> sees those numbers.**`), r.text);
-      const back = await settingsOf({ 'send-to': 'here' });
-      assert.doesNotMatch(back.text, /Everyone who can read/);
-      assert.deepEqual([h.store.getPayrollSettings(pid())!.sendTo, h.store.getPayrollSettings(pid())!.channelId], ['here', PAY_CHANNEL], 'kept for switching back');
-      await settingsOf({ 'send-to': 'channel' });
-      assert.equal(h.store.getPayrollSettings(pid())!.sendTo, 'channel');
-      assert.equal(h.store.getPanel(pid())!.profitSendTo, 'here', 'where profit previews go is not touched');
-      noDmsOrPosts();
-    });
-
-    it('take a channel on its own to mean that channel', async () => {
-      await settingsOf({ channel: { id: PAY_CHANNEL } });
-      assert.deepEqual([h.store.getPayrollSettings(pid())!.sendTo, h.store.getPayrollSettings(pid())!.channelId], ['channel', PAY_CHANNEL]);
-    });
-
-    it('refuse a channel that cannot be used, and save nothing', async () => {
-      const cases: Array<[Record<string, unknown>, RegExp]> = [
-        [{ 'send-to': 'channel' }, /Choose the channel with the `channel` option/],
-        [{ 'send-to': 'dm', channel: { id: PAY_CHANNEL } }, /A channel only goes with the "Channel" choice/],
-        [{ channel: { id: 'not-in-this-server' } }, /I can't see that channel/],
-        [{ 'send-to': 'everywhere' }, /Choose where the pay list is shown/],
-      ];
-      for (const [options, message] of cases) {
-        const r = await settingsOf(options);
-        assert.match(r.error?.message ?? 'no error', message, JSON.stringify(options));
-        assert.equal(h.store.getPayrollSettings(pid()), null, `nothing saved after ${JSON.stringify(options)}`);
-      }
-      channel.hiddenFrom.add('the-bot');
-      assert.match((await settingsOf({ channel: { id: PAY_CHANNEL } })).error?.message ?? 'no error', /I'm missing permissions in <#c-paylist>/);
-      assert.equal(h.store.getPayrollSettings(pid()), null);
-    });
   });
 
   describe('making a list now', () => {
@@ -1373,11 +1336,11 @@ describe('/payroll and its buttons', () => {
       assert.match(r.text, /✅ \*\*2\*\* · Sam Jones · \*\*\$2,000\*\*\n↳ `2002-0002222` · `41502-EGLL-EGCC-111026`/);
       assert.match(r.text, /⚠️ \*\*3\*\* · Pat Lee · \*\*\$3,000\*\*\n↳ \*no account\* · `NOID-EGLL-EGKK-111026`\n↳ ⚠️ not on the Pilot Info tab/);
       assert.match(r.text, /⚠️ \*\*4\*\* · Jo Kim · \*\*\$2,500\*\*\n↳ \*no account\* · `50003-EGKK-EGLL-111126`\n↳ ⚠️ no bank account on the Pilot Info tab/);
-      assert.match(r.text, /Nothing is paid until someone presses \*\*Pay\*\*/);
+      assert.match(r.text, /Nothing is sent until you confirm/);
       assert.match(r.text, /Paying isn't connected to Aeroconomy yet/);
       assert.ok(r.text.length <= 2000);
-      assert.deepEqual(idsOf(r.components).map((i) => i.split(':').slice(0, 2).join(':')), ['payroll:am', 'payroll:pay', 'payroll:no']);
-      assert.deepEqual(labelsOf(r.components), ['Amend', 'Pay 2 · $9,500', 'Cancel']);
+      assert.deepEqual(idsOf(r.components).map((i) => i.split(':').slice(0, 2).join(':')), ['payroll:am', 'payroll:hist', 'payroll:pay', 'payroll:no']);
+      assert.deepEqual(labelsOf(r.components), ['Change a payment', 'Payment history', 'Pay 2 flights · $9,500', 'Cancel']);
       noDmsOrPosts();
     });
 
@@ -1414,7 +1377,7 @@ describe('/payroll and its buttons', () => {
       assert.ok(pages.length > 1);
       assert.equal(pages.flat().length, 30, 'every payment is on a page');
       assert.match(r.text, /Page 1 of \d+/);
-      assert.deepEqual(idsOf(r.components).map((i) => i.split(':').slice(0, 2).join(':')), ['payroll:pg', 'payroll:pg', 'payroll:am', 'payroll:pay', 'payroll:no']);
+      assert.deepEqual(idsOf(r.components).map((i) => i.split(':').slice(0, 2).join(':')), ['payroll:pg', 'payroll:pg', 'payroll:am', 'payroll:hist', 'payroll:pay', 'payroll:no']);
       let page: { text: string; components: any[] } = r;
       const seen = new Set<string>();
       for (let p = 0; p < pages.length; p++) {
@@ -1445,11 +1408,11 @@ describe('/payroll and its buttons', () => {
       }
     });
 
-    it('turn the list into a menu of the payments on the page when Amend is pressed, and back again', async () => {
+    it('turn the list into a menu of the payments on the page when Change a payment is pressed, and back again', async () => {
       configure();
       const r = await list();
       const amend = await press(idStarting(r.components, 'payroll:am'));
-      assert.match(amend.text, /\*\*Amend:\*\* choose the payment to change, by its number, from the menu/);
+      assert.match(amend.text, /\*\*Change a payment:\*\* choose it, by its number, from the menu/);
       assert.deepEqual(optionsOf(amend.components).map((o) => [o.value, o.label, o.description]), [
         ['1', '1 · Alex Smith', '$7,500 · 2002-0001111'],
         ['2', '2 · Sam Jones', '$2,000 · 2002-0002222'],
@@ -1458,7 +1421,7 @@ describe('/payroll and its buttons', () => {
       ]);
       assert.deepEqual(labelsOf(amend.components).slice(1), ['Back to the list']);
       const back = await press(idStarting(amend.components, 'payroll:bk'));
-      assert.deepEqual(labelsOf(back.components), ['Amend', 'Pay 2 · $9,500', 'Cancel']);
+      assert.deepEqual(labelsOf(back.components), ['Change a payment', 'Payment history', 'Pay 2 flights · $9,500', 'Cancel']);
     });
 
     it("open a form with the chosen payment's account, amount and unique ID filled in", async () => {
@@ -1468,7 +1431,7 @@ describe('/payroll and its buttons', () => {
       const picked = await press(idStarting(amend.components, 'payroll:pick'), { values: ['3'] });
       assert.equal(picked.modals.length, 1);
       const modal = picked.modals[0].toJSON();
-      assert.equal(modal.title, 'Amend payment 3: Pat Lee');
+      assert.equal(modal.title, 'Change payment 3: Pat Lee');
       assert.match(modal.custom_id, /^payroll:save:[0-9a-f]{12}:3:0$/);
       const fields = modal.components.map((row: any) => row.components[0]);
       assert.deepEqual(fields.map((f: any) => [f.custom_id, f.label, f.value, f.required]), [
@@ -1489,8 +1452,8 @@ describe('/payroll and its buttons', () => {
       assert.equal(done.error, null);
       assert.match(done.text, /✅ \*\*3\*\* · Pat Lee · \*\*\$3,100\*\* ✏️\n↳ `2002-0003333` · `pat-lee-nov-10`/);
       assert.match(done.text, /\*\*3\*\* ready to pay, \*\*\$12,600\*\* · \*\*1\*\* needs a look first/);
-      assert.match(done.text, /✏️ Payment 3 amended\./);
-      assert.deepEqual(labelsOf(done.components), ['Amend', 'Pay 3 · $12,600', 'Cancel']);
+      assert.match(done.text, /✏️ Payment 3 changed\./);
+      assert.deepEqual(labelsOf(done.components), ['Change a payment', 'Payment history', 'Pay 3 flights · $12,600', 'Cancel']);
       // it was kept, so it is still so after a restart, and when the list is pressed on again
       const again = await press(idStarting(done.components, 'payroll:am'));
       assert.match(again.text, /Pat Lee/);
@@ -1503,7 +1466,7 @@ describe('/payroll and its buttons', () => {
       const token = idStarting(r.components, 'payroll:am').split(':')[2]!;
       const done = await submit(`payroll:save:${token}:2:0`, { account: '2002-0002222', amount: '0', uid: '41502-EGLL-EGCC-111026' });
       assert.match(done.text, /⏸️ \*\*2\*\* · Sam Jones · \*\*\$2,000\*\* ✏️ · \*left out of this run\*/);
-      assert.deepEqual(labelsOf(done.components), ['Amend', 'Pay 1 · $7,500', 'Cancel']);
+      assert.deepEqual(labelsOf(done.components), ['Change a payment', 'Payment history', 'Pay 1 flight · $7,500', 'Cancel']);
     });
 
     it('refuse a form that is not right, with the list as it was', async () => {
@@ -1553,7 +1516,22 @@ describe('/payroll and its buttons', () => {
       assert.match(pay.text, /\(2 payments, \$9,500, would have gone out\.\)/);
       assert.deepEqual(h.store.listLedger(pid(), 5), []);
       const amend = await press(idStarting(r.components, 'payroll:am'));
-      assert.match(amend.text, /Amend/, 'and it can still be worked on');
+      assert.match(amend.text, /Change a payment/, 'and it can still be worked on');
+    });
+
+    it('asks before sending anything, and Go back returns to the list', async () => {
+      configure();
+      connect();
+      const r = await list();
+      const asked = await press(idStarting(r.components, 'payroll:pay'));
+      assert.match(asked.text, /Send \$9,500 for 2 flights\?\*\*/);
+      assert.match(asked.text, /The money comes from account `9954-0000123`/);
+      assert.match(asked.text, /cannot take a payment back/);
+      assert.deepEqual(labelsOf(asked.components), ['Yes, send the money', 'Go back']);
+      assert.equal(gw.calls.length, 0);
+      const back = await press(idStarting(asked.components, 'payroll:bk'));
+      assert.match(back.text, /Pilot payments: Test Air/);
+      assert.equal(gw.calls.length, 0);
     });
 
     it('pays what is ready, once, and says what was paid', async () => {
@@ -1561,7 +1539,7 @@ describe('/payroll and its buttons', () => {
       connect();
       const r = await list();
       assert.doesNotMatch(r.text, /isn't connected/);
-      const pay = await press(idStarting(r.components, 'payroll:pay'));
+      const pay = await payNow(r.components);
       assert.match(pay.text, /✅ Paid \*\*2\*\* payments, \*\*\$9,500\*\*, at <t:\d+:t>\./);
       assert.match(pay.text, /• 1 · Alex Smith · \$7,500 · `32411-KORD-EGLL-111026`/);
       assert.match(pay.text, /• 2 · Sam Jones · \$2,000 · `41502-EGLL-EGCC-111026`/);
@@ -1580,8 +1558,9 @@ describe('/payroll and its buttons', () => {
       const r = await list();
       const token = idStarting(r.components, 'payroll:am').split(':')[2]!;
       await submit(`payroll:save:${token}:3:0`, { account: '2002-0003333', amount: '3000', uid: 'pat-lee-nov-10' });
-      const pay = await press(`payroll:pay:${token}`);
-      assert.match(pay.text, /✅ Paid \*\*0\*\* payments/);
+      const pay = await press(`payroll:yes:${token}`);
+      assert.match(pay.text, /⚠️ \*\*No payment is confirmed as paid\*\*/);
+      assert.doesNotMatch(pay.text, /✅ Paid/);
       assert.match(pay.text, /❌ \*\*1\*\* refused by the bank, so nothing was sent for it\. It will be on the next list:\n• 1 · Alex Smith · Insufficient funds/);
       assert.match(pay.text, /⛔ \*\*1\*\* got no answer from the bank, so nobody knows if the money moved\./);
       assert.match(pay.text, /• 2 · Sam Jones · \$2,000 · `41502-EGLL-EGCC-111026`/);
@@ -1595,13 +1574,13 @@ describe('/payroll and its buttons', () => {
       const token = idStarting(r.components, 'payroll:am').split(':')[2]!;
       const original = sheets.schedule;
       sheets.schedule = [['Name', 'Score']];
-      const pay = await press(idStarting(r.components, 'payroll:pay'));
+      const pay = await payNow(r.components);
       assert.match(pay.text, /⚠️ Nothing was paid: I couldn't read the schedule sheet/);
       assert.equal(gw.calls.length, 0);
       assert.ok(h.store.getPayrollDraft(token, T0), 'the list is still kept');
-      assert.deepEqual(labelsOf(pay.components), ['Amend', 'Pay 2 · $9,500', 'Cancel']);
+      assert.deepEqual(labelsOf(pay.components), ['Change a payment', 'Payment history', 'Pay 2 flights · $9,500', 'Cancel']);
       sheets.schedule = original;
-      assert.match((await press(idStarting(pay.components, 'payroll:pay'))).text, /✅ Paid \*\*2\*\* payments/);
+      assert.match((await payNow(pay.components)).text, /✅ Paid \*\*2\*\* payments/);
     });
 
     it('will not pay a list with nothing ready on it', async () => {
@@ -1609,7 +1588,7 @@ describe('/payroll and its buttons', () => {
       connect();
       sheets.schedule = [SCHEDULE_HEADER, srow('EGLL-EGKK', '11/10/2026', 'Pat Lee', { pay: '$3,000' })];
       const r = await list();
-      assert.deepEqual(labelsOf(r.components), ['Amend', 'Nothing to pay', 'Cancel']);
+      assert.deepEqual(labelsOf(r.components), ['Change a payment', 'Payment history', 'Nothing to pay', 'Cancel']);
       const pay = await press(idStarting(r.components, 'payroll:pay'));
       assert.match(pay.text, /nothing ready to pay/);
       assert.equal(gw.calls.length, 0);
@@ -1621,7 +1600,7 @@ describe('/payroll and its buttons', () => {
       configure();
       connect();
       const r = await list();
-      const pay = await press(idStarting(r.components, 'payroll:pay'));
+      const pay = await payNow(r.components);
       assert.match(pay.text, /✅ Paid \*\*2\*\* payments/);
       assert.match(pay.text, /☑️ Ticked \*\*Pilot Paid\*\* in the sheet on 2 rows\./);
       assert.doesNotMatch(pay.text, /did not tick/);
@@ -1633,7 +1612,7 @@ describe('/payroll and its buttons', () => {
       connect();
       h.store.updatePanel(pid(), { writeback: false });
       const r = await list();
-      const pay = await press(idStarting(r.components, 'payroll:pay'));
+      const pay = await payNow(r.components);
       assert.match(pay.text, /✅ Paid \*\*2\*\* payments/);
       assert.match(pay.text, /⚠️ I did not tick \*\*Pilot Paid\*\* on 2 rows \(writing to the sheet isn't switched on for this panel\)\. Tick them by hand: rows 2, 3\./);
       assert.doesNotMatch(pay.text, /Ticked/);
@@ -1647,7 +1626,7 @@ describe('/payroll and its buttons', () => {
       gw.refuse.set('32411-KORD-EGLL-111026', 'no');
       gw.refuse.set('41502-EGLL-EGCC-111026', 'no');
       const r = await list();
-      const pay = await press(idStarting(r.components, 'payroll:pay'));
+      const pay = await payNow(r.components);
       assert.doesNotMatch(pay.text, /Pilot Paid/);
     });
 
@@ -1669,118 +1648,78 @@ describe('/payroll and its buttons', () => {
   });
 
   describe('who may press', () => {
-    it("lets only the admin who asked work on a list shown in the reply, and refuses everyone else, on every button", async () => {
+    /** Tick "Pay pilots" for the role on this airline, as the settings page does. */
+    const allow = (panelIds = [pid()]) => h.store.saveRoleAccess({ guildId: h.panel.guildId, roleId: ROLE, channelId: PAY_CHANNEL, panelIds, tasks: ['pay'], now: T0 });
+
+    it('refuses someone who is neither an admin nor ticked to pay that airline, on every button', async () => {
       configure();
       connect();
       const r = await list();
       const token = idStarting(r.components, 'payroll:am').split(':')[2]!;
-      const ids = [`payroll:pg:${token}:0`, `payroll:am:${token}:0`, `payroll:bk:${token}:0`, `payroll:pay:${token}`, `payroll:no:${token}`];
+      allow([]);
+      const ids = [`payroll:pg:${token}:0`, `payroll:am:${token}:0`, `payroll:bk:${token}:0`, `payroll:pay:${token}`, `payroll:yes:${token}`, `payroll:no:${token}`, `payroll:hist:${token}`];
       for (const id of ids) {
-        for (const o of [{ user: helper }, { admin: false }]) {
+        for (const o of [{ user: stranger, admin: false }, { user: helper, admin: false, roles: [ROLE] }]) {
           const refused = await press(id, o);
-          assert.match(refused.text, /Only the admin who set up paying can work on this list\./, id);
+          assert.match(refused.text, /You aren't allowed to pay Test Air's pilots\./, id);
         }
       }
-      const picked = await press(`payroll:pick:${token}:0`, { user: helper, values: ['1'] });
-      assert.deepEqual(picked.modals, []);
-      assert.match(picked.text, /Only the admin who set up paying/);
-      const sent = await submit(`payroll:save:${token}:1:0`, { account: '2002-0003333', amount: '1', uid: 'abc' }, { user: helper });
-      assert.match(sent.text, /Only the admin who set up paying/);
+      const sent = await submit(`payroll:save:${token}:1:0`, { account: '2002-0003333', amount: '1', uid: 'abc' }, { user: helper, admin: false });
+      assert.match(sent.text, /You aren't allowed/);
       assert.equal(gw.calls.length, 0);
       assert.ok(h.store.getPayrollDraft(token, T0), 'none of it used the list up');
     });
 
-    it('also lets the members of the role chosen for /setup profit press the buttons of a list posted in a channel, and says who did', async () => {
+    it('lets a role ticked to pay that airline press, and stops it as soon as the box is unticked', async () => {
       configure();
       connect();
-      listsTo('channel', PAY_CHANNEL);
-      h.store.updatePanel(pid(), { profitRoleId: ROLE });
-      const asked = await run('run');
-      assert.ok(asked.text.includes(`📣 I posted the pay list in <#${PAY_CHANNEL}>`), asked.text);
-      assert.equal(channel.sent.length, 1);
-      const posted = channel.sent[0]!.payload;
-      assert.ok(posted.content.includes(`<@${USER_A.discordId}> or anyone with <@&${ROLE}> can press **Pay**.`), posted.content);
-      assert.deepEqual(posted.allowedMentions, noPings);
-      const pay = idStarting(posted.components, 'payroll:pay');
-      const refused = await press(pay, { user: stranger, admin: false });
-      assert.ok(refused.text.includes(`or a member of <@&${ROLE}>, can work on this list`), refused.text);
-      assert.equal(gw.calls.length, 0);
-      const done = await press(pay, { user: helper, admin: false, roles: [ROLE] });
-      assert.match(done.text, /✅ Paid \*\*2\*\* payments/);
-      assert.ok(done.text.includes(`Pressed by <@${USER_B.discordId}>.`), done.text);
+      allow();
+      const r = await list();
+      assert.match((await press(idStarting(r.components, 'payroll:am'), { user: helper, admin: false, roles: [ROLE] })).text, /Change a payment:/);
+      h.store.saveRoleAccess({ guildId: h.panel.guildId, roleId: ROLE, channelId: PAY_CHANNEL, panelIds: [pid()], tasks: ['write'], now: T0 });
+      assert.match((await press(idStarting(r.components, 'payroll:pay'), { user: helper, admin: false, roles: [ROLE] })).text, /You aren't allowed/);
+      allow();
+      assert.match((await payNow(r.components, { user: helper, admin: false, roles: [ROLE] })).text, /✅ Paid \*\*2\*\* payments/);
       assert.equal(gw.calls.length, 2);
     });
 
-    it('reads the role when the button is pressed, so a role removed meanwhile can no longer press', async () => {
+    it('pays once when two people confirm at once', async () => {
       configure();
       connect();
-      listsTo('channel', PAY_CHANNEL);
-      h.store.updatePanel(pid(), { profitRoleId: ROLE });
-      await run('run');
-      const pay = idStarting(channel.sent[0]!.payload.components, 'payroll:pay');
-      h.store.updatePanel(pid(), { profitRoleId: null });
-      const refused = await press(pay, { user: helper, admin: false, roles: [ROLE] });
-      assert.match(refused.text, /Only the admin who set up paying can work on this list\./);
-      assert.equal(gw.calls.length, 0);
-    });
-
-    it('lets only one of two people who press Pay at once pay', async () => {
-      configure();
-      connect();
-      listsTo('channel', PAY_CHANNEL);
-      h.store.updatePanel(pid(), { profitRoleId: ROLE });
-      await run('run');
-      const pay = idStarting(channel.sent[0]!.payload.components, 'payroll:pay');
-      const [a, b] = await Promise.all([press(pay), press(pay, { user: helper, admin: false, roles: [ROLE] })]);
+      allow();
+      const r = await list();
+      const token = idStarting(r.components, 'payroll:am').split(':')[2]!;
+      const [a, b] = await Promise.all([press(`payroll:yes:${token}`), press(`payroll:yes:${token}`, { user: helper, admin: false, roles: [ROLE] })]);
       const texts = [a.text, b.text];
       assert.equal(texts.filter((t) => /✅ Paid/.test(t)).length, 1);
-      assert.equal(texts.filter((t) => /Someone else pressed this a moment ago|expired, was replaced/.test(t)).length, 1);
+      assert.equal(texts.filter((t) => /pressed a moment ago|expired, was replaced/.test(t)).length, 1);
       assert.equal(gw.calls.length, 2, 'two payments, once');
     });
 
-    it("lets the admin work on a list in their DMs, where only they are, as long as they still are an admin or in the role", async () => {
+    it('keeps the list to be pressed again when Discord does not take the "Yes" press', async () => {
       configure();
       connect();
-      listsTo('dm');
-      const asked = await run('run');
-      assert.match(asked.text, /I sent the pay list to your DMs/);
-      assert.deepEqual(asked.components, []);
-      const dm = admin.dms[0];
-      assert.match(dm.content, /Pilot payments: Test Air/);
-      assert.deepEqual(dm.allowedMentions, noPings);
-      const am = idStarting(dm.components, 'payroll:am');
-      assert.match((await press(am, { guildId: null, admin: false })).text, /Only the admin who set up paying/, 'no longer an admin of the server');
-      assert.match((await press(am, { guildId: null, notMember: true })).text, /Only the admin who set up paying/, 'no longer in the server');
-      assert.match((await press(am, { guildId: null, user: stranger })).text, /Only the admin who set up paying/);
-      assert.match((await press(am, { guildId: null })).text, /Amend:/);
-      const done = await press(idStarting(dm.components, 'payroll:pay'), { guildId: null });
-      assert.match(done.text, /✅ Paid \*\*2\*\* payments/);
-      assert.doesNotMatch(done.text, /Pressed by/);
+      allow();
+      const r = await list();
+      const token = idStarting(r.components, 'payroll:am').split(':')[2]!;
+      const f = fakeComponent(admin, `payroll:yes:${token}`, { admin: true });
+      (f.i as { deferUpdate: () => Promise<void> }).deferUpdate = async () => {
+        throw new Error('socket hang up');
+      };
+      await assert.rejects(payrollButtons.handle(d.ctx, f.i), /socket hang up/);
+      assert.equal(gw.calls.length, 0, 'nothing was sent');
+      assert.match((await press(`payroll:yes:${token}`)).text, /✅ Paid \*\*2\*\* payments/);
+      assert.equal(gw.calls.length, 2);
     });
   });
 
   describe('where the list goes', () => {
-    it('falls back to the reply, with a line saying why, when the DMs are closed or the channel cannot be posted in', async () => {
+    it('is shown only in the reply to whoever asked: never posted or sent', async () => {
       configure();
-      listsTo('dm');
-      admin.failDms = true;
-      const dm = await run('run');
-      assert.match(dm.text, /⚠️ I couldn't send it to your DMs \(DMs from this server are closed\), so it is here instead\./);
-      assert.match(dm.text, /Pilot payments: Test Air/);
-      assert.deepEqual(labelsOf(dm.components), ['Amend', 'Pay 2 · $9,500', 'Cancel'], 'and it can be worked on there');
-      admin.failDms = false;
-      listsTo('channel', 'elsewhere');
-      const gone = await run('run');
-      assert.match(gone.text, /⚠️ I couldn't post it in <#elsewhere> \(I can't post in that channel any more\), so it is here instead, for you alone\./);
-      assert.match(gone.text, /Pilot payments: Test Air/);
-      channel.hiddenFrom.add('the-bot');
-      const broken = new FakeChannel(PAY_CHANNEL);
-      broken.send = async () => {
-        throw Object.assign(new Error('Missing Access'), { code: 50001 });
-      };
-      listsTo('channel', PAY_CHANNEL);
-      const denied = await run('run', { guild: guildWith(broken) });
-      assert.match(denied.text, /I couldn't post it in <#c-paylist> \(I'm missing access or permissions there\)/);
+      d.client.channels_.set(PAY_CHANNEL, channel);
+      const r = await list();
+      assert.match(r.text, /Pilot payments: Test Air/);
+      noDmsOrPosts();
     });
 
     it('keeps only the newest list of a panel', async () => {
@@ -1791,121 +1730,100 @@ describe('/payroll and its buttons', () => {
       await list();
       assert.equal(h.store.getPayrollDraft(token, T0), null);
     });
-
-    it('does not post the pay list where profit previews go: only in a channel chosen for it', async () => {
-      configure();
-      d.client.channels_.set(PAY_CHANNEL, channel);
-      h.store.updatePanel(pid(), { profitSendTo: 'channel', profitChannelId: PAY_CHANNEL, profitRoleId: ROLE });
-      const asked = await run('run');
-      assert.match(asked.text, /Pilot payments: Test Air/, 'shown in the reply, to whoever asked');
-      const draft = await d.ctx.payroll!.prepare(h.store.getPanel(pid())!, h.store.getPayrollSettings(pid())!);
-      const daily = await sendList(d.ctx, h.store.getPanel(pid())!, h.store.getPayrollSettings(pid())!, draft, { askerId: USER_A.discordId, client: d.client as any });
-      assert.equal(daily?.where, 'dm');
-      assert.equal(channel.sent.length, 0, 'nothing in the profit channel');
-    });
-
-    it('sends a list made by itself where it was chosen for the pay list, and to the admin who set it up when that is "here"', async () => {
-      configure();
-      const draft = await d.ctx.payroll!.prepare(h.store.getPanel(pid())!, h.store.getPayrollSettings(pid())!);
-      const dm = await sendList(d.ctx, h.store.getPanel(pid())!, h.store.getPayrollSettings(pid())!, draft, { askerId: USER_A.discordId, client: d.client as any });
-      assert.equal(dm?.where, 'dm');
-      assert.equal(admin.dms.length, 1);
-      assert.equal(channel.sent.length, 0);
-      d.client.channels_.set(PAY_CHANNEL, channel);
-      listsTo('channel', PAY_CHANNEL);
-      const settings = h.store.getPayrollSettings(pid())!;
-      const posted = await sendList(d.ctx, h.store.getPanel(pid())!, settings, draft, { askerId: USER_A.discordId, client: d.client as any });
-      assert.equal(posted?.where, 'channel');
-      assert.equal(channel.sent.length, 1);
-      assert.equal(admin.dms.length, 1, 'not the DMs as well');
-      channel.sent.length = 0;
-      d.client.channels_.delete(PAY_CHANNEL);
-      d.client.autoCreate = false;
-      const instead = await sendList(d.ctx, h.store.getPanel(pid())!, settings, draft, { askerId: USER_A.discordId, client: d.client as any });
-      assert.equal(instead?.where, 'dm', 'the channel is gone: the DMs of the admin instead');
-      assert.match(admin.dms.at(-1).content, /I couldn't post it in <#c-paylist> \(I can't post in that channel any more\), so it is in your DMs instead/);
-      admin.failDms = true;
-      assert.equal(await sendList(d.ctx, h.store.getPanel(pid())!, settings, draft, { askerId: USER_A.discordId, client: d.client as any }), null, 'nowhere to send it');
-    });
   });
 
-  describe('the daily list', () => {
+  describe('the daily notice', () => {
     let daily: PayrollDaily;
     beforeEach(() => {
       configure();
       h.store.savePayrollSettings(pid(), { runAtMinute: 13 * 60 });
       daily = new PayrollDaily(d.ctx, d.client as any);
+      d.client.channels_.set(PAY_CHANNEL, channel);
     });
     const settingsNow = () => h.store.getPayrollSettings(pid())!;
+    const allow = (roleId: string | null, channelId: string, tasks: Array<'pay' | 'write'> = ['pay']) => h.store.saveRoleAccess({ guildId: h.panel.guildId, roleId, channelId, panelIds: [pid()], tasks, now: T0 });
 
-    it('makes the list at the time chosen, once a day, and sends it to the DMs of the admin who set it up', async () => {
+    it('is posted at the time chosen, once a day, in the menu channel that pays the airline, pinging its role, with nothing private in it', async () => {
+      allow(ROLE, PAY_CHANNEL);
       await daily.run();
-      assert.equal(admin.dms.length, 0, 'it is 12:00 and the list is made at 13:00');
+      assert.equal(channel.sent.length, 0, 'it is 12:00 and the notice is for 13:00');
       h.clock.advance(HOUR);
       await daily.run();
-      assert.equal(admin.dms.length, 1);
-      assert.match(admin.dms[0].content, /Pilot payments: Test Air/);
-      assert.deepEqual(labelsOf(admin.dms[0].components), ['Amend', 'Pay 2 · $9,500', 'Cancel']);
+      assert.equal(channel.sent.length, 1);
+      const posted = channel.sent[0]!.payload;
+      assert.ok(posted.content.startsWith(`<@&${ROLE}> `), posted.content);
+      assert.match(posted.content, /A pay list is ready for Test Air\*\*: 4 flights are waiting to be paid\. Choose \*\*Pay pilots\*\* from the menu/);
+      assert.doesNotMatch(posted.content, /2002-|\$/, 'no account numbers or amounts');
+      assert.deepEqual(posted.allowedMentions, { parse: [], roles: [ROLE] });
+      assert.equal(posted.components, undefined);
       assert.equal(settingsNow().lastRunDay, D11);
       h.clock.advance(HOUR);
       await daily.run();
-      assert.equal(admin.dms.length, 1, 'not twice in a day');
+      assert.equal(channel.sent.length, 1, 'not twice in a day');
       h.clock.advance(23 * HOUR);
       await daily.run();
-      assert.equal(admin.dms.length, 2, 'and again the next day');
+      assert.equal(channel.sent.length, 2, 'and again the next day');
+      assert.equal(admin.dms.length, 0);
       assert.equal(gw.calls.length, 0, 'and it never pays anything');
     });
 
-    it('does not send a list that is empty, and does not try again that day', async () => {
-      sheets.schedule = [SCHEDULE_HEADER];
+    it("goes to the owner's own menu channel, mentioning them, when no role pays the airline", async () => {
+      allow(null, PAY_CHANNEL);
+      allow(ROLE, 'c-writers', ['write']);
       h.clock.advance(HOUR);
       await daily.run();
-      assert.equal(admin.dms.length, 0);
-      assert.equal(settingsNow().lastRunDay, D11);
+      assert.equal(channel.sent.length, 1);
+      assert.ok(channel.sent[0]!.payload.content.startsWith(`<@${USER_A.discordId}> `));
+      assert.deepEqual(channel.sent[0]!.payload.allowedMentions, { parse: [], users: [USER_A.discordId] });
     });
 
-    it('does nothing for a panel that is switched off, and when payroll is not there at all', async () => {
-      h.store.savePayrollSettings(pid(), { enabled: false });
-      h.clock.advance(HOUR);
-      await daily.run();
-      assert.equal(admin.dms.length, 0);
-      d.ctx.payroll = null;
-      await daily.run();
-      assert.equal(admin.dms.length, 0);
-    });
-
-    it('tells the admin once a day when the list cannot be made, and tries again in half an hour', async () => {
-      sheets.schedule = [['Name', 'Score']];
-      h.clock.advance(HOUR);
-      await daily.run();
-      assert.equal(admin.dms.length, 1);
-      assert.match(admin.dms[0].content, /I couldn't make today's pay list for \*\*Test Air\*\*: I couldn't read the schedule sheet/);
-      assert.deepEqual(admin.dms[0].allowedMentions, noPings);
-      assert.equal(settingsNow().lastRunDay, null);
-      h.clock.advance(10 * 60_000);
-      await daily.run();
-      assert.equal(admin.dms.length, 1, 'not tried yet');
-      h.clock.advance(30 * 60_000);
-      await daily.run();
-      assert.equal(admin.dms.length, 1, 'tried, failed again, and said nothing more today');
-      sheets.schedule = schedule();
-      h.clock.advance(31 * 60_000);
-      await daily.run();
-      assert.equal(admin.dms.length, 2, 'and then the list itself');
-      assert.match(admin.dms[1].content, /Pilot payments/);
-      assert.equal(settingsNow().lastRunDay, D11);
-    });
-
-    it('tries again later when the list could not be delivered anywhere', async () => {
+    it('goes to the server owner by private message when no menu channel pays the airline, and is tried again if that fails', async () => {
       admin.failDms = true;
       h.clock.advance(HOUR);
       await daily.run();
       assert.equal(settingsNow().lastRunDay, null);
-      assert.equal(h.store.getPayrollDraft('x', h.clock.now), null);
       admin.failDms = false;
       h.clock.advance(31 * 60_000);
       await daily.run();
       assert.equal(admin.dms.length, 1);
+      assert.match(admin.dms[0].content, /A pay list is ready for Test Air/);
+      assert.match(admin.dms[0].content, /set one up on the settings page, under Who can do what/);
+      assert.equal(settingsNow().lastRunDay, D11);
+    });
+
+    it('says nothing when nothing is due, when switched off, or without payroll', async () => {
+      allow(ROLE, PAY_CHANNEL);
+      sheets.schedule = [SCHEDULE_HEADER];
+      h.clock.advance(HOUR);
+      await daily.run();
+      assert.equal(settingsNow().lastRunDay, D11, 'and does not try again that day');
+      h.store.savePayrollSettings(pid(), { enabled: false, lastRunDay: null });
+      await daily.run();
+      d.ctx.payroll = null;
+      await daily.run();
+      assert.deepEqual([channel.sent.length, admin.dms.length], [0, 0]);
+    });
+
+    it('says once a day when the list cannot be made, and tries again in half an hour', async () => {
+      allow(ROLE, PAY_CHANNEL);
+      sheets.schedule = [['Name', 'Score']];
+      h.clock.advance(HOUR);
+      await daily.run();
+      assert.equal(channel.sent.length, 1);
+      assert.match(channel.sent[0]!.payload.content, /I couldn't make today's pay list for \*\*Test Air\*\*: I couldn't read the schedule sheet/);
+      assert.equal(settingsNow().lastRunDay, null);
+      h.clock.advance(10 * 60_000);
+      await daily.run();
+      assert.equal(channel.sent.length, 1, 'not tried yet');
+      h.clock.advance(30 * 60_000);
+      await daily.run();
+      assert.equal(channel.sent.length, 1, 'tried, failed again, and said nothing more today');
+      sheets.schedule = schedule();
+      h.clock.advance(31 * 60_000);
+      await daily.run();
+      assert.equal(channel.sent.length, 2, 'and then the notice');
+      assert.match(channel.sent[1]!.payload.content, /A pay list is ready/);
+      assert.equal(settingsNow().lastRunDay, D11);
     });
   });
 
@@ -1916,7 +1834,7 @@ describe('/payroll and its buttons', () => {
       assert.match((await run('history')).text, /no payment has been made or tried yet/);
       gw.refuse.set('32411-KORD-EGLL-111026', 'Insufficient funds');
       const r = await list();
-      await press(idStarting(r.components, 'payroll:pay'));
+      await payNow(r.components);
       const history = await run('history');
       assert.match(history.text, /the latest payments/);
       assert.match(history.text, /• ✅ paid · Sam Jones · \$2,000 · `41502-EGLL-EGCC-111026` · <t:\d+:f>/);

@@ -1,6 +1,8 @@
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { replaceFile } from '../util/files.js';
+import { emptyLeftOut, holdsLeftOut } from './copies.js';
 
 /**
  * Ordered migrations. Index + 1 is the schema version stored in PRAGMA user_version.
@@ -759,6 +761,66 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE payroll_settings ADD COLUMN send_to TEXT NOT NULL DEFAULT 'here';
   ALTER TABLE payroll_settings ADD COLUMN channel_id TEXT;
   `,
+
+  /* v45: who may do what. One row for each Discord role (and one, with no role, for the server's owner and admins), with the channel its menu is in,
+     the airlines it covers ('role_airlines') and the tasks it has (a JSON list). It replaces the staff roles ('refresh_roles') and the profit write
+     role ('panels.profit_role_id'), which are no longer read. Their holders keep what they could do: staff roles refresh panels and correct pilot
+     IDs, for every airline; write roles add profit and pay and pay pilots; both get the hard landing reports. A role that was both covers only the
+     airlines it could pay, so that an upgrade never widens who can pay whom. Nobody has a channel yet, so nothing is posted until one is chosen. */
+  `
+  CREATE TABLE role_access (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id    TEXT NOT NULL,
+    role_id     TEXT,
+    channel_id  TEXT,
+    message_id  TEXT,
+    tasks       TEXT NOT NULL DEFAULT '[]',
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
+  );
+  CREATE UNIQUE INDEX role_access_role ON role_access (guild_id, IFNULL(role_id, ''));
+  CREATE TABLE role_airlines (
+    access_id  INTEGER NOT NULL REFERENCES role_access(id) ON DELETE CASCADE,
+    panel_id   INTEGER NOT NULL REFERENCES panels(id) ON DELETE CASCADE,
+    PRIMARY KEY (access_id, panel_id)
+  );
+
+  INSERT INTO role_access (guild_id, role_id, tasks, created_at, updated_at)
+  SELECT guild_id, role_id,
+         CASE
+           WHEN SUM(kind = 'pay') > 0 AND SUM(kind = 'staff') > 0 THEN '["pay","write","reports","refresh","pilot-id"]'
+           WHEN SUM(kind = 'pay') > 0 THEN '["pay","write","reports"]'
+           ELSE '["reports","refresh","pilot-id"]'
+         END, 0, 0
+    FROM (SELECT guild_id, role_id, 'staff' AS kind FROM refresh_roles
+          UNION ALL
+          SELECT guild_id, profit_role_id, 'pay' FROM panels WHERE profit_role_id IS NOT NULL)
+   GROUP BY guild_id, role_id;
+
+  INSERT INTO role_airlines (access_id, panel_id)
+  SELECT a.id, p.id FROM role_access a JOIN panels p ON p.guild_id = a.guild_id AND p.profit_role_id = a.role_id;
+
+  INSERT INTO role_airlines (access_id, panel_id)
+  SELECT a.id, p.id FROM role_access a JOIN panels p ON p.guild_id = a.guild_id
+   WHERE NOT EXISTS (SELECT 1 FROM panels x WHERE x.guild_id = a.guild_id AND x.profit_role_id = a.role_id);
+  `,
+  // v46: a change to an airline's sheet that did not take, kept to be tried once more before a manager is asked to do it by hand.
+  `
+  CREATE TABLE sheet_retries (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    panel_id   INTEGER NOT NULL REFERENCES panels(id) ON DELETE CASCADE,
+    kind       TEXT NOT NULL CHECK (kind IN ('claim','unclaim','claim-backup','unclaim-backup','rename','rename-backup','complete')),
+    job_id     INTEGER NOT NULL,
+    discord_id TEXT,
+    source_key TEXT NOT NULL,
+    code       TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    old_name   TEXT,
+    flights    TEXT,
+    due_at     INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  `,
 ];
 
 export function openDatabase(path: string): DatabaseSync {
@@ -770,26 +832,81 @@ export function openDatabase(path: string): DatabaseSync {
   db.exec('PRAGMA secure_delete = ON;');
   db.exec('PRAGMA busy_timeout = 5000;');
   migrate(db, path);
+  // Written once at every start. Nothing else need be saved while starting, so a file that is read-only (or a full drive) would otherwise
+  // go unnoticed: the bot would say it was online and then fail at everything that saves.
+  db.exec(`PRAGMA user_version = ${MIGRATIONS.length}`);
+  if (path !== ':memory:') tidyCopies(path);
   return db;
 }
 
 /**
  * Before an existing database is upgraded, keep a copy of it as it was: `backups/before-upgrade-from-v<N>/` in the data folder. One copy for each version
- * it is upgraded from (an existing one is not replaced), so whatever an upgrade changes can be looked at, or put back, afterwards. A copy that cannot be made
- * (a full disk) does not stop the upgrade, which is what happened before copies were made.
+ * it is upgraded from (an existing one is not replaced), so whatever an upgrade changes can be looked at, or put back, afterwards. It is whole except for
+ * what no copy carries (see copies.ts). A copy that cannot be made (a full disk) does not stop the upgrade, which is what happened before copies were made.
  */
 function backupBeforeUpgrade(db: DatabaseSync, path: string, from: number): void {
   if (path === ':memory:' || from === 0) return;
   const dir = join(dirname(path), 'backups', `before-upgrade-from-v${from}`);
   if (existsSync(dir)) return;
+  const file = join(dir, basename(path));
+  const tmp = `${file}.tmp`;
   try {
     db.exec('PRAGMA wal_checkpoint(TRUNCATE);'); // what is still in the journal goes into the file first
     mkdirSync(dir, { recursive: true });
-    copyFileSync(path, join(dir, basename(path)));
+    copyFileSync(path, tmp);
+    const copy = new DatabaseSync(tmp);
+    try {
+      emptyLeftOut(copy);
+    } finally {
+      copy.close();
+    }
+    replaceFile(tmp, file); // under its own name only once it holds nothing it should not
   } catch {
     /* no copy: the upgrade goes ahead as it always did */
+  } finally {
+    discard(tmp);
   }
 }
+
+/**
+ * At every start: a copy made before an upgrade by an earlier version still holds what is now left out, so it is emptied of that where it lies (SQLite
+ * does that whole or not at all). A half-made copy, left by a bot closed while making it, is removed. What cannot be done now is tried at the next start.
+ */
+function tidyCopies(database: string): void {
+  const backups = join(dirname(database), 'backups');
+  for (const folder of namesIn(backups)) {
+    const dir = join(backups, folder);
+    for (const name of namesIn(dir)) if (/\.sqlite\.tmp(-journal|-wal|-shm)?$/.test(name)) discard(join(dir, name));
+    const file = join(dir, basename(database));
+    if (!/^before-upgrade-from-v\d+$/.test(folder) || !existsSync(file)) continue;
+    try {
+      const copy = new DatabaseSync(file);
+      try {
+        if (holdsLeftOut(copy)) emptyLeftOut(copy);
+      } finally {
+        copy.close();
+      }
+    } catch {
+      /* open in another program, read-only or damaged */
+    }
+  }
+}
+
+const namesIn = (dir: string): string[] => {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return []; // not there, or not a folder
+  }
+};
+
+const discard = (file: string): void => {
+  try {
+    rmSync(file, { force: true });
+  } catch {
+    /* held by something else just now */
+  }
+};
 
 function migrate(db: DatabaseSync, path = ':memory:'): void {
   const row = db.prepare('PRAGMA user_version').get() as { user_version: number } | undefined;

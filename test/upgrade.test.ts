@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -152,6 +152,62 @@ describe('a bot that was running the version before this one', () => {
       openDatabase(fresh).close();
       assert.equal(existsSync(join(dir, 'fresh', 'backups')), false, 'a new database has nothing to keep');
       openDatabase(':memory:').close();
+    });
+  });
+
+  describe('the pilots’ payment-message tokens and the copy made before an upgrade', () => {
+    const TOKEN = 'SEALED-TOKEN-OF-A-PILOT';
+    const folder = (version: number) => join(dir, 'data', 'backups', `before-upgrade-from-v${version}`);
+
+    const addToken = (database: string) => {
+      const db = new DatabaseSync(database);
+      db.exec('PRAGMA journal_mode = WAL'); // as the bot keeps it, so a copy of the file is in this mode too
+      db.exec(`INSERT INTO banking_links(discord_id, step, token_sealed, attempts, next_poll_at, created_at) VALUES ('1', 'active', '${TOKEN}', 0, 0, 0)`);
+      db.exec("INSERT INTO banking_accounts(discord_id, account_number, name, kind, last_tx_id) VALUES ('1', '0000-0000001', 'Savings', NULL, 3)");
+      db.close();
+    };
+    /** [tokens, accounts, airlines] in a database file. */
+    const counts = (database: string) => {
+      const db = new DatabaseSync(database, { readOnly: true });
+      const n = ['banking_links', 'banking_accounts', 'panels'].map((table) => (db.prepare(`SELECT count(*) AS c FROM ${table}`).get() as { c: number }).c);
+      db.close();
+      return n;
+    };
+    /** Not even in the unused space of the file, or in a file left beside it. */
+    const nowhereIn = (path: string) => readdirSync(path).every((name) => !readFileSync(join(path, name)).includes(TOKEN));
+
+    it('leaves them out of the copy, and the live database keeps them', () => {
+      makeOld([['Alpha', SINCE, 10, 40, 1]]);
+      addToken(file);
+      openDatabase(file).close();
+      assert.deepEqual(counts(join(folder(STEP), 'bot.sqlite')), [0, 0, 1]);
+      assert.ok(nowhereIn(folder(STEP)));
+      assert.deepEqual(readdirSync(folder(STEP)), ['bot.sqlite'], 'nothing half-made is left');
+      assert.deepEqual(counts(file), [1, 1, 1]);
+    });
+
+    it('takes them out of a copy an earlier version made, which keeps everything else, and removes a half-made one', () => {
+      makeOld([['Alpha', SINCE, 10, 40, 1]]);
+      addToken(file);
+      mkdirSync(folder(12), { recursive: true });
+      mkdirSync(folder(STEP), { recursive: true }); // already there, so this start makes no new copy
+      copyFileSync(file, join(folder(12), 'bot.sqlite')); // as it was made before: the whole file
+      copyFileSync(file, join(folder(STEP), 'bot.sqlite.tmp'));
+      assert.deepEqual(counts(join(folder(12), 'bot.sqlite')), [1, 1, 1]);
+      openDatabase(file).close();
+      assert.deepEqual(counts(join(folder(12), 'bot.sqlite')), [0, 0, 1]);
+      assert.ok(nowhereIn(folder(12)));
+      assert.deepEqual(readdirSync(folder(12)), ['bot.sqlite']);
+      assert.deepEqual(readdirSync(folder(STEP)), []);
+      assert.deepEqual(counts(file), [1, 1, 1]);
+    });
+
+    it('starts all the same when an old copy cannot be read, and leaves it as it is', () => {
+      makeOld([['Alpha', SINCE, 10, 40, 1]]);
+      mkdirSync(folder(12), { recursive: true });
+      writeFileSync(join(folder(12), 'bot.sqlite'), 'not a database');
+      openDatabase(file).close();
+      assert.equal(readFileSync(join(folder(12), 'bot.sqlite'), 'utf8'), 'not a database');
     });
   });
 });

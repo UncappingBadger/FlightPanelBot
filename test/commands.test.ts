@@ -8,13 +8,13 @@ import { ImportError } from '../src/jobs/import.js';
 import { JobError } from '../src/services/jobs.js';
 import { silentLogger } from '../src/util/log.js';
 import { makeHarness, USER_A, type Harness } from './helpers.js';
-import { fakeDm, fakeInteraction, FakeUser, makeDiscordHarness, settle, type DiscordHarness } from './discord-helpers.js';
+import { fakeComponent, fakeDm, fakeInteraction, FakeUser, makeDiscordHarness, settle, type DiscordHarness } from './discord-helpers.js';
 
 describe('command definitions', () => {
   const defs = commands.map((c) => c.data.toJSON());
 
-  it('only exposes admin setup, help, /commands, the fuel lookup, /eta and /hideunavailable: pilots use the panel buttons for everything else', () => {
-    assert.deepEqual(defs.map((d) => d.name).sort(), ['commands', 'eta', 'fuel', 'help', 'hideunavailable', 'payroll', 'setup']);
+  it('only exposes help, /commands, the fuel lookup, /eta and /hideunavailable: setting up is not a command, and pilots use the panel buttons', () => {
+    assert.deepEqual(defs.map((d) => d.name).sort(), ['commands', 'eta', 'fuel', 'help', 'hideunavailable']);
   });
 
   it('obeys the Discord limits that the API would otherwise reject at registration', () => {
@@ -49,7 +49,7 @@ describe('command definitions', () => {
   });
 
   it('every component prefix used in custom IDs has a handler', () => {
-    assert.deepEqual(componentHandlers.map((h) => h.prefix).sort(), ['banking', 'dm', 'notices', 'panel', 'payroll', 'paytest', 'profit', 'safety', 'weather']);
+    assert.deepEqual(componentHandlers.map((h) => h.prefix).sort(), ['banking', 'dm', 'mgr', 'notices', 'panel', 'payroll', 'paytest', 'profit', 'safety', 'weather']);
   });
 });
 
@@ -102,8 +102,8 @@ describe('router', () => {
 
   it('turns an expected error into an ephemeral reply when nothing was sent yet', async () => {
     const client = makeRouter();
-    const f = fakeInteraction({ admin: false });
-    (f.i as any).commandName = 'setup';
+    // A button that refuses before it has answered anything.
+    const f = fakeComponent(new FakeUser('222222222222222222', 'bob'), 'safety:25:1', { admin: false });
     client.emit('interactionCreate', f.i);
     await settle();
     assert.equal(f.calls.replies.length, 1);
@@ -113,19 +113,12 @@ describe('router', () => {
 
   it('edits the deferred reply when the error happens after deferring', async () => {
     const client = makeRouter();
-    const f = fakeInteraction({ admin: true, sub: 'panels' });
-    (f.i as any).commandName = 'setup';
-    client.emit('interactionCreate', f.i); // a normal reply, edited in after deferring
-    await settle();
-    assert.match(f.calls.edits.at(-1).content, /Test Air/);
-    assert.doesNotMatch(f.calls.edits.at(-1).content, /^⚠️/);
-
-    const g = fakeInteraction({ admin: true, sub: 'release', options: { code: 'TST-404' } });
-    (g.i as any).commandName = 'setup';
-    client.emit('interactionCreate', g.i); // deferred first, then the "can't find that flight" error
+    const g = fakeInteraction({ options: { airport: 'x!' } });
+    (g.i as any).commandName = 'fuel';
+    client.emit('interactionCreate', g.i); // deferred first, then refused
     await settle();
     assert.equal(g.calls.replies.length, 0, 'no second reply; the deferred one is edited');
-    assert.match(g.calls.edits.at(-1).content, /^⚠️ I can't find an open flight/);
+    assert.match(g.calls.edits.at(-1).content, /^⚠️ Give an airport's ICAO code/);
   });
 
   it('never leaks internals for unexpected errors', async () => {
@@ -141,17 +134,23 @@ describe('router', () => {
   });
 
   it('answers autocomplete errors with an empty list rather than failing', async () => {
-    const client = makeRouter();
-    const f = fakeInteraction({ focused: { name: 'airline', value: '' } });
-    (f.i as any).commandName = 'setup';
-    (f.i as any).isChatInputCommand = () => false;
-    (f.i as any).isAutocomplete = () => true;
-    (f.i as any).options.getFocused = () => {
+    // No registered command offers suggestions now, so one is given some that fail.
+    const eta = commands.find((c) => c.data.name === 'eta')!;
+    eta.autocomplete = async () => {
       throw new Error('boom');
     };
-    client.emit('interactionCreate', f.i);
-    await settle();
-    assert.deepEqual(f.calls.responds[0], []);
+    try {
+      const client = makeRouter();
+      const f = fakeInteraction({ focused: { name: 'airline', value: '' } });
+      (f.i as any).commandName = 'eta';
+      (f.i as any).isChatInputCommand = () => false;
+      (f.i as any).isAutocomplete = () => true;
+      client.emit('interactionCreate', f.i);
+      await settle();
+      assert.deepEqual(f.calls.responds[0], []);
+    } finally {
+      delete eta.autocomplete;
+    }
   });
 
   it('routes direct messages to the Reserve conversation', async () => {

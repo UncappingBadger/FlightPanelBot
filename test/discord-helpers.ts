@@ -227,8 +227,11 @@ export class FakeClient {
   autoCreate = true;
   /** Who is in the server (null: everyone is). */
   members: Set<string> | null = null;
+  /** Who owns the server. */
+  ownerId = '111111111111111111';
   readonly guilds = {
     fetch: async (_id: string) => ({
+      ownerId: this.ownerId,
       members: {
         fetch: async (arg: string | { user: string; force?: boolean }) => {
           const userId = typeof arg === 'string' ? arg : arg.user;
@@ -367,6 +370,7 @@ export function fakeComponent(user: FakeUser, customId: string, o: ComponentOpti
     isRepliable: () => true,
     isButton: () => !isMenu,
     isStringSelectMenu: () => isMenu,
+    isAnySelectMenu: () => isMenu,
     isModalSubmit: () => false,
     showModal: async (m: any) => {
       calls.modals.push(m);
@@ -413,6 +417,7 @@ export function fakeModal(user: FakeUser, customId: string, fields: Record<strin
     isRepliable: () => true,
     isButton: () => false,
     isStringSelectMenu: () => false,
+    isAnySelectMenu: () => false,
     isModalSubmit: () => true,
     /** A form opened from a button or a menu on a message can replace that message; one opened any other way cannot. */
     isFromMessage: () => true,
@@ -500,6 +505,7 @@ export function fakeInteraction(o: FakeInteractionOptions = {}) {
     isAutocomplete: () => false,
     isButton: () => false,
     isStringSelectMenu: () => false,
+    isAnySelectMenu: () => false,
     isRepliable: () => true,
   };
   return { i: i as ChatInputCommandInteraction & AutocompleteInteraction, calls };

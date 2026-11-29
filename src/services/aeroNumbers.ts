@@ -3,7 +3,7 @@ import type { JobView, Panel, Store } from '../db/store.js';
 import { normalizeFlightNumber } from '../jobs/types.js';
 import { HourlySlot } from './hourlySlot.js';
 import { silentLogger, type Logger } from '../util/log.js';
-import { appNow } from '../util/clock.js';
+import { appNow, since } from '../util/clock.js';
 
 /**
  * The airline's own flight numbers from Aeroconomy, for flights whose sheet row has none.
@@ -224,7 +224,7 @@ export class AeroNumbers {
     for (const p of this.followed()) {
       const cache = this.cacheFor(p.fshubAirlineId);
       const failed = this.failedAt.get(p.fshubAirlineId);
-      if (failed !== undefined && now - failed < RETRY_MS) continue;
+      if (failed !== undefined && since(failed, now) < RETRY_MS) continue;
       if (!cache || this.slot.slotsSince(cache.at, now) >= REFRESH_SLOTS) due.add(p.fshubAirlineId);
     }
     if (due.size === 0) return;

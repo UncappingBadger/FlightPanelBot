@@ -12,7 +12,7 @@ let nextUser = 700000000000000000n;
 /** A new person every time, so nothing one test leaves behind (a message cooldown, say) can reach another. */
 const person = (name: string): FakeUser => new FakeUser(String(++nextUser), name);
 
-const member = (over: Partial<ServerStanding> = {}): ServerStanding => ({ name: 'Test Server', admin: false, manager: false, airlines: [{ name: 'Test Air', canBook: true, limited: false, roleName: null }], ...over });
+const member = (over: Partial<ServerStanding> = {}): ServerStanding => ({ name: 'Test Server', admin: false, menus: [], airlines: [{ name: 'Test Air', canBook: true, limited: false, roleName: null }], ...over });
 const all = (texts: string[]): string => texts.join('\n');
 
 describe('asking for the commands', () => {
@@ -30,14 +30,9 @@ describe('asking for the commands', () => {
     beforeEach(async () => {
       slash = await slashCommands();
     });
-    it('knows which are for everyone and which are for admins', () => {
+    it('are all for everyone: setting up and running the airline is not done with commands', () => {
       assert.deepEqual(slash.filter((c) => !c.adminOnly).map((c) => c.name).sort(), ['commands', 'eta', 'fuel', 'help', 'hideunavailable']);
-      assert.deepEqual(slash.filter((c) => c.adminOnly).map((c) => c.name).sort(), ['payroll', 'setup']);
-    });
-    it('knows the parts of /setup, with what each does', () => {
-      const names = slash.find((c) => c.name === 'setup')!.subs.map((s) => s.name);
-      assert.deepEqual(names, ['settings', 'refresh', 'id-add'], 'the rest of /setup is on the settings page');
-      assert.ok(slash.find((c) => c.name === 'setup')!.subs.every((s) => s.description.length > 0));
+      assert.deepEqual(slash.filter((c) => c.adminOnly), []);
     });
   });
 
@@ -57,21 +52,21 @@ describe('asking for the commands', () => {
       assert.ok(!t.includes('/setup'), 'nothing of /setup for a member');
     });
 
-    it('gives a server admin every /setup command, and says so', () => {
-      const texts = commandsMessages([member({ admin: true })], slash, { where: 'dm' });
-      const t = all(texts);
+    const menu = (over: Partial<ServerStanding['menus'][number]> = {}) => ({ channelId: '700000000000000007', tasks: ['Pay pilots', 'Update the flight list now'], reports: false, ...over });
+
+    it('says a server admin is one, and what is on their task menu', () => {
+      const t = all(commandsMessages([member({ admin: true, menus: [menu()] })], slash, { where: 'dm' }));
       assert.match(t, /you are a server admin \(you have Manage Server\)/);
-      for (const s of slash.find((c) => c.name === 'setup')!.subs) assert.ok(t.includes(`\`/setup ${s.name}\``), s.name);
-      assert.match(t, /\*\*Server admin: `\/setup`\*\* \(Test Server\)/);
-      assert.ok(texts.length > 1, 'it takes more than one message');
+      assert.match(t, /\*\*What you can run\*\* in Test Server\n• From the menu in <#700000000000000007>: Pay pilots, Update the flight list now\./);
+      assert.ok(!t.includes('/setup'));
     });
 
-    it('gives a manager (a role the admins chose) only the two commands that role can run', () => {
-      const t = all(commandsMessages([member({ manager: true })], slash, { where: 'dm' }));
-      assert.match(t, /you are a manager \(you can run `\/setup refresh` and `\/setup id-add`\)/);
-      assert.ok(t.includes('`/setup refresh`') && t.includes('`/setup id-add`'));
-      assert.ok(!t.includes('`/setup panel-add`') && !t.includes('`/setup weather`'));
-      assert.match(t, /\*\*Manager\*\* \(a role your admins chose\) in Test Server/);
+    it('tells someone with a task menu what they can choose, and whether they get reports', () => {
+      const t = all(commandsMessages([member({ menus: [menu({ reports: true }), menu({ channelId: null, tasks: ['Delete a flight panel'] })] })], slash, { where: 'dm' }));
+      assert.match(t, /you are one of the people helping to run the airline/);
+      assert.match(t, /From the menu in <#700000000000000007>: Pay pilots, Update the flight list now\./);
+      assert.match(t, /• You are sent hard landing reports by direct message\./);
+      assert.match(t, /From a task menu \(no channel has been chosen for it yet\): Delete a flight panel\./);
     });
 
     it('names the role an airline is limited to, when the person lacks it', () => {
@@ -86,12 +81,10 @@ describe('asking for the commands', () => {
       assert.match(all(commandsMessages([member({ airlines: [] })], slash, { where: 'dm' })), /you are a member\. No airline has a panel here yet\./);
     });
 
-    it('says what to do with several servers, and names the ones the person is an admin in', () => {
+    it('says what the person is in each of several servers', () => {
       const t = all(commandsMessages([member({ name: 'Alpha', admin: true }), member({ name: 'Beta' })], slash, { where: 'dm' }));
       assert.match(t, /• \*\*Alpha\*\*: you are a server admin/);
       assert.match(t, /• \*\*Beta\*\*: you are a member/);
-      assert.match(t, /\*\*Server admin: `\/setup`\*\* \(Alpha\)/);
-      assert.ok(!/\(Alpha, Beta\)/.test(t));
     });
 
     it('says plainly when the person shares no server with the bot, and that a DM still does some things', () => {
@@ -108,7 +101,6 @@ describe('asking for the commands', () => {
     it('is worded for the server when it is asked there', () => {
       const t = all(commandsMessages([member({ admin: true })], slash, { where: 'server' }));
       assert.match(t, /\*\*This server\*\*\nYou are a server admin/);
-      assert.match(t, /\*\*Server admin: `\/setup`\*\*\n/, 'no list of servers to name');
     });
 
     it('keeps every message inside what Discord allows, and never cuts a line, however long a list is', () => {
@@ -124,13 +116,19 @@ describe('asking for the commands', () => {
     });
 
     it('works out someone\'s standing in a server: an admin counts as holding every role', () => {
-      const h = { store: { listPanels: () => [{ airlineName: 'A', requiredRoleId: ROLE }, { airlineName: 'B', requiredRoleId: null }], listRefreshRoles: () => ['r1'] } } as never;
+      const access = [
+        { roleId: null, channelId: 'owner-channel', tasks: ['pay', 'reports'] },
+        { roleId: 'r1', channelId: 'c1', tasks: ['refresh', 'reports'] },
+      ];
+      const h = { store: { listPanels: () => [{ airlineName: 'A', requiredRoleId: ROLE }, { airlineName: 'B', requiredRoleId: null }], listRoleAccess: () => access } } as never;
       const standing = (admin: boolean, roles: string[]) => standingIn(h, 'g', 'S', admin, (id) => roles.includes(id), (id) => (id === ROLE ? 'Pilot' : null));
       assert.deepEqual(standing(false, []).airlines.map((a) => a.canBook), [false, true]);
       assert.deepEqual(standing(false, [ROLE]).airlines.map((a) => a.canBook), [true, true]);
       assert.deepEqual(standing(true, []).airlines.map((a) => a.canBook), [true, true]);
       assert.equal(standing(false, []).airlines[0]!.roleName, 'Pilot');
-      assert.deepEqual([standing(false, ['r1']).manager, standing(true, ['r1']).manager, standing(false, []).manager], [true, false, false], 'an admin is not also listed as a manager');
+      assert.deepEqual(standing(false, ['r1']).menus, [{ channelId: 'c1', tasks: ['Update the flight list now'], reports: true }]);
+      assert.deepEqual(standing(true, ['r1']).menus, [{ channelId: 'owner-channel', tasks: ['Pay pilots'], reports: false }], 'an admin has the owner and admins menu');
+      assert.deepEqual(standing(false, []).menus, []);
     });
   });
 
@@ -156,7 +154,7 @@ describe('asking for the commands', () => {
       const t = said(u);
       assert.match(t, /\*\*What you can do with me\*\*/);
       assert.match(t, /• \*\*Test Server\*\*: you are a member\. You can reserve and back up flights for \*\*Test Air\*\*\./);
-      assert.ok(!t.includes('/setup panel-add'));
+      assert.ok(!t.includes('/setup'));
       assert.ok(u.dms.every((m) => JSON.stringify(m.allowedMentions) === JSON.stringify({ parse: [] })));
     });
 
@@ -164,22 +162,20 @@ describe('asking for the commands', () => {
       for (const text of ['help', '/commands', 'list commands']) assert.match(said(await ask(text)), /What you can do with me/, text);
     });
 
-    it('lists every /setup command for a server admin', async () => {
-      const u = await ask('commands', { admin: true });
-      const t = said(u);
+    const tick = (roleId: string | null) => h.store.saveRoleAccess({ guildId: GUILD, roleId, channelId: '700000000000000007', panelIds: [h.panel.id], tasks: ['refresh', 'pilot-id'], now: T0 });
+
+    it('tells a server admin what is on the owner and admins menu', async () => {
+      tick(null);
+      const t = said(await ask('commands', { admin: true }));
       assert.match(t, /you are a server admin \(you have Manage Server\)/);
-      for (const s of (await slashCommands()).find((c) => c.name === 'setup')!.subs) assert.ok(t.includes(`\`/setup ${s.name}\``), s.name);
-      assert.ok(u.dms.length > 1);
-      assert.ok(u.dms.every((m) => String(m.content).length <= 2000));
+      assert.match(t, /From the menu in <#700000000000000007>: Pay pilots,/);
     });
 
-    it('lists just refresh and id-add for someone who holds a role the admins chose', async () => {
-      h.store.addRefreshRole(GUILD, ROLE, T0);
+    it('tells someone who holds a ticked role what is on their menu', async () => {
+      tick(ROLE);
       const t = said(await ask('commands', { roles: [ROLE] }));
-      assert.match(t, /you are a manager/);
-      assert.ok(t.includes('`/setup refresh`') && t.includes('`/setup id-add`'));
-      assert.ok(!t.includes('`/setup panel-add`'));
-      assert.ok(!said(await ask('commands', { roles: ['999'] })).includes('you are a manager'), 'a different role is no use');
+      assert.match(t, /From the menu in <#700000000000000007>: Update the flight list now, Correct a pilot's FsHub ID\./);
+      assert.ok(!said(await ask('commands', { roles: ['999'] })).includes('What you can run'), 'a different role is no use');
     });
 
     it('says which airline is limited to a role the person lacks, naming the role', async () => {
@@ -268,29 +264,19 @@ describe('asking for the commands', () => {
       const text = String(f.calls.edits[0].content);
       assert.match(text, /\*\*What you can do with me\*\*/);
       assert.match(text, /\*\*This server\*\*\nYou are a member\. You can reserve and back up flights for \*\*Test Air\*\*\./);
-      assert.ok(!text.includes('/setup panel-add'));
+      assert.ok(!text.includes('/setup'));
       assert.deepEqual(f.calls.edits[0].allowedMentions, { parse: [] });
     });
 
-    it('gives an admin every /setup command, across ephemeral messages', async () => {
-      const f = fakeInteraction({ admin: true, guild: guild() });
-      await commandsCommand.execute(d.ctx, f.i);
-      const texts = [String(f.calls.edits[0].content), ...f.calls.followUps.map((m) => String(m.content))];
-      assert.ok(f.calls.followUps.length >= 1);
-      assert.ok(f.calls.followUps.every((m) => m.flags === 64), 'each one private');
-      assert.ok(texts.every((t) => t.length <= 2000));
-      for (const s of (await slashCommands()).find((c) => c.name === 'setup')!.subs) assert.ok(all(texts).includes(`\`/setup ${s.name}\``), s.name);
-    });
-
-    it('gives a manager just refresh and id-add, and names the role an airline needs', async () => {
-      h.store.addRefreshRole(GUILD, ROLE, T0);
+    it('tells someone who holds a ticked role what is on their menu, and names the role an airline needs', async () => {
+      h.store.saveRoleAccess({ guildId: GUILD, roleId: ROLE, channelId: '700000000000000007', panelIds: [h.panel.id], tasks: ['refresh'], now: T0 });
       h.store.updatePanel(h.panel.id, { requiredRoleId: '777777777777777777' });
       const f = fakeInteraction({ roles: [ROLE], guild: guild({ '777777777777777777': 'Crew' }) });
       await commandsCommand.execute(d.ctx, f.i);
       const text = all([String(f.calls.edits[0].content), ...f.calls.followUps.map((m) => String(m.content))]);
-      assert.match(text, /You are a manager/);
+      assert.match(text, /You are one of the people helping to run the airline/);
       assert.match(text, /Reserving for \*\*Test Air\*\* is limited to the \*\*Crew\*\* role, which you don't have\./);
-      assert.ok(text.includes('`/setup refresh`') && !text.includes('`/setup panel-add`'));
+      assert.match(text, /From the menu in <#700000000000000007>: Update the flight list now\./);
     });
   });
 });
