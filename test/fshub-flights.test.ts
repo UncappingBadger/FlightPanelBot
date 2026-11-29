@@ -47,6 +47,7 @@ describe('reading a page of flights', () => {
         scheduleStatus: 'ON-TIME',
         landingRate: null,
         distanceNm: null,
+        callsign: null,
       },
     ]);
     assert.deepEqual([page.count, page.lastId, page.firstAt, page.lastAt], [1, 7, Date.UTC(2026, 10, 11, 11), Date.UTC(2026, 10, 11, 11)]);

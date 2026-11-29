@@ -821,6 +821,25 @@ export const MIGRATIONS: string[] = [
     created_at INTEGER NOT NULL
   );
   `,
+  // v47: the callsign of a FsHub flight, and what a hard landing was judged to be (one of the airline's flights, the pilot's own, or one for a manager).
+  `
+  ALTER TABLE fshub_flights ADD COLUMN callsign TEXT;
+  CREATE TABLE landing_checks (
+    panel_id  INTEGER NOT NULL REFERENCES panels(id) ON DELETE CASCADE,
+    flight_id INTEGER NOT NULL,
+    verdict   TEXT NOT NULL CHECK (verdict IN ('airline','personal','unsure')),
+    at        INTEGER NOT NULL,
+    PRIMARY KEY (panel_id, flight_id)
+  );
+  `,
+  // v48: the per cent of a flight's profit an airline pays its pilot (null: the usual 15).
+  `
+  ALTER TABLE panels ADD COLUMN pay_share INTEGER;
+  `,
+  // v49: the least an airline pays its pilot for a flight, in whole dollars (null: the usual 2,000).
+  `
+  ALTER TABLE panels ADD COLUMN pay_minimum INTEGER;
+  `,
 ];
 
 export function openDatabase(path: string): DatabaseSync {

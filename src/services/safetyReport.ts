@@ -51,6 +51,8 @@ export interface PenaltyReport {
   tier: FineTier;
   /** The percentage of the flight's profit the pilot is paid after this landing, and the limit of the tier as the aircraft's limits had it (feet per minute). */
   share: number;
+  /** The share the airline usually pays, when it is not 15%. */
+  usualShare?: number;
   limit: number;
   /** The aircraft's type (ICAO code), when FsHub gave one. */
   aircraft: string | null;
@@ -143,7 +145,7 @@ export function penaltyMessage(r: PenaltyReport, pilotTold: boolean | null, logg
     `**Flight:** ${r.flightNumber ? `${plainText(truncate(r.flightNumber, 40))} · ` : ''}${r.dep} → ${r.arr}${r.flightNumber ? '' : ' (not matched to a flight in the schedule)'}`,
     `**Landed:** <t:${Math.floor(r.landedAt / 1000)}:f> (${utcText(r.landedAt)} UTC)`,
     `**Landing rate:** ${r.rate} fpm${r.aircraft ? ` in the ${plainText(r.aircraft)} (its ${tierName(r.tier)} limit is -${r.limit} fpm)` : ` (the ${tierName(r.tier)} limit is -${r.limit} fpm)`}`,
-    `The pilot's pay for this flight is cut (${r.share}% of the profit instead of 15%, and the airline's minimum-pay rule).`,
+    `The pilot's pay for this flight is cut (${r.share}% of the profit instead of ${r.usualShare ?? 15}%, and the airline's minimum-pay rule).`,
     pilotTold === null ? "The pilot isn't linked to a Discord account, so they were not sent the safety notice." : pilotTold ? 'The pilot has been sent the safety notice.' : "The pilot couldn't be sent the safety notice (closed DMs, perhaps).",
     ...(logged === null ? [] : [logged ? `Added to ${HARD_LANDINGS_CSV} in my data folder.` : `I couldn't add it to ${HARD_LANDINGS_CSV} (is the file open in another program?). I'll try again.`]),
   ].join('\n');
@@ -181,7 +183,12 @@ const dayText = (ms: number): string => `${new Date(ms).getUTCDate()} ${MONTHS[n
 /** What managers are told about flights that were left unfilled because the landing rate could not be trusted. */
 export function doubtMessage(airline: string, held: HeldFlight[]): string {
   const lines = held.slice(0, DOUBT_LISTED).map((h) => {
-    const why = h.reason === 'no-landing-rate' ? 'FsHub has no landing rate for it' : `FsHub's landing rate for it (-${h.fpm ?? IMPLAUSIBLE_FPM + 1} fpm) is too hard to believe as a touchdown`;
+    const why =
+      h.reason === 'no-landing-rate'
+        ? 'FsHub has no landing rate for it'
+        : h.reason === 'airline-flight-unsure'
+          ? "you were asked to check whether it was one of the airline's flights"
+          : `FsHub's landing rate for it (-${h.fpm ?? IMPLAUSIBLE_FPM + 1} fpm) is too hard to believe as a touchdown`;
     const pilot = h.pilot ? `, pilot in the sheet: ${plainText(truncate(h.pilot, 40))}` : '';
     return `• **${plainText(truncate(h.callsign || h.route, 30))}** ${plainText(h.route)}, ${dayText(h.day)}${pilot}: ${why}.`;
   });

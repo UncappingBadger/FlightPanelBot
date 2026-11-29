@@ -130,6 +130,9 @@ function pick(candidates: FlownFlight[], leg: LegView, strict: boolean, named: n
   return candidates.length === 1 ? (candidates[0] as FlownFlight) : null;
 }
 
+/** A freighter a schedule names apart from the type FsHub and Aeroconomy record it as (`MD1F` is an `MD11`). */
+const SCHEDULE_NAMES: Readonly<Record<string, string>> = { MD1F: 'MD11' };
+
 /**
  * Whether the aircraft flown is the one the schedule asked for: true or false when both are aircraft type codes
  * that can be compared, null when they can't (no requirement, a type given in words, or a code that is only an
@@ -138,8 +141,9 @@ function pick(candidates: FlownFlight[], leg: LegView, strict: boolean, named: n
  */
 export function sameAircraft(required: string | null, flown: string | null): boolean | null {
   if (!required || !flown) return null;
-  const want = required.trim().toUpperCase();
-  const got = flown.trim().toUpperCase();
+  const airframe = (code: string) => SCHEDULE_NAMES[code] ?? code;
+  const want = airframe(required.trim().toUpperCase());
+  const got = airframe(flown.trim().toUpperCase());
   if (!/^[A-Z0-9]{3,4}$/.test(want) || !/^[A-Z0-9]{3,4}$/.test(got)) return null;
   if (want === got || isCompatible(want, got)) return true;
   if (got.startsWith(want) || want.startsWith(got)) return null;

@@ -5,12 +5,12 @@ import { plainText } from '../util/format.js';
  * of aircraft it flies (set on the host's settings page, `src/services/airlineSettings.ts`). A landing falls in one of three bands, by how hard it was:
  *
  *  - Warning, from the aircraft's warning limit: a warning by private message, and no fine.
- *  - Tier 1, from its Tier 1 limit: the pilot is paid a share of the flight's profit (8% to start with) instead of 15%, to offset the aircraft damage and the lost
+ *  - Tier 1, from its Tier 1 limit: the pilot is paid a share of the flight's profit (8% to start with) instead of the airline's usual share, to offset the aircraft damage and the lost
  *    customer satisfaction.
  *  - Tier 2, from its Tier 2 limit: the pilot is paid a smaller share (5% to start with).
  *
  * Every number here is the airline's to set: the three limits (for the airline, and for each aircraft type that is to differ), the two shares, and how much of the
- * $2,000 minimum pay a pilot loses after each pay cut. A new airline starts at limits of 400, 500 and 600 feet per minute; an airline that had safety pay on
+ * minimum pay a pilot loses after each pay cut. A new airline starts at limits of 400, 500 and 600 feet per minute; an airline that had safety pay on
  * before the limits could be set kept the 375, 400 and 600 it had (the Tier 1 and Tier 2 it has now were then called Tier 2 and Tier 3, and the warning Tier 1).
  *
  * FsHub records a landing's rate as a negative number (a descent). Here the rate is spoken of as feet per minute without its sign: 450 is -450.
@@ -79,7 +79,7 @@ export function readLanding(rate: number | null | undefined, limits: SafetyLimit
 export interface SafetyPolicy {
   /** From when it applies: a flight that landed before this is paid as it always was. */
   since: number;
-  /** The percentage (0 to 100) of the $2,000 minimum pay a pilot loses after a Tier 1 landing, and after a Tier 2 landing: 0 keeps the whole minimum. */
+  /** The percentage (0 to 100) of the minimum pay a pilot loses after a Tier 1 landing, and after a Tier 2 landing: 0 keeps the whole minimum. */
   lossTier1: number;
   lossTier2: number;
   /** The percentage (0 to 100) of a flight's profit a pilot is paid after a Tier 1 landing, and after a Tier 2 landing. */
@@ -109,6 +109,7 @@ export interface SafetyPanelSettings {
   safetyLossTier1: number;
   safetyLossTier2: number;
   safetyShareTier1: number;
+  payShare?: number;
   safetyShareTier2: number;
   safetyWarnFpm: number;
   safetyTier1Fpm: number;
@@ -123,8 +124,9 @@ export const safetyPolicyOf = (panel: SafetyPanelSettings, byAircraft: ReadonlyM
         since: panel.safetyPaySince,
         lossTier1: panel.safetyLossTier1,
         lossTier2: panel.safetyLossTier2,
-        shareTier1: panel.safetyShareTier1,
-        shareTier2: panel.safetyShareTier2,
+        // Never more than the usual share, whatever the boxes say: a hard landing cannot raise a pay.
+        shareTier1: Math.min(panel.safetyShareTier1, panel.payShare ?? 100),
+        shareTier2: Math.min(panel.safetyShareTier2, panel.payShare ?? 100),
         defaults: { warn: panel.safetyWarnFpm, tier1: panel.safetyTier1Fpm, tier2: panel.safetyTier2Fpm },
         byAircraft,
       };
@@ -133,9 +135,9 @@ export const safetyPolicyOf = (panel: SafetyPanelSettings, byAircraft: ReadonlyM
 export interface SafetyFine {
   tier: FineTier;
   fpm: number;
-  /** The percentage of the $2,000 minimum pay the pilot loses. */
+  /** The percentage of the minimum pay the pilot loses. */
   minimumLoss: number;
-  /** The percentage of the flight's profit the pilot is paid instead of the usual 15%. */
+  /** The percentage of the flight's profit the pilot is paid instead of the usual share. */
   share: number;
   /** The limit of the band, as the aircraft's limits had it. */
   limit: number;
@@ -167,8 +169,10 @@ export interface SafetyNoticeSubject {
   /** `EGLL → EGKK`. */
   route: string;
   airline: string | null;
-  /** The percentage of the $2,000 minimum pay the airline takes off after a Tier 1 or Tier 2 landing. */
+  /** The percentage of the minimum pay the airline takes off after a Tier 1 or Tier 2 landing. */
   minimumLoss: number;
+  /** The airline's minimum pay in whole dollars (2,000 when not said). */
+  minimumPay?: number;
   /** The percentage of the flight's profit the pilot is paid after this landing (for a Tier 1 or Tier 2 one). */
   share: number;
   /** The limits that judged this landing: the aircraft's own, or the airline's default. */
@@ -191,16 +195,17 @@ function noticeText(s: SafetyNoticeSubject): string {
 
 /** The private message a pilot is sent about a hard landing, in the words the airline's CEO wrote, with the flight, the rate and the limits of the aircraft it is about. */
 export function safetyNotice(s: SafetyNoticeSubject): string {
+  const minimum = `$${(s.minimumPay ?? 2000).toLocaleString('en-US')}`;
   const where = [`${plainText(s.route)}`, `landing rate **-${s.fpm} fpm**`, ...(s.aircraft ? [plainText(s.aircraft)] : []), ...(s.airline ? [plainText(s.airline)] : [])].join(' · ');
   const lines = [HEADING[s.tier], where, '', noticeText(s)];
   lines.push(`*${s.aircraft ? `The limits for the ${plainText(s.aircraft)}` : "The airline's limits"}: warning from -${s.limits.warn} fpm, Tier 1 from -${s.limits.tier1}, Tier 2 from -${s.limits.tier2}.*`);
   if (s.tier !== 'warning') {
     lines.push(
       s.minimumLoss <= 0
-        ? "The airline's $2,000 minimum pay still applies to this flight."
+        ? `The airline's ${minimum} minimum pay still applies to this flight.`
         : s.minimumLoss >= 100
-          ? "The airline's safety rule takes all of the $2,000 minimum pay: this flight pays only the share above, and a flight that lost money pays nothing."
-          : `The airline's safety rule takes ${s.minimumLoss}% off the $2,000 minimum pay, and off the distance pay of a flight that lost money.`,
+          ? `The airline's safety rule takes all of the ${minimum} minimum pay: this flight pays only the share above, and a flight that lost money pays nothing.`
+          : `The airline's safety rule takes ${s.minimumLoss}% off the ${minimum} minimum pay, and off the distance pay of a flight that lost money.`,
     );
   }
   return lines.join('\n');

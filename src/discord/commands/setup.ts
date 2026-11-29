@@ -432,27 +432,27 @@ export const setupCommand: Command = {
         .addStringOption((o) =>
           o
             .setName('mode')
-            .setDescription('Turn it on (I ask what percentage of the $2,000 minimum a pilot loses) or off')
+            .setDescription('Turn it on (I ask what percentage of the minimum pay a pilot loses) or off')
             .addChoices({ name: 'On: hard landings cut the pilot pay, and pilots are sent a safety notice', value: 'on' }, { name: 'Off: pay as it always was (the default)', value: 'off' }),
         )
         .addIntegerOption((o) =>
           o
             .setName('minimum-loss')
-            .setDescription('Per cent of the $2,000 minimum a pilot loses after a hard landing, for both tiers (0 keeps it all)')
+            .setDescription('Per cent of the minimum pay a pilot loses after a hard landing, for both tiers (0 keeps it all)')
             .setMinValue(0)
             .setMaxValue(100),
         )
         .addIntegerOption((o) =>
           o
             .setName('tier1-loss')
-            .setDescription('Per cent of the $2,000 minimum a pilot loses after a Tier 1 landing (to set the tiers apart)')
+            .setDescription('Per cent of the minimum pay a pilot loses after a Tier 1 landing (to set the tiers apart)')
             .setMinValue(0)
             .setMaxValue(100),
         )
         .addIntegerOption((o) =>
           o
             .setName('tier2-loss')
-            .setDescription('Per cent of the $2,000 minimum a pilot loses after a Tier 2 landing (to set the tiers apart)')
+            .setDescription('Per cent of the minimum pay a pilot loses after a Tier 2 landing (to set the tiers apart)')
             .setMinValue(0)
             .setMaxValue(100),
         )

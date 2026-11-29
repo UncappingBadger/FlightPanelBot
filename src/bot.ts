@@ -39,6 +39,7 @@ import { JobEvents } from './services/events.js';
 import { FlightTimes } from './services/flightTime.js';
 import { FsHubSync } from './services/fshubSync.js';
 import { HardLandings } from './services/hardLanding.js';
+import { LandingCheck } from './services/landingCheck.js';
 import { HARD_LANDINGS_CSV, managerRoles, managersLookup, tellDoubts } from './services/safetyReport.js';
 import { JobService } from './services/jobs.js';
 import { AeroconomyAccountClient } from './aeroconomy/account.js';
@@ -175,14 +176,19 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   // A pilot FsHub shows landing very hard gets a light-hearted message (they can switch it off). It only needs FsHub's flights, so it rides on that read.
   let notifier: Notifier | null = null;
   const managersOf = managersLookup(store, async (guildId, roleIds) => (await notifier?.managerIds(guildId, roleIds)) ?? []);
+  // FsHub lists a pilot's own flights among the airline's: before anything is done about a landing, the callsign, the schedule and the
+  // logbooks of the airline's aircraft say whether it was one of the airline's.
+  const landingCheck = new LandingCheck(store, config.fshubToken ? async (panel) => (profits ? profits.companyFlights(panel) : null) : null, { logger: log });
   const hardLandings = new HardLandings(store, async (discordId, content) => (await notifier?.dm(discordId, content)) === true, {
     logger: log,
+    landingCheck,
     managers: managersOf,
     nameOf: async (discordId) => (await notifier?.nameOf(discordId)) ?? null,
     // The CSV of penalty landings sits in the data folder, beside the database (none for an in-memory one, which is for tests and demos).
     csvFile: config.databasePath === ':memory:' ? null : join(dirname(config.databasePath), HARD_LANDINGS_CSV),
   });
-  const fshubSync = fshub ? new FsHubSync(store, fshub, panels, { logger: log, completed: (panelId) => jobs.completed(panelId), onFlights: (panel, flights) => hardLandings.check(panel, flights), slot }) : null;
+  // Not waited for: looking at the logbooks takes a while, and a pilot who pressed Complete is waiting on this read.
+  const fshubSync = fshub ? new FsHubSync(store, fshub, panels, { logger: log, completed: (panelId) => jobs.completed(panelId), onFlights: (panel, flights) => void hardLandings.check(panel, flights), slot }) : null;
   // Optional: with a Google service account, pilots' names and completions are written to a linked sheet.
   // Demo mode never writes to a real sheet unless asked to, since its pilots and flights are made up.
   let writeback: SheetWriteBack | null = null;
@@ -325,8 +331,8 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     panels.refresh = (id, o) => perf.time('panel redraw', () => realRedraw(id, o));
   }
 
-  // `/setup profit`: reads the airline's aircraft logbooks on Aeroconomy with the host's FsHub token, which Aeroconomy accepts too. It is only
-  // ever used when an admin runs that command (nothing is read, and nothing is written, by itself), and only for reading.
+  // The airline's aircraft and their logbooks on Aeroconomy, read with the host's FsHub token, which Aeroconomy accepts too: when an admin asks
+  // for a profit check or the fleet, and by itself to check whose flight a hard landing was (see landingCheck.ts). Reads only.
   const profits = config.fshubToken
     ? new AirlineProfits({ store, account: new AeroconomyAccountClient(config.fshubToken, { logger: log, userAgent: `FlightPanelBot/${process.env.FPB_VERSION ?? 'dev'}` }), publicClient: aeroPublic, ...(fshub ? { fshub } : {}), onHeld: (panel, held) => tellDoubts({ store, send: async (discordId, content) => (await notifier?.dm(discordId, content)) === true, managers: managersOf, now: appNow, log }, panel, held), logger: log })
     : null;

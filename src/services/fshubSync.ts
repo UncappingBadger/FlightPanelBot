@@ -197,6 +197,7 @@ export class FsHubSync {
             aircraftName: f.aircraftName,
             scheduleStatus: f.scheduleStatus,
             landingRate: f.landingRate ?? null,
+            callsign: f.callsign ?? null,
           }));
         added += this.store.upsertFshubFlights(panel.id, rows);
         // Whatever uses the flights just read (a remark about a very hard landing) must never make the read itself look like it failed.

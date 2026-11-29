@@ -726,8 +726,9 @@ const safetySettings = (c: Cx): AirlineSettings => new AirlineSettings({ store: 
 const safetyLines = (v: SafetyView): string[] => [
   `Pay cuts for hard landings: ${onOff(v.on)}`,
   `Landing limits (feet per minute): warning **-${v.defaults.warn}**, Tier 1 **-${v.defaults.tier1}**, Tier 2 **-${v.defaults.tier2}**`,
-  `After a Tier 1 landing the pilot is paid **${v.shareTier1}%** of the profit and loses **${v.lossTier1}%** of the $2,000 minimum.`,
-  `After a Tier 2 landing the pilot is paid **${v.shareTier2}%** of the profit and loses **${v.lossTier2}%** of the $2,000 minimum.`,
+  `Pilots are usually paid **${v.payShare}%** of a flight's profit, and at least **$${v.payMinimum.toLocaleString('en-US')}** (the server owner sets both on the settings page).`,
+  `After a Tier 1 landing the pilot is paid **${Math.min(v.shareTier1, v.payShare)}%** of the profit and loses **${v.lossTier1}%** of the minimum pay.`,
+  `After a Tier 2 landing the pilot is paid **${Math.min(v.shareTier2, v.payShare)}%** of the profit and loses **${v.lossTier2}%** of the minimum pay.`,
   `Cuts written in the sheet's Safety Deductions column: **${v.deductions ? 'Yes' : 'No'}**`,
   `Aircraft types with limits of their own: **${v.ownCount}**`,
 ];
@@ -790,8 +791,8 @@ const safetyScreen: Screen = {
           'Pay after a hard landing',
           textField('s1', 'Tier 1: % of the profit paid', { value: String(v.shareTier1), max: 3 }),
           textField('s2', 'Tier 2: % of the profit paid', { value: String(v.shareTier2), max: 3 }),
-          textField('l1', 'Tier 1: % of the $2,000 minimum lost', { value: String(v.lossTier1), max: 3 }),
-          textField('l2', 'Tier 2: % of the $2,000 minimum lost', { value: String(v.lossTier2), max: 3 }),
+          textField('l1', 'Tier 1: % of the minimum pay lost', { value: String(v.lossTier1), max: 3 }),
+          textField('l2', 'Tier 2: % of the minimum pay lost', { value: String(v.lossTier2), max: 3 }),
         ),
       ));
     }

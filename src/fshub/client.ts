@@ -79,6 +79,8 @@ export interface FsHubFlight {
   landingRate?: number | null;
   /** The distance FsHub says the flight was flown, in nautical miles, or null/missing when it gave none. */
   distanceNm?: number | null;
+  /** The callsign of the flight plan, letters and digits only, or null/missing when the pilot filed none. */
+  callsign?: string | null;
 }
 
 /** One page of an airline's flights, oldest first. */
@@ -169,7 +171,15 @@ const FlightSchema = z.object({
   // Whatever FsHub puts here is read leniently (and below): an odd value must never cost the whole flight.
   landing_rate: z.unknown().optional(),
   distance: z.unknown().optional(),
+  plan: z.unknown().optional(),
 });
+
+/** The callsign of a flight plan (`plan: { callsign }`), upper case with nothing but letters and digits; null for no plan or anything else. */
+export function callsignOf(plan: unknown): string | null {
+  const raw = (plan as { callsign?: unknown } | null | undefined)?.callsign;
+  const callsign = typeof raw === 'string' ? raw.toUpperCase().replace(/[^A-Z0-9]/g, '') : '';
+  return callsign !== '' && callsign.length <= 12 ? callsign : null;
+}
 
 /**
  * The distance FsHub recorded for a flight, in nautical miles (`distance: { nm, km }`). Anything that is not a plain, sensible
@@ -244,6 +254,7 @@ export function parseFlightPage(items: unknown[]): FlightPage {
       scheduleStatus: status === 'ON-TIME' || status === 'DELAYED' || status === 'LATE' ? status : null,
       landingRate: landingRateOf(f.landing_rate),
       distanceNm: distanceNmOf(f.distance),
+      callsign: callsignOf(f.plan),
     });
   });
   return { flights, count: items.length, lastId, firstAt, lastAt };

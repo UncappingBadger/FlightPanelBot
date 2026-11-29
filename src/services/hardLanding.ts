@@ -2,6 +2,7 @@ import type { FlownFlight, Panel, Store } from '../db/store.js';
 import { plainText, routeText, truncate } from '../util/format.js';
 import { silentLogger, type Logger } from '../util/log.js';
 import { FIRE_KEVIN, REHIRE_KEVIN } from './dailyNote.js';
+import { referralMessage, type Evidence, type LandingCheck } from './landingCheck.js';
 import { IMPLAUSIBLE_FPM, limitsFor, lossForTier, normalizeAircraft, readLanding, safetyNotice, shareForTier, tierName, type FineTier, type SafetyLimits, type SafetyPolicy } from './safetyPay.js';
 import { appendPenaltyCsv, flightNumberOf, penaltyMessage, type ManagerLookup, type PenaltyReport } from './safetyReport.js';
 import { appNow } from '../util/clock.js';
@@ -191,6 +192,9 @@ export class HardLandings {
   private readonly managers: ManagerLookup | null;
   private readonly nameOf: ((discordId: string) => Promise<string | null>) | null;
   private readonly csvFile: string | null;
+  private readonly landingCheck: LandingCheck | null;
+  /** One look at a time: two over the same flights could each send what the other had not yet noted. */
+  private turn: Promise<unknown> = Promise.resolve();
 
   constructor(
     private readonly store: Store,
@@ -205,8 +209,11 @@ export class HardLandings {
       nameOf?: (discordId: string) => Promise<string | null>;
       /** The CSV file penalties are added to. Without it none is kept. */
       csvFile?: string | null;
+      /** Whether a landing was one of the airline's flights (see landingCheck.ts). Without it every flight FsHub lists for the airline is taken to be. */
+      landingCheck?: LandingCheck | null;
     } = {},
   ) {
+    this.landingCheck = opts.landingCheck ?? null;
     this.now = opts.now ?? appNow;
     this.log = opts.logger ?? silentLogger;
     this.airlineName = opts.airlineName ?? ((p) => p.airlineName);
@@ -250,7 +257,7 @@ export class HardLandings {
     if (wantsNotice && owner !== null) {
       let ok = false;
       try {
-        ok = await this.send(owner, safetyNotice({ tier: read.tier, fpm: read.fpm, route: routeText([{ dep: f.dep, arr: f.arr }]), airline: this.airlineName(panel), minimumLoss: lossForTier(policy, read.tier), share, limits, aircraft }));
+        ok = await this.send(owner, safetyNotice({ tier: read.tier, fpm: read.fpm, route: routeText([{ dep: f.dep, arr: f.arr }]), airline: this.airlineName(panel), minimumPay: panel.payMinimum, minimumLoss: lossForTier(policy, read.tier), share, limits, aircraft }));
       } catch (e) {
         this.log.debug(`Could not send a safety notice to ${owner}`, e);
       }
@@ -313,6 +320,7 @@ export class HardLandings {
       airline: this.airlineName(panel),
       tier,
       share,
+      ...(panel.payShare !== 15 ? { usualShare: panel.payShare } : {}),
       limit: tier === 'tier2' ? limits.tier2 : limits.tier1,
       aircraft: normalizeAircraft(f.aircraftIcao),
       rate: -fpm,
@@ -328,8 +336,56 @@ export class HardLandings {
     };
   }
 
+  /** Whether this landing, not dealt with yet, would have the bot message somebody or cut a pay. */
+  private wouldAct(panel: Panel, policy: SafetyPolicy | null, f: FlownFlight, now: number): boolean {
+    if (f.arrivedAt > now + HOUR) return false;
+    // Dealt with before: what follows only finishes what was begun.
+    if (this.store.getSafetyLanding(panel.id, f.flightId) !== null || this.store.hasLandingRemark(f.flightId)) return false;
+    if (policy && f.arrivedAt >= policy.since && now - f.arrivedAt <= SAFETY_FRESH_FOR_MS) {
+      const read = readLanding(f.landingRate, limitsFor(policy, f.aircraftIcao));
+      if (read.kind === 'ok' && read.tier !== null) return true;
+    }
+    // The light-hearted remark: only if it would really go to somebody.
+    if (severityOf(f.landingRate) === null || now - f.arrivedAt > FRESH_FOR_MS) return false;
+    const owner = this.ownerOf(f.pilotId);
+    if (owner === null || !this.store.wantsNotice(owner, 'landing')) return false;
+    const last = this.store.lastLandingRemarkAt(owner);
+    return last === null || now - last >= QUIET_AFTER_MS;
+  }
+
+  /** A landing the bot cannot be sure was one of the airline's flights: the managers are asked, and the pilot is sent nothing. */
+  private async refer(panel: Panel, policy: SafetyPolicy | null, f: FlownFlight, evidence: Evidence): Promise<number> {
+    if (!this.managers) return 0;
+    const owner = this.ownerOf(f.pilotId);
+    let discordName: string | null = null;
+    if (owner !== null && this.nameOf) discordName = (await this.nameOf(owner).catch(() => null))?.trim() || null;
+    const read = policy && f.arrivedAt >= policy.since ? readLanding(f.landingRate, limitsFor(policy, f.aircraftIcao)) : null;
+    const text = referralMessage({
+      airline: this.airlineName(panel),
+      pilotName: discordName ?? (f.pilotName?.trim() || `FsHub pilot ${f.pilotId}`),
+      fshubId: f.pilotId,
+      flight: f,
+      evidence,
+      wouldCutPay: read?.kind === 'ok' && read.tier !== null && read.tier !== 'warning',
+    });
+    let sent = 0;
+    try {
+      for (const id of await this.managers(panel)) if (await this.send(id, text).catch(() => false)) sent++;
+    } catch (e) {
+      this.log.debug('Could not work out who to ask about a hard landing', e);
+    }
+    if (sent === 0) this.log.warn(`No manager of ${panel.airlineName} could be asked about the landing of FsHub flight ${f.flightId}`);
+    return sent;
+  }
+
   /** Deal with these flights, which have just been read for this panel. Never throws. Returns how many messages went out. */
-  async check(panel: Panel, flights: FlownFlight[]): Promise<number> {
+  check(panel: Panel, flights: FlownFlight[]): Promise<number> {
+    const mine = this.turn.then(() => this.look(panel, flights));
+    this.turn = mine;
+    return mine;
+  }
+
+  private async look(panel: Panel, flights: FlownFlight[]): Promise<number> {
     let sent = 0;
     try {
       const now = this.now();
@@ -337,6 +393,16 @@ export class HardLandings {
       this.store.pruneSafety(now - KEEP_MS);
       const policy = this.store.safetyPolicy(panel);
       for (const f of flights) {
+        // FsHub lists a pilot's own flights among the airline's, so nothing is done about a landing until it is known whose flight it was.
+        if (this.landingCheck) {
+          const wanted = this.wouldAct(panel, policy, f, now);
+          const known = this.store.getLandingCheck(panel.id, f.flightId);
+          if (wanted || known) {
+            const { verdict, evidence } = await this.landingCheck.judge(panel, f, now);
+            if (verdict === 'unsure' && evidence) sent += await this.refer(panel, policy, f, evidence);
+            if (verdict !== 'airline') continue;
+          }
+        }
         // An airline with safety pay on sends its own notice (and reports a penalty) before anything light-hearted.
         let afterNotice = false;
         if (policy) {

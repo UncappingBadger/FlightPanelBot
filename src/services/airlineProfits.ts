@@ -9,7 +9,7 @@ import { isUnsetPay, parseMoney, readSheetFlights, type SheetFlight, type SheetF
 import { callsignCode } from './flightEtas.js';
 import { fshubFlightFacts, type FlightFacts } from './fshubDistances.js';
 import { looselySame } from './payroll.js';
-import { paidByDistance, pilotPay, type PayBasis } from './pilotPay.js';
+import { paidByDistance, PAY_MINIMUM, PAY_SHARE_PERCENT, pilotPay, type PayBasis } from './pilotPay.js';
 import { fineFor, limitsFor, normalizeAircraft, readLanding, type FineTier, type SafetyFine, type SafetyPolicy } from './safetyPay.js';
 import type { ProfitFill } from './writeback.js';
 import { appNow } from '../util/clock.js';
@@ -54,7 +54,7 @@ export type PayProblem =
   | 'distance-differs';
 
 /** Why a flight was left unfilled when safety pay is on: FsHub gave no landing rate, or one too hard to believe as a touchdown (a bad reading from the sim or tracker). */
-export type HeldReason = 'no-landing-rate' | 'landing-rate-not-believed';
+export type HeldReason = 'no-landing-rate' | 'landing-rate-not-believed' | 'airline-flight-unsure';
 
 /**
  * A flight left out of the fill, profit and pay together, because safety pay is on and its landing rate cannot be trusted. If in doubt the bot leaves the sheet
@@ -90,6 +90,10 @@ export interface PayPlan {
   distanceNm: number | null;
   problem: PayProblem | null;
   cell: PayCell;
+  /** The airline's own share of a profit for its pilots, only when it is not the usual 15%. */
+  usualShare?: number;
+  /** The airline's own minimum pay, only when it is not the usual $2,000. */
+  usualMinimum?: number;
   /** Set when the pay was cut for a hard landing (safety pay): the tier, the landing rate in feet per minute, the share of the profit it pays and what it would have paid. */
   safety?: { tier: FineTier; fpm: number; share: number; normal: number; minimumLoss: number; byMinimum: boolean } | null;
 }
@@ -230,17 +234,20 @@ export function planPay(
   distances: ReadonlyMap<number, number>,
   wroteBefore = false,
   fine: SafetyFine | null = null,
+  usualShare = PAY_SHARE_PERCENT,
+  usualMinimum = PAY_MINIMUM,
 ): PayPlan {
   const cell = payCellOf(row, wroteBefore);
-  if (cell === 'zeroed') return { amount: null, basis: null, distanceNm: null, problem: null, cell };
-  const none = (problem: PayProblem): PayPlan => ({ amount: null, basis: null, distanceNm: null, problem, cell });
+  const said = { ...(usualShare === PAY_SHARE_PERCENT ? {} : { usualShare }), ...(usualMinimum === PAY_MINIMUM ? {} : { usualMinimum }) };
+  if (cell === 'zeroed') return { amount: null, basis: null, distanceNm: null, problem: null, cell, ...said };
+  const none = (problem: PayProblem): PayPlan => ({ amount: null, basis: null, distanceNm: null, problem, cell, ...said });
   let nm: number | null = null;
   if (paidByDistance(value)) {
     const got = distanceFor(flightId, logbookNm, distances);
     if (typeof got === 'string') return none(got);
     nm = got;
   }
-  const pay = pilotPay(value, nm, fine);
+  const pay = pilotPay(value, nm, fine, usualShare, usualMinimum);
   if (!pay) return none('no-distance');
   // A pay of nothing (a safety fine on a flight that made no profit, where the airline dropped the minimum) is nothing to write.
   return {
@@ -249,6 +256,7 @@ export function planPay(
     distanceNm: nm,
     problem: null,
     cell,
+    ...said,
     // Only set when safety pay had something to say, so a plan made with it off is exactly what it always was.
     ...(pay.safety && fine ? { safety: { tier: pay.safety.tier, fpm: fine.fpm, share: pay.safety.share, normal: pay.safety.normal, minimumLoss: pay.safety.minimumLoss, byMinimum: pay.safety.byMinimum } } : {}),
   };
@@ -270,6 +278,12 @@ export interface SafetyContext {
   aircraft?: ReadonlyMap<number, string | null>;
   /** The airline asked for what a hard landing takes off the pay to be written in the Safety Deductions column too. */
   deductions?: boolean;
+  /** The FsHub flights a manager was asked to look at (see landingCheck.ts): the bot cuts no pay for them. */
+  unsure?: ReadonlySet<number>;
+  /** The per cent of a flight's profit the airline pays its pilot (15 when not said). */
+  usualShare?: number;
+  /** The least the airline pays its pilot, in whole dollars (2,000 when not said). */
+  usualMinimum?: number;
 }
 
 /** The comparison, from the sheet's rows and the logbook's flights (all of them; only the airline's own callsign is used). */
@@ -332,8 +346,12 @@ export function compareProfits(
           continue;
         }
         fine = fineFor(read, flight.landedAt, safety.policy, type);
+        if (fine && safety.unsure?.has(flight.flightId)) {
+          hold('airline-flight-unsure', fine.fpm);
+          continue;
+        }
       }
-      const payPlan = planPay(value, row, flight.flightId, flight.distanceNm, distances, wrote, fine);
+      const payPlan = planPay(value, row, flight.flightId, flight.distanceNm, distances, wrote, fine, safety.usualShare, safety.usualMinimum);
       // What the hard landing took off: what the flight would have paid, less what it pays. Only written beside a pay this bot is writing too (the pay cell empty),
       // into a Safety Deductions cell with nothing in it.
       let deduction: number | null = null;
@@ -437,6 +455,8 @@ export function compareDeductions(
   landing: ReadonlyMap<number, number | null>,
   policy: SafetyPolicy,
   aircraft: ReadonlyMap<number, string | null> = new Map(),
+  usualShare = PAY_SHARE_PERCENT,
+  usualMinimum = PAY_MINIMUM,
 ): Omit<DeductionAnalysis, 'business' | 'aircraft' | 'leased' | 'leasedHidden' | 'leasedProblem' | 'readAt'> & { needFacts: number[] } {
   const usable = flights.filter((f) => isAirlineCallsign(f.callsign, code));
   const { pairs } = pairRows(rows.filter((r) => r.completed), usable, rows.map((r) => r.pilot));
@@ -483,8 +503,8 @@ export function compareDeductions(
       }
       nm = got;
     }
-    const cut = pilotPay(row.profit, nm, fine);
-    const usual = pilotPay(row.profit, nm, null);
+    const cut = pilotPay(row.profit, nm, fine, usualShare, usualMinimum);
+    const usual = pilotPay(row.profit, nm, null, usualShare, usualMinimum);
     if (!cut || !usual) {
       out.noRate++;
       continue;
@@ -602,6 +622,30 @@ export class AirlineProfits {
     return { businessId, types, untyped, problem };
   }
 
+  /**
+   * Which FsHub flights were flown in one of the airline's aircraft, owned or leased, with the aircraft's type: what their logbooks hold. A leased
+   * aircraft whose logbook this account may not see is left out. Reads only.
+   */
+  async companyFlights(panel: Panel): Promise<Map<number, string | null>> {
+    if (panel.fshubAirlineId === null) throw new ProfitError("This panel isn't linked to its airline's FsHub roster, so I don't know which airline's aircraft to look at.");
+    const businessId = await this.businessOf(panel, panel.fshubAirlineId, undefined);
+    const owned = await this.d.account.ownedAircraft(businessId);
+    const { aircraft: leased } = await this.leasedFleet(businessId);
+    const out = new Map<number, string | null>();
+    const seen = new Set<number>();
+    for (const a of [...owned, ...leased]) {
+      if (seen.has(a.serial)) continue;
+      seen.add(a.serial);
+      try {
+        for (const f of await this.d.account.logbook(a.serial)) if (f.flightId !== null) out.set(f.flightId, a.type);
+      } catch (e) {
+        if (!(e instanceof AeroconomyError) || e.status !== 403 || owned.includes(a)) throw e;
+        this.log.debug(`Aeroconomy would not show the logbook of leased aircraft ${a.serial}`);
+      }
+    }
+    return out;
+  }
+
   /** What both a profit check and a look for missing deductions start from: the airline's logbooks, and its sheet read as a schedule. */
   private async gather(panel: Panel, business: number | undefined): Promise<Gathered> {
     const ref = sheetRefOf(panel);
@@ -660,7 +704,7 @@ export class AirlineProfits {
     const wrotePay = this.d.store.payWrittenKeys(panel.id);
     const policy = this.d.store.safetyPolicy(panel);
     if (policy && !this.d.fshub) throw new ProfitError("Safety pay is on for this airline, and it needs FsHub's landing rate for each flight, but the bot has no FsHub token, so the pay cannot be worked out.");
-    const first = compareProfits(sheet.flights, flights, code, new Map(), wrotePay, { policy, landing: new Map(), aircraft: new Map(), deductions: panel.safetyDeductions });
+    const first = compareProfits(sheet.flights, flights, code, new Map(), wrotePay, { policy, landing: new Map(), aircraft: new Map(), deductions: panel.safetyDeductions, usualShare: panel.payShare, usualMinimum: panel.payMinimum });
     const facts = await this.fshubFacts(airlineId, first.needFacts);
     const distances = new Map<number, number>();
     const landing = new Map<number, number | null>();
@@ -670,7 +714,7 @@ export class AirlineProfits {
       landing.set(id, f.landingRate);
       flownTypes.set(id, f.aircraftIcao ?? null);
     }
-    const { needFacts: _needed, ...result } = compareProfits(sheet.flights, flights, code, distances, wrotePay, { policy, landing, aircraft: flownTypes, deductions: panel.safetyDeductions });
+    const { needFacts: _needed, ...result } = compareProfits(sheet.flights, flights, code, distances, wrotePay, { policy, landing, aircraft: flownTypes, deductions: panel.safetyDeductions, unsure: this.d.store.unsureLandings(panel.id), usualShare: panel.payShare, usualMinimum: panel.payMinimum });
     this.log.info(`Compared ${result.matched} flights of ${panel.airlineName} with Aeroconomy's logbooks: ${result.agree} agree, ${result.fills.length} blank, ${result.different.length} differ`);
     const held = result.held ?? [];
     if (held.length > 0 && this.d.onHeld) {
@@ -696,7 +740,7 @@ export class AirlineProfits {
     const { airlineId, businessId, aircraft, leased, leasedHidden, leasedProblem, flights, sheet, code } = await this.gather(panel, business);
     if (!sheet.hasPay) throw new ProfitError("The sheet has no Pilot Pay column, so there is no pay to record a deduction against.");
     if (!sheet.hasDeduction) throw new ProfitError("The sheet has no Safety Deductions column. Add one (headed **Safety Deductions**) and run this again; I never add columns.");
-    const first = compareDeductions(sheet.flights, flights, code, new Map(), new Map(), policy);
+    const first = compareDeductions(sheet.flights, flights, code, new Map(), new Map(), policy, new Map(), panel.payShare, panel.payMinimum);
     const facts = await this.fshubFacts(airlineId, first.needFacts, MAX_DEDUCTION_LOOKUPS);
     const distances = new Map<number, number>();
     const landing = new Map<number, number | null>();
@@ -706,7 +750,7 @@ export class AirlineProfits {
       landing.set(id, f.landingRate);
       flownTypes.set(id, f.aircraftIcao ?? null);
     }
-    const { needFacts: _needed, ...result } = compareDeductions(sheet.flights, flights, code, distances, landing, policy, flownTypes);
+    const { needFacts: _needed, ...result } = compareDeductions(sheet.flights, flights, code, distances, landing, policy, flownTypes, panel.payShare, panel.payMinimum);
     this.log.info(`Looked for missing safety deductions of ${panel.airlineName}: ${result.fills.length} to write, ${result.waiting} waiting for FsHub, ${result.differs} with a pay that is not what the cut gives`);
     return { business: businessId, aircraft, leased, leasedHidden, leasedProblem, readAt: this.now(), ...result };
   }

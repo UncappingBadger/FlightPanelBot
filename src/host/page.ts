@@ -184,7 +184,7 @@ export function renderPage(version: string): string {
 
   <section id="s-fshub" data-pane="fshub-token">
     <h2>4. Optional: connect the bot to FsHub</h2>
-    <p class="muted">With a FsHub token the bot checks the pilot IDs people type and shows the name FsHub has for each, and the <b>FsHub roster</b> tab can read your airline's roster so pilots are matched to their Discord accounts without being asked. It only reads from FsHub and never changes anything there. Without a token the bot never contacts FsHub. Aeroconomy accepts the same token: only when the <b>Profit and pay</b> tab is used does the bot send it to Aeroconomy, and then only to read the airline's aircraft logbooks. It never writes anything to Aeroconomy.</p>
+    <p class="muted">With a FsHub token the bot checks the pilot IDs people type and shows the name FsHub has for each, and the <b>FsHub roster</b> tab can read your airline's roster so pilots are matched to their Discord accounts without being asked. It only reads from FsHub and never changes anything there. Without a token the bot never contacts FsHub. Aeroconomy accepts the same token. The bot sends it there to read your airline's aircraft and their logbooks: when the <b>Profit and pay</b> or <b>Landing safety</b> tab is used, and by itself when a hard landing has to be checked against them. The only thing it ever sends Aeroconomy to change is a payment, if you set up paying pilots and someone confirms it.</p>
     <p class="muted">Create a personal access token at <a href="https://fshub.io/settings/integrations" target="_blank" rel="noopener">fshub.io/settings/integrations</a>. FsHub only shows an airline's roster to its members, so use an account that belongs to your airline. The token acts as that account, so keep it private; you can delete it on that page at any time.</p>
     <label for="fshub">FsHub access token</label>
     <input type="password" id="fshub" autocomplete="off" spellcheck="false" placeholder="Paste the token here">
@@ -245,9 +245,20 @@ export function renderPage(version: string): string {
   <section id="s-airline" style="display:none">
     <h2>Landing safety</h2>
     <p class="muted">Link a pilot's pay to how well they land. A landing is judged by its landing rate in feet per minute, as FsHub recorded it. From the <b>warning</b> limit the pilot is sent a warning and nothing is cut. From the <b>Tier 1</b> limit the pilot is paid only the Tier 1 share of the flight's profit, and from the <b>Tier 2</b> limit the Tier 2 share. Every type of aircraft can have limits of its own; a type without them uses the airline's default. A change applies to flights that land from now on, and a pay already written in the sheet is never changed.</p>
+    <p class="muted">FsHub lists pilots' own flights under the airline too. The bot therefore messages or fines a pilot only when the flight was filed with the airline's callsign, is on the schedule for that route and time, and was flown in one of the airline's aircraft of the right type. When only some of that is so, it does neither and asks the people who <b>Receive hard landing reports</b> to check it. This holds for the light-hearted hard-landing message too, with safety pay off.</p>
     <p id="airline-state" class="muted">Choose an airline at the top of the page.</p>
     <div id="airline-body" class="hidden">
       <p id="sf-scope" style="font-weight:600"></p>
+      <h3 style="margin-top:6px">Pilot pay</h3>
+      <div class="fields">
+        <div class="field"><label for="pay-share">Pilots are paid this % of a flight's profit</label><input class="num" type="number" min="0" max="100" step="1" id="pay-share"></div>
+        <div class="field"><label for="pay-min">Minimum pay for a flight, in dollars</label><input class="num" type="number" min="0" max="500000" step="1" id="pay-min"></div>
+      </div>
+      <p class="muted" style="margin:6px 0 0">15% and $2,000 unless you change them, and only you can, here. No flight pays less than the minimum (0 means there is none). A flight that lost money pays the minimum for its first 1,000 nm and $1,000 more for every further 500. It applies to pay worked out or paid from now on; a pay already in the sheet is never changed.</p>
+      <div class="row"><button id="pay-save">Save pilot pay</button></div>
+      <div class="msg hidden" id="pay-msg"></div>
+
+      <h3>Landing safety pay</h3>
       <label class="check"><input type="checkbox" id="sf-on"> Link the pilots' pay to landing safety</label>
       <p class="muted" id="sf-since" style="margin:6px 0 0"></p>
       <div class="msg hidden" id="sf-block"></div>
@@ -261,12 +272,12 @@ export function renderPage(version: string): string {
       </div>
 
       <h3>What a hard landing does to the pay</h3>
-      <p class="muted" style="margin:0">The share is the per cent of the flight's profit a pilot is paid instead of the usual 15%. A flight that made little, or lost money, normally pays at least $2,000: the loss lowers that minimum by this per cent (0 keeps all of it, 100 means there is no minimum). Check them before you turn safety pay on.</p>
+      <p class="muted" style="margin:0">The share is the per cent of the flight's profit a pilot is paid instead of the usual share above; one set higher than the usual share counts as the usual share. A flight that made little, or lost money, normally pays at least the minimum above: the loss lowers that minimum by this per cent (0 keeps all of it, 100 means there is no minimum). Check them before you turn safety pay on.</p>
       <div class="fields">
         <div class="field"><label for="sf-s1">After a Tier 1 landing the pilot is paid this % of the flight's profit</label><input class="num" type="number" min="0" max="100" step="1" id="sf-s1"></div>
         <div class="field"><label for="sf-s2">After a Tier 2 landing the pilot is paid this % of the flight's profit</label><input class="num" type="number" min="0" max="100" step="1" id="sf-s2"></div>
-        <div class="field"><label for="sf-l1">After a Tier 1 landing the pilot loses this % of the $2,000 minimum pay</label><input class="num" type="number" min="0" max="100" step="1" id="sf-l1"></div>
-        <div class="field"><label for="sf-l2">After a Tier 2 landing the pilot loses this % of the $2,000 minimum pay</label><input class="num" type="number" min="0" max="100" step="1" id="sf-l2"></div>
+        <div class="field"><label for="sf-l1">After a Tier 1 landing the pilot loses this % of the minimum pay</label><input class="num" type="number" min="0" max="100" step="1" id="sf-l1"></div>
+        <div class="field"><label for="sf-l2">After a Tier 2 landing the pilot loses this % of the minimum pay</label><input class="num" type="number" min="0" max="100" step="1" id="sf-l2"></div>
       </div>
       <label class="check"><input type="checkbox" id="sf-ded"> Write what a hard landing takes off the pay in the sheet's Safety Deductions column</label>
       <div class="row"><button id="sf-save">Save the safety pay settings above</button></div>
@@ -726,7 +737,7 @@ export function renderPage(version: string): string {
   /* ---- Landing safety (the Landing safety tab): pay and limits, airline by airline. ---- */
   function loadAirline() {
     airlineId = scope.panel;
-    $('sf-msg').className = 'msg hidden'; $('fleet-msg').className = 'msg hidden';
+    $('sf-msg').className = 'msg hidden'; $('fleet-msg').className = 'msg hidden'; $('pay-msg').className = 'msg hidden';
     api('/api/airline/safety?panel=' + encodeURIComponent(airlineId)).then(renderSafety).catch(function (e) { show($('sf-msg'), e.message, true); });
     loadFleet(false);
   }
@@ -740,6 +751,7 @@ export function renderPage(version: string): string {
     $('sf-block').className = v.cannotTurnOn && !v.on ? 'msg' : 'msg hidden';
     $('sf-block').textContent = v.cannotTurnOn || '';
     $('sf-warn').value = v.defaults.warn; $('sf-t1').value = v.defaults.tier1; $('sf-t2').value = v.defaults.tier2;
+    $('pay-share').value = v.payShare; $('pay-min').value = v.payMinimum;
     $('sf-s1').value = v.shareTier1; $('sf-s2').value = v.shareTier2;
     $('sf-l1').value = v.lossTier1; $('sf-l2').value = v.lossTier2;
     $('sf-ded').checked = !!v.deductions;
@@ -795,6 +807,14 @@ export function renderPage(version: string): string {
     return api(q).then(renderFleet).catch(function (e) { $('fleet-state').textContent = e.message; });
   }
   $('fleet-refresh').onclick = function () { $('fleet-refresh').disabled = true; loadFleet(true).then(function () { $('fleet-refresh').disabled = false; }); };
+  $('pay-save').onclick = function () {
+    $('pay-save').disabled = true;
+    api('/api/airline/safety', { panel: Number(airlineId), payShare: nv('pay-share'), payMinimum: nv('pay-min') }).then(function (v) {
+      if (String(v.id) !== airlineId) return;
+      $('pay-share').value = v.payShare; $('pay-min').value = v.payMinimum;
+      show($('pay-msg'), 'Saved. Pilots are now paid ' + v.payShare + '% of the profit, and at least $' + v.payMinimum.toLocaleString('en-US') + '.', false);
+    }).catch(function (e) { show($('pay-msg'), e.message, true); }).then(function () { $('pay-save').disabled = false; });
+  };
   $('sf-save').onclick = function () {
     var body = {
       panel: Number(airlineId), on: $('sf-on').checked, deductions: $('sf-ded').checked,

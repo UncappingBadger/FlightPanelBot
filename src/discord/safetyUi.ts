@@ -1,6 +1,5 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, type MessageActionRowComponentBuilder } from 'discord.js';
 import type { Panel } from '../db/store.js';
-import { PAY_MINIMUM } from '../services/pilotPay.js';
 import { HARD_LANDINGS_CSV, managerRoles } from '../services/safetyReport.js';
 import { IMPLAUSIBLE_FPM, type SafetyLimits } from '../services/safetyPay.js';
 import { dollarsText } from '../services/payroll.js';
@@ -69,16 +68,16 @@ const tierRows = (panelId: number, idOf: (pct: number) => string): Row[] => [
 ];
 
 /** What the pay of a flight at the minimum comes to after a hard landing, for this percentage: `$2,000 less 25% is $1,500`. */
-const afterLoss = (pct: number): number => Math.ceil((PAY_MINIMUM * (100 - pct)) / 100);
+const afterLoss = (panel: Panel, pct: number): number => Math.ceil((panel.payMinimum * (100 - pct)) / 100);
 
-/** The first question, asked when safety pay is turned on: what percentage of the $2,000 minimum pay does a pilot lose, the same for both tiers or different? */
+/** The first question, asked when safety pay is turned on: what percentage of the minimum pay does a pilot lose, the same for both tiers or different? */
 function question(panel: Panel): SafetyReply {
   return {
     content: [
       `**Turn on landing safety pay for ${plainText(panel.airlineName)}?** One question first.`,
-      `When a pilot lands hard (Tier 1 or Tier 2) on a flight that pays the **${money(PAY_MINIMUM)} minimum** (a small profit, or a flight that lost money), what percentage of that pay should they lose? You can use the same percentage for both tiers, or a different one for each.`,
+      `When a pilot lands hard (Tier 1 or Tier 2) on a flight that pays the **${money(panel.payMinimum)} minimum** (a small profit, or a flight that lost money), what percentage of that pay should they lose? You can use the same percentage for both tiers, or a different one for each.`,
       `• **0%:** they keep the whole minimum, so on a small profit the fine costs nothing.`,
-      `• **25%:** they lose a quarter of it, so the pay is no less than ${money(afterLoss(25))}. **50%:** no less than ${money(afterLoss(50))}.`,
+      `• **25%:** they lose a quarter of it, so the pay is no less than ${money(afterLoss(panel, 25))}. **50%:** no less than ${money(afterLoss(panel, 50))}.`,
       `• **100%:** there is no minimum: the pay is just the tier's share of the profit, and a flight that lost money pays nothing.`,
       'Press a percentage to use it for **both tiers**, or **Different for each tier** and I will ask about Tier 1, then Tier 2 (say 10% for one and 40% for the other). It applies to the distance pay of a flight that lost money too. For any other whole number, run `/setup safety-pay mode:on minimum-loss:15` (both tiers) or `/setup safety-pay mode:on tier1-loss:10 tier2-loss:40`. It only touches flights that land from now on, and you can change it later with the same options. The limits (how hard a landing has to be, aircraft by aircraft) and the shares of the profit are set separately: the limits in the **Landing safety** tab of the bot\'s settings page (the tray icon\'s **Open settings**), and the shares with `tier1-share` and `tier2-share` here.',
     ].join('\n'),
@@ -91,7 +90,7 @@ function tier1Question(panel: Panel): SafetyReply {
   return {
     content: [
       `**Turn on landing safety pay for ${plainText(panel.airlineName)}: Tier 1** (a landing from -${panel.safetyTier1Fpm} fpm, by the airline's default limits).`,
-      `What percentage of the **${money(PAY_MINIMUM)} minimum pay** should a pilot lose after a Tier 1 landing? 0% keeps all of it, 25% leaves ${money(afterLoss(25))}, 50% leaves ${money(afterLoss(50))}, and 100% means there is no minimum. It applies to the distance pay of a flight that lost money too.`,
+      `What percentage of the **${money(panel.payMinimum)} minimum pay** should a pilot lose after a Tier 1 landing? 0% keeps all of it, 25% leaves ${money(afterLoss(panel, 25))}, 50% leaves ${money(afterLoss(panel, 50))}, and 100% means there is no minimum. It applies to the distance pay of a flight that lost money too.`,
       'Next I will ask about Tier 2. For any other whole number, run `/setup safety-pay mode:on tier1-loss:10 tier2-loss:40`.',
     ].join('\n'),
     components: tierRows(panel.id, (pct) => `a${pct}`),
@@ -103,7 +102,7 @@ function tier2Question(panel: Panel, tier1: number): SafetyReply {
   return {
     content: [
       `**Turn on landing safety pay for ${plainText(panel.airlineName)}: Tier 2** (a landing from -${panel.safetyTier2Fpm} fpm, by the airline's default limits). Tier 1 will lose **${tier1}%**.`,
-      `What percentage of the **${money(PAY_MINIMUM)} minimum pay** should a pilot lose after a Tier 2 landing? 0% keeps all of it, 25% leaves ${money(afterLoss(25))}, 50% leaves ${money(afterLoss(50))}, and 100% means there is no minimum.`,
+      `What percentage of the **${money(panel.payMinimum)} minimum pay** should a pilot lose after a Tier 2 landing? 0% keeps all of it, 25% leaves ${money(afterLoss(panel, 25))}, 50% leaves ${money(afterLoss(panel, 50))}, and 100% means there is no minimum.`,
     ].join('\n'),
     components: tierRows(panel.id, (pct) => `b${pct}-${tier1}`),
   };
@@ -152,11 +151,11 @@ export async function reachText(ctx: BotContext, panel: Panel): Promise<string> 
 }
 
 /** What a pilot loses of the minimum pay at one percentage, in words, for a bullet: nothing, all of it, or a share with the least the pay can then be. */
-function lossSentence(loss: number, tierName: string | null): string {
+function lossSentence(panel: Panel, loss: number, tierName: string | null): string {
   const after = tierName === null ? '' : ` after a ${tierName} landing`;
-  if (loss <= 0) return `a pilot loses **nothing** of the ${money(PAY_MINIMUM)} minimum pay${after}, so a small profit is barely touched, and a flight that lost money is paid by its distance as usual`;
-  if (loss >= 100) return `a pilot loses **all** of the ${money(PAY_MINIMUM)} minimum pay${after}. There is no minimum: the pay is exactly the tier's share, and a flight that lost money pays nothing`;
-  return `a pilot loses **${loss}%** of the ${money(PAY_MINIMUM)} minimum pay${after}, so a hard landing never takes the pay below ${money(afterLoss(loss))}, and a flight that lost money is paid by its distance less ${loss}%`;
+  if (loss <= 0) return `a pilot loses **nothing** of the ${money(panel.payMinimum)} minimum pay${after}, so a small profit is barely touched, and a flight that lost money is paid by its distance as usual`;
+  if (loss >= 100) return `a pilot loses **all** of the ${money(panel.payMinimum)} minimum pay${after}. There is no minimum: the pay is exactly the tier's share, and a flight that lost money pays nothing`;
+  return `a pilot loses **${loss}%** of the ${money(panel.payMinimum)} minimum pay${after}, so a hard landing never takes the pay below ${money(afterLoss(panel, loss))}, and a flight that lost money is paid by its distance less ${loss}%`;
 }
 
 /** Where the limits are set: not in Discord, but on the bot's own settings page (the tray icon's "Open settings"), in the "Landing safety" tab. */
@@ -174,15 +173,15 @@ export function safetyStatus(panel: Panel, done = '', managers = 'your managers'
   if (panel.safetyPaySince === null) {
     return [
       `${done}Landing safety pay is **off** for **${name}**: pilots are paid as they always were, and hard landings only get the light-hearted remark.`,
-      '`/setup safety-pay mode:on` turns it on: a hard landing then cuts the pilot\'s pay (Tier 1: ' + `${panel.safetyShareTier1}% of the profit, Tier 2: ${panel.safetyShareTier2}%, from -${panel.safetyTier1Fpm} and -${panel.safetyTier2Fpm} fpm unless an aircraft has limits of its own), the pilot is sent a safety notice, and your managers are sent a report. I will ask what percentage of the ${money(PAY_MINIMUM)} minimum pay a pilot loses first (the same for both tiers, or a different one for each). ${SETTINGS_PAGE} sets the limits aircraft by aircraft.`,
+      '`/setup safety-pay mode:on` turns it on: a hard landing then cuts the pilot\'s pay (Tier 1: ' + `${panel.safetyShareTier1}% of the profit, Tier 2: ${panel.safetyShareTier2}%, from -${panel.safetyTier1Fpm} and -${panel.safetyTier2Fpm} fpm unless an aircraft has limits of its own), the pilot is sent a safety notice, and your managers are sent a report. I will ask what percentage of the ${money(panel.payMinimum)} minimum pay a pilot loses first (the same for both tiers, or a different one for each). ${SETTINGS_PAGE} sets the limits aircraft by aircraft.`,
     ].join('\n');
   }
   const t1 = panel.safetyLossTier1;
   const t2 = panel.safetyLossTier2;
   const minimum =
     t1 === t2
-      ? `**The minimum, the same for both tiers:** ${lossSentence(t1, null)}.`
-      : `**The minimum, set for each tier:** ${lossSentence(t1, 'Tier 1')}; ${lossSentence(t2, 'Tier 2')}.`;
+      ? `**The minimum, the same for both tiers:** ${lossSentence(panel, t1, null)}.`
+      : `**The minimum, set for each tier:** ${lossSentence(panel, t1, 'Tier 1')}; ${lossSentence(panel, t2, 'Tier 2')}.`;
   const defaults: SafetyLimits = { warn: panel.safetyWarnFpm, tier1: panel.safetyTier1Fpm, tier2: panel.safetyTier2Fpm };
   const types = [...own.keys()];
   const ownText =
@@ -193,8 +192,8 @@ export function safetyStatus(panel: Panel, done = '', managers = 'your managers'
     `${done}Landing safety pay is **on** for **${name}**, for flights that landed after <t:${Math.floor(panel.safetyPaySince / 1000)}:f>. A flight that landed before that is paid as it always was.`,
     `• **Limits** (a landing at least this hard, in feet per minute), for an aircraft with none of its own: ${limitsText(defaults)}. ${ownText}`,
     `• **Warning**, a landing from -${defaults.warn} fpm: the pilot is sent a warning, and there is no fine.`,
-    `• **Tier 1**, from -${defaults.tier1} fpm: the pilot is paid **${panel.safetyShareTier1}%** of the flight's profit instead of 15%.`,
-    `• **Tier 2**, from -${defaults.tier2} fpm: the pilot is paid **${panel.safetyShareTier2}%** of the profit.`,
+    `• **Tier 1**, from -${defaults.tier1} fpm: the pilot is paid **${Math.min(panel.safetyShareTier1, panel.payShare)}%** of the flight's profit instead of ${panel.payShare}%.`,
+    `• **Tier 2**, from -${defaults.tier2} fpm: the pilot is paid **${Math.min(panel.safetyShareTier2, panel.payShare)}%** of the profit.`,
     `• ${minimum}`,
     `• **If in doubt, I leave it alone.** The landing rate is FsHub's. A flight it gave no rate for, or a rate beyond -${IMPLAUSIBLE_FPM.toLocaleString('en-US')} fpm (a bad reading), is **not filled in** by \`/setup profit\` (neither its profit nor its pay), and ${managers} is told so someone can fill it in by hand.`,
     `• **Reports.** When a pilot lands at Tier 1 or Tier 2, ${managers} is sent a report by DM (pilot, FsHub ID, flight, route, landing time and rate), and a row is added to **${HARD_LANDINGS_CSV}** in my data folder.`,

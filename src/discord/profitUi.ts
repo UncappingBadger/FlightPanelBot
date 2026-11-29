@@ -16,6 +16,7 @@ import type { Panel } from '../db/store.js';
 import type { TaskId } from '../services/roleTasks.js';
 import { dayName, formatMoney } from '../services/contributions.js';
 import type { DeductionAnalysis, DeductionFill, HeldFlight, PayPlan, PayProblem, ProfitAnalysis, ProfitFillPlan } from '../services/airlineProfits.js';
+import { PAY_MINIMUM, PAY_SHARE_PERCENT } from '../services/pilotPay.js';
 import { tierName } from '../services/safetyPay.js';
 import { WriteBackError } from '../services/writeback.js';
 import { plainText, ts } from '../util/format.js';
@@ -70,6 +71,7 @@ const PROBLEM_TEXT: Record<PayProblem, string> = {
 const HELD_TEXT: Record<HeldFlight['reason'], (h: HeldFlight) => string> = {
   'no-landing-rate': () => 'FsHub has no landing rate for it',
   'landing-rate-not-believed': (h) => `FsHub's landing rate for it (-${h.fpm ?? '?'} fpm) is too hard to believe as a touchdown`,
+  'airline-flight-unsure': () => "your managers were asked to check it was one of the airline's flights",
 };
 
 /** How a pay that was cut for a hard landing came about, in words. */
@@ -79,7 +81,7 @@ function safetyHow(p: PayPlan): string {
     p.distanceNm !== null
       ? `the usual loss pay for ${Math.round(p.distanceNm).toLocaleString('en-US')} nm${s.minimumLoss > 0 ? `, less ${s.minimumLoss}%` : ', with no cut'}`
       : s.byMinimum
-        ? `the $2,000 minimum${s.minimumLoss > 0 ? `, less ${s.minimumLoss}%` : ' kept'}`
+        ? `the ${formatMoney(p.usualMinimum ?? PAY_MINIMUM)} minimum${s.minimumLoss > 0 ? `, less ${s.minimumLoss}%` : ' kept'}`
         : `${s.share}% of the profit`;
   return `${tierName(s.tier)} safety: landed at -${s.fpm} fpm, ${cut}; ${formatMoney(s.normal)} without the cut`;
 }
@@ -97,9 +99,9 @@ function payText(p: PayPlan): string {
     p.basis === 'safety'
       ? safetyHow(p)
       : p.basis === 'share'
-        ? '15% of the profit'
+        ? `${p.usualShare ?? PAY_SHARE_PERCENT}% of the profit`
         : p.basis === 'minimum'
-          ? 'the $2,000 minimum'
+          ? `the ${formatMoney(p.usualMinimum ?? PAY_MINIMUM)} minimum`
           : `loss, ${Math.round(p.distanceNm ?? 0).toLocaleString('en-US')} nm flown`;
   return ` · pilot pay ${formatMoney(p.amount)} (${how})`;
 }
@@ -159,10 +161,13 @@ function deductionBullet(fills: ProfitFillPlan[]): string[] {
 /** Lines on landing safety, when it touches the rows: pay cut, flights left alone for want of a trustworthy reading, and flights held for a later run. */
 function safetyBullets(fills: ProfitFillPlan[], waiting: number, held: HeldFlight[]): string[] {
   const cut = fills.filter((f) => f.payPlan.cell === 'empty' && f.payPlan.safety).length;
+  const unsure = held.filter((h) => h.reason === 'airline-flight-unsure').length;
+  const noRate = held.length - unsure;
   return [
     ...(cut > 0 ? [`• ⚖️ **${cut}** have their pilot pay cut for a hard landing (safety pay)`] : []),
     ...deductionBullet(fills),
-    ...(held.length > 0 ? [`• ⏸️ **${held.length}** are left alone, profit and pay both, because safety pay is on and FsHub's landing rate for ${held.length === 1 ? 'it' : 'them'} can't be trusted: your managers are told, and can fill ${held.length === 1 ? 'it' : 'them'} in by hand`] : []),
+    ...(noRate > 0 ? [`• ⏸️ **${noRate}** are left alone, profit and pay both, because safety pay is on and FsHub's landing rate for ${noRate === 1 ? 'it' : 'them'} can't be trusted: your managers are told, and can fill ${noRate === 1 ? 'it' : 'them'} in by hand`] : []),
+    ...(unsure > 0 ? [`• ⏸️ **${unsure}** are left alone, profit and pay both, because a hard landing there may not have been on one of the airline's flights: your managers are asked to check, and can fill ${unsure === 1 ? 'it' : 'them'} in by hand`] : []),
     ...(waiting > 0 ? [`• ⏳ **${waiting}** would be filled, but FsHub's landing rate for ${waiting === 1 ? 'it' : 'them'} couldn't be read yet, so ${waiting === 1 ? 'it waits' : 'they wait'} for the next run (safety pay is on)`] : []),
   ];
 }
@@ -253,7 +258,9 @@ function payIntro(fills: ProfitFillPlan[]): string {
   const nothingElse = `${deductions} I would change nothing else, and no other cell that has anything in it.`;
   if (s.noColumn === fills.length) return `. The sheet has no Pilot Pay column.${nothingElse}`;
   if (s.fill === 0) return `${tail}.${nothingElse}`;
-  const rule = "15% of the profit, rounded up to a whole dollar (at least $2,000), or for a flight that lost money $2,000 plus $1,000 per 500 nm beyond the first 1,000, by FsHub's distance";
+  const share = fills.find((f) => f.payPlan.usualShare !== undefined)?.payPlan.usualShare ?? PAY_SHARE_PERCENT;
+  const least = formatMoney(fills.find((f) => f.payPlan.usualMinimum !== undefined)?.payPlan.usualMinimum ?? PAY_MINIMUM);
+  const rule = `${share}% of the profit, rounded up to a whole dollar (at least ${least}), or for a flight that lost money ${least} plus $1,000 per 500 nm beyond the first 1,000, by FsHub's distance`;
   return `, and the pilot's pay into **${s.fill}** Pilot Pay cell${s.fill === 1 ? '' : 's'} that ${s.fill === 1 ? 'is' : 'are'} empty or $0: ${rule}${tail}.${nothingElse}`;
 }
 

@@ -40,7 +40,7 @@ export function payrollSettingsText(ctx: BotContext, panel: Panel, s: PayrollSet
       ? '• After a payment goes through, I tick **Pilot Paid** on its row in the sheet (only an empty box is ever ticked).'
       : "• After a payment goes through, **Pilot Paid** can't be ticked for you: writing to the sheet isn't switched on for this panel (the **Sheet write-back** tab of the bot's settings page), so the Pay result lists the rows to tick by hand.",
     connected ? '• The bank connection is **on**. Before the first real payment, send a test payment between two of your accounts to prove it works.' : "• ⚠️ **Paying isn't connected to Aeroconomy yet** (the bot has no access to the airline's bank account). You get the list and can check and change it, but **Pay** stops there: nothing is sent and nothing is recorded as paid.",
-    "• A payment is only ever made once: each has a unique ID that is kept. The pay is taken from the sheet's Pilot Pay column, but never less than **$2,000** a flight, and a flight that lost money gets $2,000 for its first 1,000 nm and $1,000 more for every further 500 nm, by the distance FsHub recorded.",
+    "• A payment is only ever made once: each has a unique ID that is kept. The pay is taken from the sheet's Pilot Pay column, but never less than **$${panel.payMinimum.toLocaleString('en-US')}** a flight, and a flight that lost money gets $${panel.payMinimum.toLocaleString('en-US')} for its first 1,000 nm and $1,000 more for every further 500 nm, by the distance FsHub recorded.",
   ].join('\n');
 }
 

@@ -87,10 +87,14 @@ export interface Panel {
   flightNumbers: boolean;
   /** Landing safety pay (see `services/safetyPay.ts`): when it was turned on, or null while it is off. A flight that landed before then is paid as it always was. */
   safetyPaySince: number | null;
-  /** The percentage (0 to 100) of the $2,000 minimum pay a pilot loses after a Tier 1 landing, and after a Tier 2 landing. */
+  /** The percentage (0 to 100) of the minimum pay (`payMinimum`) a pilot loses after a Tier 1 landing, and after a Tier 2 landing. */
   safetyLossTier1: number;
   safetyLossTier2: number;
-  /** The percentage (0 to 100) of a flight's profit a pilot is paid after a Tier 1 landing, and after a Tier 2 landing (instead of the usual 15%). */
+  /** The percentage (0 to 100) of a flight's profit this airline pays its pilot: 15 unless the server owner set another on the settings page. */
+  payShare: number;
+  /** The least this airline pays its pilot for a flight, in whole dollars: 2,000 unless the server owner set another. */
+  payMinimum: number;
+  /** The percentage (0 to 100) of a flight's profit a pilot is paid after a Tier 1 landing, and after a Tier 2 landing (instead of `payShare`). */
   safetyShareTier1: number;
   safetyShareTier2: number;
   /** The airline's default landing limits, in feet per minute (a landing at least that hard): the warning, Tier 1 and Tier 2. An aircraft type with limits of its own (`safety_limits`) uses those instead. */
@@ -140,6 +144,8 @@ export interface FlownFlight {
   scheduleStatus: string | null;
   /** The rate FsHub recorded at touchdown, in feet per minute (a descent is negative); null or missing when it gave none. */
   landingRate?: number | null;
+  /** The callsign of the flight plan, letters and digits only; null or missing when none was filed. */
+  callsign?: string | null;
 }
 
 /** A flight shorter or longer than this is not a believable record of how long a route takes (a test flight, a flight left running). */
@@ -457,6 +463,8 @@ const toPanel = (r: Row): Panel => ({
   safetyPaySince: nn(r.safety_pay_since),
   safetyLossTier1: r.safety_loss_t1 === undefined || r.safety_loss_t1 === null ? 0 : Math.min(100, Math.max(0, n(r.safety_loss_t1))),
   safetyLossTier2: r.safety_loss_t2 === undefined || r.safety_loss_t2 === null ? 0 : Math.min(100, Math.max(0, n(r.safety_loss_t2))),
+  payShare: r.pay_share === undefined || r.pay_share === null ? 15 : Math.min(100, Math.max(0, n(r.pay_share))),
+  payMinimum: r.pay_minimum === undefined || r.pay_minimum === null ? 2000 : Math.min(500_000, Math.max(0, Math.round(n(r.pay_minimum)))),
   safetyShareTier1: r.safety_share_tier1 === undefined || r.safety_share_tier1 === null ? 8 : Math.min(100, Math.max(0, n(r.safety_share_tier1))),
   safetyShareTier2: r.safety_share_tier2 === undefined || r.safety_share_tier2 === null ? 5 : Math.min(100, Math.max(0, n(r.safety_share_tier2))),
   safetyWarnFpm: r.safety_warn_fpm === undefined || r.safety_warn_fpm === null ? 400 : n(r.safety_warn_fpm),
@@ -491,6 +499,7 @@ const toFlownFlight = (r: Row): FlownFlight => ({
   aircraftName: sn(r.aircraft_name),
   scheduleStatus: sn(r.schedule_status),
   landingRate: nn(r.landing_rate),
+  callsign: sn(r.callsign),
 });
 
 const toHolder = (r: Row): Holder => ({
@@ -738,6 +747,8 @@ export class Store {
       safetyPaySince: number | null;
       safetyLossTier1: number;
       safetyLossTier2: number;
+      payShare: number;
+      payMinimum: number;
       safetyShareTier1: number;
       safetyShareTier2: number;
       safetyWarnFpm: number;
@@ -788,6 +799,8 @@ export class Store {
     const percent = (v: number) => Math.min(100, Math.max(0, Math.round(v)));
     if (patch.safetyLossTier1 !== undefined) (sets.push('safety_loss_t1 = ?'), params.push(percent(patch.safetyLossTier1)));
     if (patch.safetyLossTier2 !== undefined) (sets.push('safety_loss_t2 = ?'), params.push(percent(patch.safetyLossTier2)));
+    if (patch.payShare !== undefined) (sets.push('pay_share = ?'), params.push(percent(patch.payShare)));
+    if (patch.payMinimum !== undefined) (sets.push('pay_minimum = ?'), params.push(Math.min(500_000, Math.max(0, Math.round(patch.payMinimum)))));
     if (patch.safetyShareTier1 !== undefined) (sets.push('safety_share_tier1 = ?'), params.push(percent(patch.safetyShareTier1)));
     if (patch.safetyShareTier2 !== undefined) (sets.push('safety_share_tier2 = ?'), params.push(percent(patch.safetyShareTier2)));
     if (patch.safetyWarnFpm !== undefined) (sets.push('safety_warn_fpm = ?'), params.push(Math.round(patch.safetyWarnFpm)));
@@ -1402,6 +1415,33 @@ export class Store {
   pruneSafety(before: number): void {
     this.run('DELETE FROM safety_landings WHERE handled_at < ?', before);
     this.run('DELETE FROM safety_doubts WHERE noted_at < ?', before);
+    this.run('DELETE FROM landing_checks WHERE at < ?', before);
+  }
+
+  /** What a landing was judged to be, or null when it has not been. */
+  getLandingCheck(panelId: number, flightId: number): 'airline' | 'personal' | 'unsure' | null {
+    const r = this.get('SELECT verdict FROM landing_checks WHERE panel_id = ? AND flight_id = ?', panelId, flightId);
+    return r === undefined ? null : (s(r.verdict) as 'airline' | 'personal' | 'unsure');
+  }
+
+  saveLandingCheck(panelId: number, flightId: number, verdict: 'airline' | 'personal' | 'unsure', now: number): void {
+    this.run('INSERT OR IGNORE INTO landing_checks(panel_id, flight_id, verdict, at) VALUES (?,?,?,?)', panelId, flightId, verdict, now);
+  }
+
+  /** The FsHub flights whose landing a manager was asked to look at: nothing is done to their pay by the bot. */
+  unsureLandings(panelId: number): Set<number> {
+    return new Set(this.all("SELECT flight_id FROM landing_checks WHERE panel_id = ? AND verdict = 'unsure'", panelId).map((r) => n(r.flight_id)));
+  }
+
+  /** The schedule's flights with a leg from `dep` to `arr`, whenever they are (not those taken off the schedule). */
+  scheduledFlights(panelId: number, dep: string, arr: string): Job[] {
+    return this.all(
+      `SELECT DISTINCT j.* FROM jobs j JOIN job_legs l ON l.job_id = j.id
+        WHERE j.panel_id = ? AND j.status <> 'removed' AND upper(l.dep) = ? AND upper(l.arr) = ? ORDER BY j.id`,
+      panelId,
+      dep.toUpperCase(),
+      arr.toUpperCase(),
+    ).map(toJob);
   }
 
   /** Whether managers have already been told that this sheet row was left unfilled for want of a usable landing rate. */
@@ -1446,8 +1486,8 @@ export class Store {
       for (const f of flights) {
         const existed = this.get('SELECT 1 AS x FROM fshub_flights WHERE panel_id = ? AND flight_id = ?', panelId, f.flightId) !== undefined;
         this.run(
-          `INSERT OR REPLACE INTO fshub_flights(panel_id, flight_id, pilot_id, pilot_name, dep, arr, departed_at, arrived_at, aircraft_icao, aircraft_name, schedule_status, landing_rate)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+          `INSERT OR REPLACE INTO fshub_flights(panel_id, flight_id, pilot_id, pilot_name, dep, arr, departed_at, arrived_at, aircraft_icao, aircraft_name, schedule_status, landing_rate, callsign)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
           panelId,
           f.flightId,
           f.pilotId,
@@ -1460,6 +1500,7 @@ export class Store {
           f.aircraftName,
           f.scheduleStatus,
           f.landingRate ?? null,
+          f.callsign ?? null,
         );
         if (!existed) added++;
         this.learnRouteTime(panelId, f);

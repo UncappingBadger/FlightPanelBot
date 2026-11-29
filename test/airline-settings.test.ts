@@ -94,6 +94,8 @@ describe('the airline settings', () => {
         cannotTurnOn: null,
         lossTier1: 0,
         lossTier2: 0,
+        payShare: 15,
+        payMinimum: 2000,
         shareTier1: 8,
         shareTier2: 5,
         deductions: false,

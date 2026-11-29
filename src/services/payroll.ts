@@ -37,8 +37,8 @@ export interface PayAmount {
  * What to pay for a flight whose Pilot Pay cell holds an amount: the cell's amount, but never less than the airline's rule gives.
  * Aeroconomy's own pay for a flight is a share of its profit ($34 on $225), which is not what the airline pays:
  *
- *  - every flight pays at least the $2,000 minimum (a flight that made a profit, or lost money);
- *  - a flight that lost money pays $2,000 for the first 1,000 nm and $1,000 more for every further 500 nm (a started 500 counting as a whole
+ *  - every flight pays at least the airline's minimum, `minimum` ($2,000 unless it set another), whether it made a profit or lost money;
+ *  - a flight that lost money pays that minimum for the first 1,000 nm and $1,000 more for every further 500 nm (a started 500 counting as a whole
  *    one), by the distance FsHub recorded (`nm`). Without that distance it can only be raised to the minimum, and says so (`needsDistance`).
  *
  * A cell that already holds more than the rule is paid as it stands. Null when the cell holds no amount (or $0, which is how an unfinished
@@ -47,14 +47,14 @@ export interface PayAmount {
  * Where the airline links pay to landing safety (`trustCell`), the cell is the pay as it stands, whatever it holds: a flight that landed hard has
  * had its pay cut when the cell was filled, and raising it to the usual minimum or distance rule would undo the fine.
  */
-export function payAmount(f: Pick<SheetFlight, 'payRaw' | 'profit'>, nm: number | null, trustCell = false): PayAmount | null {
+export function payAmount(f: Pick<SheetFlight, 'payRaw' | 'profit'>, nm: number | null, trustCell = false, minimum = PAY_MINIMUM): PayAmount | null {
   const dollars = parseMoney(f.payRaw);
   if (dollars === null || dollars <= 0) return null;
   const cell = centsOf(dollars);
   if (trustCell) return { cents: cell, sheetCents: null, lossNm: null, needsDistance: false };
   const lost = f.profit !== null && f.profit < 0;
-  const byDistance = lost && nm !== null ? pilotPay(f.profit as number, nm) : null;
-  const rule = centsOf(byDistance ? byDistance.amount : PAY_MINIMUM);
+  const byDistance = lost && nm !== null ? pilotPay(f.profit as number, nm, null, undefined, minimum) : null;
+  const rule = centsOf(byDistance ? byDistance.amount : minimum);
   const cents = Math.max(cell, rule);
   return { cents, sheetCents: cents > cell ? cell : null, lossNm: byDistance ? nm : null, needsDistance: lost && byDistance === null };
 }
@@ -262,9 +262,9 @@ function keyParts(sourceKey: string): { route: string; day: number } | null {
 }
 
 /** Is this payment the amount this row's Pilot Pay comes to (as it stands, or raised to the minimum)? */
-function cellPays(f: Pick<SheetFlight, 'payRaw'>, cents: number): boolean {
+function cellPays(f: Pick<SheetFlight, 'payRaw'>, cents: number, minimum: number): boolean {
   const dollars = parseMoney(f.payRaw);
-  return dollars !== null && (cents === centsOf(dollars) || cents === Math.max(centsOf(dollars), centsOf(PAY_MINIMUM)));
+  return dollars !== null && (cents === centsOf(dollars) || cents === Math.max(centsOf(dollars), centsOf(minimum)));
 }
 
 /**
@@ -273,7 +273,7 @@ function cellPays(f: Pick<SheetFlight, 'payRaw'>, cents: number): boolean {
  * pay is the amount paid first, then the one still under its key, then one whose box is ticked. Each payment covers one row and each row one
  * payment. `loose` are the payments no row accounts for any more (the row was re-dated, re-routed, renamed or taken out of the sheet).
  */
-export function matchPaid<T extends PaidRecord>(flights: SheetFlight[], records: readonly T[]): { taken: Map<string, T>; loose: T[] } {
+export function matchPaid<T extends PaidRecord>(flights: SheetFlight[], records: readonly T[], minimum = PAY_MINIMUM): { taken: Map<string, T>; loose: T[] } {
   const completed = flights.filter((f) => f.completed);
   const rows = completed.flatMap((f) => {
     const at = keyParts(f.sourceKey);
@@ -285,7 +285,7 @@ export function matchPaid<T extends PaidRecord>(flights: SheetFlight[], records:
       if (!was) return [];
       return rows
         .filter((r) => r.route === was.route && r.day === was.day && samePilot(r.f.pilot, record.pilot))
-        .map((r) => ({ i, f: r.f, points: (cellPays(r.f, record.cents) ? 4 : 0) + (r.f.sourceKey === record.sourceKey ? 2 : 0) + (r.f.pilotPaid === true ? 1 : 0) }));
+        .map((r) => ({ i, f: r.f, points: (cellPays(r.f, record.cents, minimum) ? 4 : 0) + (r.f.sourceKey === record.sourceKey ? 2 : 0) + (r.f.pilotPaid === true ? 1 : 0) }));
     })
     .sort((a, b) => b.points - a.points || a.i - b.i || a.f.row - b.f.row);
   const taken = new Map<string, T>();
@@ -351,6 +351,8 @@ export interface BuildInput {
   distances?: ReadonlyMap<string, number>;
   /** The airline links pay to landing safety, so the Pilot Pay cell is paid as it stands (see `payAmount`). */
   trustCell?: boolean;
+  /** The least the airline pays its pilot, in whole dollars (2,000 when not said). */
+  minimum?: number;
 }
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
@@ -389,7 +391,7 @@ export function buildPayLines(input: BuildInput): { lines: PayLine[]; waiting: n
   for (const f of input.flights) {
     if (!f.completed || f.pilot.trim() === '' || (input.startDay !== null && f.day < input.startDay)) continue;
     if (f.pilotPaid === true || ledger.isTaken(f.sourceKey, f.pilot)) continue;
-    const pay = payAmount(f, input.distances?.get(f.sourceKey) ?? null, input.trustCell === true);
+    const pay = payAmount(f, input.distances?.get(f.sourceKey) ?? null, input.trustCell === true, input.minimum);
     if (pay === null) {
       waiting++;
       continue;

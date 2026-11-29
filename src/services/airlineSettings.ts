@@ -1,4 +1,5 @@
 import type { Panel } from '../db/store.js';
+import { PAY_MINIMUM_MOST } from './pilotPay.js';
 import { defaultLimits, limitsOf, readFleet, type FleetRead, type LimitsDeps } from './safetyLimits.js';
 import { checkLimits, normalizeAircraft, type SafetyLimits } from './safetyPay.js';
 
@@ -37,9 +38,13 @@ export interface SafetyView {
   since: number | null;
   /** Why it cannot be turned on yet (it needs FsHub's landing rates), or null. */
   cannotTurnOn: string | null;
-  /** What per cent of the $2,000 minimum pay a pilot loses after a Tier 1 and after a Tier 2 landing. */
+  /** What per cent of the minimum pay a pilot loses after a Tier 1 and after a Tier 2 landing. */
   lossTier1: number;
   lossTier2: number;
+  /** The per cent of a flight's profit this airline pays its pilot. */
+  payShare: number;
+  /** The least this airline pays its pilot for a flight, in whole dollars. */
+  payMinimum: number;
   /** The per cent of a flight's profit a pilot is paid after a Tier 1 and after a Tier 2 landing. */
   shareTier1: number;
   shareTier2: number;
@@ -81,6 +86,8 @@ export interface SafetyPatch {
   on?: boolean;
   lossTier1?: number;
   lossTier2?: number;
+  payShare?: number;
+  payMinimum?: number;
   shareTier1?: number;
   shareTier2?: number;
   deductions?: boolean;
@@ -138,6 +145,8 @@ export class AirlineSettings {
       cannotTurnOn: this.cannotTurnOn(panel),
       lossTier1: panel.safetyLossTier1,
       lossTier2: panel.safetyLossTier2,
+      payShare: panel.payShare,
+      payMinimum: panel.payMinimum,
       shareTier1: panel.safetyShareTier1,
       shareTier2: panel.safetyShareTier2,
       deductions: panel.safetyDeductions,
@@ -153,10 +162,14 @@ export class AirlineSettings {
     for (const [label, v] of [
       ['What a pilot loses after a Tier 1 landing', patch.lossTier1],
       ['What a pilot loses after a Tier 2 landing', patch.lossTier2],
+      ["The pilot's share of the profit", patch.payShare],
       ['The Tier 1 share of the profit', patch.shareTier1],
       ['The Tier 2 share of the profit', patch.shareTier2],
     ] as const) {
       if (v !== undefined && !isPercent(v)) throw new SettingsError(`${label} must be a whole number of per cent, from 0 to 100.`);
+    }
+    if (patch.payMinimum !== undefined && !(typeof patch.payMinimum === 'number' && Number.isInteger(patch.payMinimum) && patch.payMinimum >= 0 && patch.payMinimum <= PAY_MINIMUM_MOST)) {
+      throw new SettingsError(`The minimum pay must be a whole number of dollars, from 0 to ${PAY_MINIMUM_MOST.toLocaleString('en-US')}.`);
     }
     if (patch.on !== undefined && typeof patch.on !== 'boolean') throw new SettingsError('Say whether safety pay is on or off.');
     if (patch.deductions !== undefined && typeof patch.deductions !== 'boolean') throw new SettingsError('Say whether deductions are written in the sheet.');
@@ -172,6 +185,8 @@ export class AirlineSettings {
     store.updatePanel(panel.id, {
       ...(patch.lossTier1 !== undefined ? { safetyLossTier1: patch.lossTier1 } : {}),
       ...(patch.lossTier2 !== undefined ? { safetyLossTier2: patch.lossTier2 } : {}),
+      ...(patch.payShare !== undefined ? { payShare: patch.payShare } : {}),
+      ...(patch.payMinimum !== undefined ? { payMinimum: patch.payMinimum } : {}),
       ...(patch.shareTier1 !== undefined ? { safetyShareTier1: patch.shareTier1 } : {}),
       ...(patch.shareTier2 !== undefined ? { safetyShareTier2: patch.shareTier2 } : {}),
       ...(patch.deductions !== undefined ? { safetyDeductions: patch.deductions } : {}),

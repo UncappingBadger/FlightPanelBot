@@ -233,7 +233,7 @@ const META: Record<string, Meta> = {
     scope: 'airline',
     status: 'none',
     submit: 'Run',
-    intro: "Compares Aeroconomy's profit for each of the selected airline's flights with its sheet. Check (the default) only reads and reports: it changes nothing. Fill sends a preview of the blank cells to your Discord direct messages, and NOTHING is written to the sheet until you press Write there. Deductions does the same for missing Safety Deductions. To let other people do this, or pay pilots, use Who can do what.",
+    intro: "Compares Aeroconomy's profit for each of the selected airline's flights with its sheet. Check (the default) only reads and reports: it changes nothing. Fill sends a preview of the blank cells to your Discord direct messages, and NOTHING is written to the sheet until you press Write there. Deductions does the same for missing Safety Deductions. To let other people do this, or pay pilots, use Who can do what. The share of the profit pilots are paid is set at the top of the Landing safety tab.",
     labels: { action: 'Action', business: 'Aeroconomy business number' },
     blanks: { action: 'Check: read and report only, change nothing (the default)', business: 'found automatically' },
     choices: { action: { fill: 'Fill: send me a preview of the blank cells, and write only when I press Write', deductions: 'Deductions: send me a preview of the missing Safety Deductions' } },

@@ -142,10 +142,11 @@ export class Payroll {
       flights: sheet.flights,
       info: info.rows,
       startDay: settings.startDay,
-      ledger: this.ledgerView(panel.id, sheet.flights),
+      ledger: this.ledgerView(panel.id, sheet.flights, panel.payMinimum),
       identities: this.identities(panel.id),
       flightRef: (f) => this.d.store.getJobBySourceKey(panel.id, f.sourceKey)?.code ?? f.flightNumber,
       trustCell: panel.safetyPaySince !== null,
+      minimum: panel.payMinimum,
     };
     let built = buildPayLines(input);
     // A flight that lost money is paid by the distance flown. The first pass names the ones whose distance is not known yet; FsHub is asked
@@ -210,9 +211,9 @@ export class Payroll {
     return sheet;
   }
 
-  private ledgerView(panelId: number, flights: SheetFlight[]): LedgerView {
+  private ledgerView(panelId: number, flights: SheetFlight[], minimum: number): LedgerView {
     const store = this.d.store;
-    const paid = matchPaid(flights, store.ledgerOutstanding(panelId));
+    const paid = matchPaid(flights, store.ledgerOutstanding(panelId), minimum);
     return {
       isTaken: (key) => paid.taken.has(key),
       mayBePaid: (flight, who) => mayBePaid(paid.loose, flight, who),
@@ -277,7 +278,7 @@ export class Payroll {
       const at = this.now();
       // Asked again at the moment of sending: the flight may have been paid since the list was made (another list, or an old one put back),
       // under another unique ID and with its row moved. Nothing is awaited between this and writing the payment in the ledger.
-      if (matchPaid(sheet.flights, earlierPayments()).taken.has(line.sourceKey)) {
+      if (matchPaid(sheet.flights, earlierPayments(), panel.payMinimum).taken.has(line.sourceKey)) {
         outcome.skipped.push({ line, reason: 'already-sent' });
         continue;
       }
@@ -313,7 +314,7 @@ export class Payroll {
     // The box is ticked for what was paid just now, and for any flight paid earlier whose box is still empty (a tick that could not be done then).
     const paidNow = new Set(outcome.paid.map((l) => l.sourceKey));
     const ticks: PaidTick[] = outcome.paid.map((l) => ({ sourceKey: l.sourceKey, row: l.row, pilot: l.pilot }));
-    const paidBefore = matchPaid(sheet.flights, earlierPayments().filter((e) => e.status === 'paid')).taken;
+    const paidBefore = matchPaid(sheet.flights, earlierPayments().filter((e) => e.status === 'paid'), panel.payMinimum).taken;
     for (const f of sheet.flights) {
       if (!f.completed || f.pilotPaid !== false || paidNow.has(f.sourceKey)) continue;
       if (paidBefore.has(f.sourceKey)) ticks.push({ sourceKey: f.sourceKey, row: f.row, pilot: f.pilot });

@@ -3,7 +3,7 @@ import type { FineTier, SafetyFine } from './safetyPay.js';
 /**
  * What a pilot is paid for a flight, by the rule the airline's CEO gave:
  *
- *  - A flight that made a profit pays the pilot 15% of the profit, rounded UP to the next whole dollar (Aeroconomy has no cents), and never
+ *  - A flight that made a profit pays the pilot a share of it (15% unless the airline set another), rounded UP to the next whole dollar (Aeroconomy has no cents), and never
  *    less than $2,000. For example 15% of $54,204 is $8,130.60, which pays $8,131, and 15% of $54,203 is $8,130.45, which also pays $8,131.
  *  - A flight that lost money still pays the pilot: a base of $2,000 (which covers the first 1,000 nautical miles flown) and $1,000 more for
  *    every further 500 nautical miles, a started 500 counting as a whole one ("1,001 nm pays $3,000; 1,502 nm pays $4,000").
@@ -12,10 +12,15 @@ import type { FineTier, SafetyFine } from './safetyPay.js';
  * here touches a sheet: it only works the amount out.
  */
 
-/** The share of a profit that is the pilot's, in per cent. */
+/** The share of a profit that is the pilot's, in per cent, for an airline that has not set its own. */
 export const PAY_SHARE_PERCENT = 15;
-/** The least a pilot is paid for a flight. For a flight that lost money it is the base, which covers the first `BASE_COVERS_NM` nautical miles. */
+/**
+ * The least a pilot is paid for a flight, for an airline that has not set its own. For a flight that lost money it is the base, which covers the first
+ * `BASE_COVERS_NM` nautical miles.
+ */
 export const PAY_MINIMUM = 2000;
+/** The most an airline can set the minimum to: no payment may be more. */
+export const PAY_MINIMUM_MOST = 500_000;
 export const BASE_COVERS_NM = 1000;
 /** A flight that lost money: this much more for every further stretch of this many nautical miles, a started stretch counting as a whole one. */
 export const PAY_PER_STRETCH = 1000;
@@ -48,28 +53,28 @@ export const paidByDistance = (profit: number): boolean => profit < 0;
  *  - A share of a loss makes no sense, so a flight that lost money is paid by its distance as usual, less `minimumLoss` per cent (rounded up).
  * Where the whole minimum is lost, a flight that made no profit, or lost money, pays nothing (0).
  */
-export function pilotPay(profit: number, distanceNm: number | null, fine?: Pick<SafetyFine, 'tier' | 'minimumLoss' | 'share'> | null): PilotPay | null {
-  const normal = normalPay(profit, distanceNm);
+export function pilotPay(profit: number, distanceNm: number | null, fine?: Pick<SafetyFine, 'tier' | 'minimumLoss' | 'share'> | null, usualShare = PAY_SHARE_PERCENT, minimum = PAY_MINIMUM): PilotPay | null {
+  const normal = normalPay(profit, distanceNm, usualShare, minimum);
   if (normal === null || !fine) return normal;
   const share = Math.min(100, Math.max(0, fine.share));
   const loss = Math.min(100, Math.max(0, fine.minimumLoss));
   const kept = 100 - loss;
   const lost = paidByDistance(profit);
   const portion = lost ? 0 : Math.ceil((profit * share) / 100);
-  const floor = lost ? 0 : Math.ceil((PAY_MINIMUM * kept) / 100);
+  const floor = lost ? 0 : Math.ceil((minimum * kept) / 100);
   const amount = lost ? Math.ceil((normal.amount * kept) / 100) : Math.max(portion, floor);
   return { amount, basis: 'safety', safety: { tier: fine.tier, share, normal: normal.amount, minimumLoss: loss, byMinimum: !lost && floor > portion } };
 }
 
 /** The pay by the airline's usual rule, with no safety fine. */
-function normalPay(profit: number, distanceNm: number | null): PilotPay | null {
+function normalPay(profit: number, distanceNm: number | null, usualShare: number, minimum: number): PilotPay | null {
   if (!Number.isFinite(profit)) return null;
   if (paidByDistance(profit)) {
     if (distanceNm === null || !Number.isFinite(distanceNm) || distanceNm < 0) return null;
     const stretches = Math.ceil(Math.max(0, distanceNm - BASE_COVERS_NM) / STRETCH_NM);
-    return { amount: PAY_MINIMUM + PAY_PER_STRETCH * stretches, basis: 'distance' };
+    return { amount: minimum + PAY_PER_STRETCH * stretches, basis: 'distance' };
   }
-  // Up, not to the nearest: $8,130.45 is $8,131. A profit in whole dollars times 15 is a whole number, so a share that comes out even stays as it is.
-  const share = Math.ceil((profit * PAY_SHARE_PERCENT) / 100);
-  return share >= PAY_MINIMUM ? { amount: share, basis: 'share' } : { amount: PAY_MINIMUM, basis: 'minimum' };
+  // Up, not to the nearest: $8,130.45 is $8,131. A profit in whole dollars times a whole per cent is a whole number, so a share that comes out even stays as it is.
+  const share = Math.ceil((profit * Math.min(100, Math.max(0, usualShare))) / 100);
+  return share >= minimum ? { amount: share, basis: 'share' } : { amount: minimum, basis: 'minimum' };
 }
