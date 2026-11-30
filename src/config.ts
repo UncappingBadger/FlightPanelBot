@@ -17,6 +17,8 @@ const EnvSchema = z.object({
   DAILY_NOTE_USER_ID: z.string().regex(/^\d{15,21}$/, 'DAILY_NOTE_USER_ID must be a Discord user ID (15 to 21 digits)').optional(),
   DAILY_NOTE_FROM_HOUR: z.coerce.number().int().min(0).max(23).optional(),
   DAILY_NOTE_TO_HOUR: z.coerce.number().int().min(1).max(24).optional(),
+  /** Optional: the channel Doris, the flight attendant, posts in once a day (see services/doris.ts). She is not there without it. */
+  DORIS_CHANNEL_ID: z.string().regex(/^\d{15,21}$/, 'DORIS_CHANNEL_ID must be a Discord channel ID (15 to 21 digits)').optional(),
 });
 
 export interface Config {
@@ -32,6 +34,8 @@ export interface Config {
   fshubToken: string | undefined;
   /** The one person who gets a note a day, and the hours (UTC) it may arrive in. Undefined: no notes. */
   dailyNote?: { userId: string; fromHour: number; toHour: number } | undefined;
+  /** The channel Doris posts in once a day, and the hours (UTC) a post may go in. Undefined: there is no Doris. */
+  doris?: { channelId: string; fromHour: number; toHour: number } | undefined;
   /** Optional Twitch chat: set only when the host chose a channel (see src/twitch). Without it the bot never contacts Twitch. */
   twitch?: TwitchConfig | undefined;
 }
@@ -77,5 +81,6 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     googleServiceAccountFile: e.GOOGLE_SERVICE_ACCOUNT_FILE,
     fshubToken: e.FSHUB_TOKEN ? normalizeFsHubToken(e.FSHUB_TOKEN) || undefined : undefined,
     dailyNote: e.DAILY_NOTE_USER_ID ? { userId: e.DAILY_NOTE_USER_ID, ...dailyHours(e.DAILY_NOTE_FROM_HOUR, e.DAILY_NOTE_TO_HOUR) } : undefined,
+    doris: e.DORIS_CHANNEL_ID ? { channelId: e.DORIS_CHANNEL_ID, ...dailyHours(undefined, undefined) } : undefined,
   };
 }

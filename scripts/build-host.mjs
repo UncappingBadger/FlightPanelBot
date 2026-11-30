@@ -69,8 +69,26 @@ function readNoteUser() {
 }
 const noteUser = readNoteUser();
 
+// The channel Doris posts in: FPB_DORIS_CHANNEL in the environment, else "dorisChannel" in build-local.json. As above, never in the repository.
+function readDorisChannel() {
+  if (debug) return '';
+  let raw = process.env.FPB_DORIS_CHANNEL ?? '';
+  if (!raw) {
+    try {
+      raw = String(JSON.parse(readFileSync(join(root, 'build-local.json'), 'utf8')).dorisChannel ?? '');
+    } catch {
+      raw = '';
+    }
+  }
+  raw = raw.trim();
+  if (raw && !/^\d{15,21}$/.test(raw)) throw new Error('The Doris channel (FPB_DORIS_CHANNEL or build-local.json "dorisChannel") must be a Discord channel ID: 15 to 21 digits.');
+  return raw;
+}
+const dorisChannel = readDorisChannel();
+
 step('Bundling the bot into one file');
 console.log(`  once-a-day note: ${noteUser ? 'a person is built in (the ID is not shown)' : 'nobody built in'}`);
+console.log(`  Doris: ${dorisChannel ? 'a channel is built in (the ID is not shown)' : 'no channel built in'}`);
 await build({
   entryPoints: [join(root, 'src/host/main.ts')],
   outfile: join(work, 'bot.mjs'),
@@ -87,7 +105,7 @@ await build({
   // src/util/builtInNote.ts reads the second: the person the once-a-day note goes to unless settings.json says otherwise.
   // src/util/clock.ts reads __FPB_FAST__: how many times faster than real time the bot's clock runs (1 in every build but a test build; the test-only
   // code in src/testbuild is in every bundle but never used unless it is more than 1).
-  define: { __FPB_DEBUG__: String(debug), __FPB_FAST__: String(test ? scale : 1), __FPB_NOTE_USER__: JSON.stringify(noteUser) },
+  define: { __FPB_DEBUG__: String(debug), __FPB_FAST__: String(test ? scale : 1), __FPB_NOTE_USER__: JSON.stringify(noteUser), __FPB_DORIS_CHANNEL__: JSON.stringify(dorisChannel) },
   logLevel: 'warning',
 });
 const botMjs = readFileSync(join(work, 'bot.mjs'));

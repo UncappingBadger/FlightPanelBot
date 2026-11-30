@@ -13,3 +13,11 @@ export function validNoteUser(raw: unknown): string {
 }
 
 export const BUILT_IN_NOTE_USER: string = validNoteUser(typeof __FPB_NOTE_USER__ === 'undefined' ? undefined : __FPB_NOTE_USER__);
+
+/**
+ * The channel Doris, the flight attendant, posts in (services/doris.ts). Put in at build time the same way (`__FPB_DORIS_CHANNEL__`), so no
+ * server's channel is part of the source. A build given none has no Doris.
+ */
+declare const __FPB_DORIS_CHANNEL__: string | undefined;
+
+export const BUILT_IN_DORIS_CHANNEL: string = validNoteUser(typeof __FPB_DORIS_CHANNEL__ === 'undefined' ? undefined : __FPB_DORIS_CHANNEL__);

@@ -107,6 +107,11 @@ export class Supervisor {
     return this.bot?.setup ?? null;
   }
 
+  /** The channel Doris posts in, or null when the bot is not running or has none for her. */
+  doris(): { name: string; canPost: boolean } | null {
+    return this.phase === 'online' ? (this.bot?.dorisChannel?.() ?? null) : null;
+  }
+
   state(): HostState {
     const settings = loadSettings(this.o.paths);
     const clientId = clientIdFromToken(settings.discordToken);
@@ -177,6 +182,7 @@ export class Supervisor {
       const bot = await this.startBot(toConfig(this.o.paths, settings), {
         log: this.o.log,
         registerCommands: true,
+        dorisOn: () => loadSettings(this.o.paths).doris !== false,
         onServers: (servers) => {
           if (generation !== this.generation) return;
           this.servers = servers;

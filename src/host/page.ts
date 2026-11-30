@@ -299,6 +299,14 @@ export function renderPage(version: string): string {
     </div>
   </section>
 
+  <section data-pane="doris">
+    <h2>Doris, flight attendant</h2>
+    <p class="muted">A sweet old lady to your passengers and a menace to your pilots and management. Once a day, at a random time between 14:00 and 23:00 UTC, she posts one short, light-hearted message in her channel. She pings nobody.</p>
+    <p id="doris-state" class="muted">Checking…</p>
+    <label class="check"><input type="checkbox" id="doris-on"> <span>Doris is on duty</span></label>
+    <div class="msg hidden" id="doris-msg"></div>
+  </section>
+
   <section data-pane="updates">
     <h2>Updates</h2>
     <p id="update-state" class="muted">Checking…</p>
@@ -437,7 +445,9 @@ export function renderPage(version: string): string {
     }, Math.max(intervalSec, 3) * 1000);
   }
   /* ---- Tabs. The host's own settings come first; every /setup command is a tab of its own, made from the command's definition. ---- */
-  var HOST_TABS = [['bot', 'Discord bot'], ['google', 'Google Sheets key'], ['fshub-token', 'FsHub token'], ['twitch', 'Twitch chat'], ['updates', 'Updates'], ['backups', 'Backups'], ['activity', 'Activity']];
+  var HOST_TABS = [['bot', 'Discord bot'], ['google', 'Google Sheets key'], ['fshub-token', 'FsHub token'], ['twitch', 'Twitch chat'], ['doris', 'Doris'], ['updates', 'Updates'], ['backups', 'Backups'], ['activity', 'Activity']];
+  /* Doris has a tab only where she has a channel (or has been switched off, so she can be switched back on). */
+  var dorisShown = false;
   var tabs = [], tabById = {}, current = '', online = false, setupLoaded = false, servers = [], choices = { channels: [], roles: [] };
   var scope = { guild: '', panel: '' };
   var airlineId = '', fleetDefaults = { warn: 400, tier1: 500, tier2: 600 };
@@ -466,12 +476,29 @@ export function renderPage(version: string): string {
     var nav = $('nav'); nav.textContent = '';
     function item(id, label) { var b = add(nav, 'button', label); b.setAttribute('data-tab', id); b.onclick = function () { selectTab(id); }; }
     add(nav, 'h4', 'This computer');
-    HOST_TABS.forEach(function (t) { item(t[0], t[1]); });
+    HOST_TABS.forEach(function (t) { if (t[0] !== 'doris' || dorisShown) item(t[0], t[1]); });
     add(nav, 'h4', 'Roles');
     item('roles', 'Who can do what');
     var group = '';
     tabs.forEach(function (t) { if (t.group !== group) { group = t.group; add(nav, 'h4', group); } item(t.id, t.label); });
   }
+  function markNav() {
+    [].forEach.call(document.querySelectorAll('#nav button'), function (b) { b.className = b.getAttribute('data-tab') === current ? 'on' : ''; });
+  }
+  function renderDoris(d) {
+    var wanted = !!d.channel || !d.on;
+    if (wanted !== dorisShown) {
+      dorisShown = wanted;
+      // Only the list of tabs is redrawn, so a form being filled in elsewhere is left as it is.
+      buildNav(); markNav();
+      if (!wanted && current === 'doris') selectTab('bot');
+    }
+    var c = d.channel, line = 'Her channel shows here while the bot is online.';
+    if (c) line = c.canPost ? 'Her channel is #' + c.name + '.' : 'The bot cannot write in #' + c.name + '. Give it View Channel and Send Messages there, or she stays quiet.';
+    $('doris-state').textContent = (d.on ? '' : 'Doris is switched off. ') + line;
+    if (document.activeElement !== $('doris-on')) $('doris-on').checked = !!d.on;
+  }
+  function dorisPoll() { api('/api/doris').then(renderDoris).catch(function () {}); }
   /* Why a tab cannot be used yet, or empty when it can. */
   function needScope(def) {
     if (!online) return 'Start the bot first (it needs the Discord token, on the Discord bot tab). The servers it is in appear here once it is online.';
@@ -490,7 +517,7 @@ export function renderPage(version: string): string {
   function selectTab(id) {
     current = id;
     try { localStorage.setItem('fpb-tab', id); } catch (e) {}
-    [].forEach.call(document.querySelectorAll('#nav button'), function (b) { b.className = b.getAttribute('data-tab') === id ? 'on' : ''; });
+    markNav();
     var def = tabById[id];
     [].forEach.call(document.querySelectorAll('[data-pane]'), function (p) {
       p.style.display = !def && p.getAttribute('data-pane') === id ? '' : 'none';
@@ -869,6 +896,11 @@ export function renderPage(version: string): string {
   $('backup-auto').onchange = function () {
     api('/api/backup/auto', { enabled: $('backup-auto').checked }).then(renderBackup).catch(function (e) { show($('backup-msg'), e.message, true); });
   };
+  $('doris-on').onchange = function () {
+    var on = $('doris-on').checked;
+    api('/api/doris', { enabled: on }).then(function (d) { renderDoris(d); $('doris-on').checked = !!d.on; show($('doris-msg'), d.on ? 'Saved. Doris is back on duty.' : 'Saved. Doris will not post again until you switch her on.', false); })
+      .catch(function (e) { $('doris-on').checked = !on; show($('doris-msg'), e.message, true); });
+  };
   $('update-auto').onchange = function () {
     api('/api/update/auto', { enabled: $('update-auto').checked }).then(renderUpdate).catch(function (e) { show($('update-msg'), e.message, true); });
   };
@@ -939,7 +971,7 @@ export function renderPage(version: string): string {
     buildNav();
     selectTab(tabById[wanted] || isHost(wanted) ? wanted : 'bot');
   }).catch(function () {});
-  poll(); logs(); twitchPoll(); setInterval(poll, 2500); setInterval(logs, 5000); setInterval(twitchPoll, 5000);
+  poll(); logs(); twitchPoll(); dorisPoll(); setInterval(poll, 2500); setInterval(logs, 5000); setInterval(twitchPoll, 5000); setInterval(dorisPoll, 5000);
 })();
 </script>
 </body>

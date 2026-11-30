@@ -5,7 +5,7 @@ import { dailyHours, type Config } from '../config.js';
 import { validClientId } from '../twitch/clientId.js';
 import { normalizeFsHubToken } from '../fshub/client.js';
 import { parseServiceAccount } from '../google/serviceAccount.js';
-import { BUILT_IN_NOTE_USER, validNoteUser } from '../util/builtInNote.js';
+import { BUILT_IN_DORIS_CHANNEL, BUILT_IN_NOTE_USER, validNoteUser } from '../util/builtInNote.js';
 import type { HostPaths } from './paths.js';
 import { replaceFile } from '../util/files.js';
 
@@ -20,6 +20,8 @@ export interface HostSettings {
   logLevel: LogLevel;
   /** False when the owner has switched the daily backup of the database off. Absent (and not written) otherwise: it is on. */
   dailyBackup?: boolean;
+  /** False when the owner has switched Doris, the flight attendant, off (services/doris.ts). Absent (and not written) otherwise: she is on. */
+  doris?: boolean;
   /**
    * Optional: the host's FsHub personal access token. With it the bot checks the pilot IDs people type and
    * can read an airline's FsHub roster. Empty means the bot never contacts FsHub. (Older versions kept a
@@ -65,6 +67,7 @@ const FileSchema = z.object({
   checkForUpdates: z.boolean().default(true).catch(true),
   logLevel: z.enum(['debug', 'info', 'warn', 'error']).default('info').catch('info'),
   dailyBackup: z.boolean().default(true).catch(true),
+  doris: z.boolean().default(true).catch(true),
   fshubAccessToken: z.string().default('').catch(''),
   dailyNoteUserId: z.string().default('').catch(''),
   dailyNoteFromHour: z.number().int().min(0).max(23).default(14).catch(14),
@@ -130,6 +133,7 @@ export function loadSettings(paths: HostPaths): HostSettings {
     checkForUpdates: parsed.checkForUpdates,
     logLevel: parsed.logLevel,
     ...(parsed.dailyBackup ? {} : { dailyBackup: false }),
+    ...(parsed.doris ? {} : { doris: false }),
     fshubAccessToken: normalizeFsHubToken(parsed.fshubAccessToken),
     ...(/^\d{15,21}$/.test(noteUser) ? { dailyNote: { userId: noteUser, ...dailyHours(parsed.dailyNoteFromHour, parsed.dailyNoteToHour) } } : {}),
     ...(channel || clientId
@@ -207,7 +211,7 @@ export function missingSettings(s: HostSettings): string[] {
  * The settings as the bot's own config object. Throws if the Discord token isn't usable. The once-a-day note goes to the person in
  * settings.json when there is one, else to the person built into this build (none unless the build was given one), else nobody.
  */
-export function toConfig(paths: HostPaths, s: HostSettings, builtInNoteUser: string = BUILT_IN_NOTE_USER): Config {
+export function toConfig(paths: HostPaths, s: HostSettings, builtInNoteUser: string = BUILT_IN_NOTE_USER, builtInDorisChannel: string = BUILT_IN_DORIS_CHANNEL): Config {
   const clientId = clientIdFromToken(s.discordToken);
   if (!clientId) throw new Error(discordTokenProblem(s.discordToken) ?? 'The Discord bot token is not usable.');
   const builtIn = validNoteUser(builtInNoteUser);
@@ -221,6 +225,8 @@ export function toConfig(paths: HostPaths, s: HostSettings, builtInNoteUser: str
     googleServiceAccountFile: existsSync(paths.googleKey) ? paths.googleKey : undefined,
     fshubToken: s.fshubAccessToken || undefined,
     dailyNote: note ? { userId: note.userId, ...dailyHours(note.fromHour, note.toHour) } : undefined,
+    // Her channel is set whether or not she is switched on: the switch is asked each time she would post, so it works without a restart.
+    doris: validNoteUser(builtInDorisChannel) ? { channelId: builtInDorisChannel, ...dailyHours(undefined, undefined) } : undefined,
     twitch: s.twitch && s.twitch.channel ? { tokensFile: paths.twitchTokens, statusFile: paths.twitchStatus, channel: s.twitch.channel, commands: s.twitch.commands, banter: s.twitch.banter, pilotId: s.twitch.pilotId } : undefined,
   };
 }

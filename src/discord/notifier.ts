@@ -1,4 +1,4 @@
-import type { Client } from 'discord.js';
+import { PermissionFlagsBits, type Client } from 'discord.js';
 import { dbg } from '../util/debugBuild.js';
 import type { Logger } from '../util/log.js';
 import type { JobEvent, JobEvents, ReleasedNotice } from '../services/events.js';
@@ -88,6 +88,31 @@ export class Notifier {
       }
     }
     return unsure;
+  }
+
+  /**
+   * A channel by its ID, as far as this bot can tell without asking Discord: its name, the server it is in, and whether the bot may write in
+   * it. Null when it is in none of the servers the bot is in.
+   */
+  channelState(channelId: string): { name: string; guildId: string; canPost: boolean } | null {
+    const channel = this.client.channels.cache.get(channelId);
+    if (!channel || channel.isDMBased()) return null;
+    const me = channel.guild.members.me;
+    const canPost = !!me && channel.isSendable() && channel.permissionsFor(me).has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages]);
+    return { name: channel.name, guildId: channel.guildId, canPost };
+  }
+
+  /** Post in a channel, pinging nobody. False when it could not be done. */
+  async post(channelId: string, content: string): Promise<boolean> {
+    try {
+      const channel = await this.client.channels.fetch(channelId);
+      if (!channel || !channel.isSendable()) return false;
+      await channel.send({ content, allowedMentions: noPings });
+      return true;
+    } catch (e) {
+      this.log.debug(`Could not post in channel ${channelId}`, e);
+      return false;
+    }
   }
 
   /** A person's Discord name (the name they show, or their username), or null when it can't be found. */

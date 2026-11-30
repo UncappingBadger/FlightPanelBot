@@ -200,6 +200,10 @@ export async function startWebServer(opts: WebOptions): Promise<WebServer> {
 
     if (req.method === 'GET' && url.pathname === '/api/twitch') return json(res, 200, twitchView());
 
+    // Doris, the flight attendant: whether she is switched on, and the channel she posts in (null while the bot is offline, or has none).
+    const dorisView = () => ({ on: loadSettings(opts.paths).doris !== false, channel: opts.supervisor.doris() });
+    if (req.method === 'GET' && url.pathname === '/api/doris') return json(res, 200, dorisView());
+
     // The airlines the bot is set up for, and their landing safety pay and landing limits (only while the bot is running: its database is open then).
     // The `/setup` commands as tabs: the tabs (and what each one asks), the servers with their airlines, and a server's channels and roles.
     if (req.method === 'GET' && url.pathname === '/api/setup/tabs') return json(res, 200, { tabs: setupTabs() });
@@ -308,6 +312,16 @@ export async function startWebServer(opts: WebOptions): Promise<WebServer> {
         saveSettings(opts.paths, current);
         if (body.enabled) opts.backups.check(); // a copy that is due is made at once
         return json(res, 200, opts.backups.status());
+      }
+
+      // Switch Doris on or off. It works at once: the bot asks each time she would post.
+      case '/api/doris': {
+        if (typeof body.enabled !== 'boolean') throw new HttpError(400, 'Say whether Doris is on.');
+        const current = loadSettings(opts.paths);
+        if (body.enabled) delete current.doris;
+        else current.doris = false;
+        saveSettings(opts.paths, current);
+        return json(res, 200, dorisView());
       }
 
       case '/api/google-key': {

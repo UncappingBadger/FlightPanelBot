@@ -34,6 +34,7 @@ import { DistanceFiller } from './services/distanceFill.js';
 import { FlightNumberFiller } from './services/flightNumberFill.js';
 import { AutoCompleter } from './services/autoComplete.js';
 import { DailyNote } from './services/dailyNote.js';
+import { Doris } from './services/doris.js';
 import { DepartureWarnings } from './services/departureWarnings.js';
 import { JobEvents } from './services/events.js';
 import { FlightTimes } from './services/flightTime.js';
@@ -88,6 +89,8 @@ export interface StartOptions {
   onServers?: (servers: ServerInfo[]) => void;
   /** Called when what `warning()` answers has changed. */
   onWarning?: () => void;
+  /** Whether Doris is switched on, asked each time she would post. Absent: she is on. */
+  dorisOn?: () => boolean;
   /** How long to wait for Discord to finish connecting after logging in. */
   readyTimeoutMs?: number;
 }
@@ -97,6 +100,8 @@ export interface BotHandle {
   readonly userTag: string;
   readonly userId: string;
   servers(): ServerInfo[];
+  /** The channel Doris posts in and whether the bot may write there; null when she has none in any server this bot is in. */
+  dorisChannel?(): { name: string; canPost: boolean } | null;
   /** Something the owner should know while the bot runs, or null. */
   warning?(): string | null;
   /** What the host's settings page can change about each airline (landing safety pay and its limits), working on the bot's own database. */
@@ -117,7 +122,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   const log = opts.log ?? createLogger(config.logLevel);
   if (TEST_BUILD) {
     // The test build asks nobody but Discord for anything: no Google, FsHub, Aeroconomy account, Twitch or daily note, whatever the settings say.
-    config = { ...config, fshubToken: undefined, googleServiceAccountFile: undefined, twitch: undefined, dailyNote: undefined };
+    config = { ...config, fshubToken: undefined, googleServiceAccountFile: undefined, twitch: undefined, dailyNote: undefined, doris: undefined };
     log.warn(`TEST BUILD: the bot's clock runs ${TIME_SCALE} times faster (a day is ${(24 * 60 / TIME_SCALE).toFixed(1)} minutes, an hour ${(3600 / TIME_SCALE).toFixed(1)} seconds), every sheet is a made-up one in a local file (Google is never asked), and FsHub, Aeroconomy accounts, Twitch and the daily note are off. Link the made-up sheet with /setup sheet link:${TEST_SHEET_URL} (any sheet link gets made-up flights).`);
   }
 
@@ -273,6 +278,22 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   const dailyNote = config.dailyNote
     ? new DailyNote({ store, target: config.dailyNote, send: async (userId, content) => (await notifier?.dm(userId, content)) === true, reachable: async (userId) => (await notifier?.sharesServerWith(userId)) !== false, airlineName: () => airlineOf(config.dailyNote!.userId), logger: log })
     : null;
+  // Doris, the flight attendant: a post a day in her channel, when this program has one and the server owner has not switched her off.
+  const dorisTarget = config.doris;
+  const doris = dorisTarget
+    ? new Doris({
+        store,
+        target: dorisTarget,
+        enabled: () => opts.dorisOn?.() !== false,
+        reachable: (channelId) => !!notifier?.channelState(channelId),
+        send: async (channelId, content) => (await notifier?.post(channelId, content)) === true,
+        airlineName: () => {
+          const guildId = notifier?.channelState(dorisTarget.channelId)?.guildId;
+          return store.listAllPanels().find((p) => p.guildId === guildId)?.airlineName ?? null;
+        },
+        logger: log,
+      })
+    : null;
   // Paying pilots: the list of what is due is made from the airline's sheet, checked by an admin, and paid through Aeroconomy when they press Pay. It is on
   // unless the person running the bot switched it off (src/features.ts). The money is sent with the saved FsHub token, which Aeroconomy accepts as its
   // API key; without one nothing can be paid, and the bot says so.
@@ -319,6 +340,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     ...(writeback ? { backups: timed('backup pilots', new BackupSheetCheck({ store, writeback, logger: log })) } : {}),
     ...(sheetRetries ? { retries: timed('sheet retries', sheetRetries) } : {}),
     ...(dailyNote ? { daily: timed('daily note', dailyNote) } : {}),
+    ...(doris ? { doris: timed('Doris', doris) } : {}),
     ...(fshubSync ? { fshub: timed('FsHub sync', fshubSync) } : {}),
     ...(autoComplete ? { autoComplete: timed('auto-complete', autoComplete) } : {}),
   });
@@ -504,6 +526,10 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     userTag: client.user!.tag,
     userId: client.user!.id,
     servers: () => [...servers.values()],
+    dorisChannel: () => {
+      const state = dorisTarget ? notifier?.channelState(dorisTarget.channelId) : null;
+      return state ? { name: state.name, canPost: state.canPost } : null;
+    },
     warning: () => secondCopy.warning(),
     settings: new AirlineSettings({ store, profits, fshub: fshub !== null, now: appNow }),
     roles: new RoleConsole({ store, menus, guild: async (id) => client.guilds.fetch(id).catch(() => null), now: appNow }),
