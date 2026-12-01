@@ -291,10 +291,8 @@ export class FerryService {
    */
   async claim(panel: Panel, entry: { discordId: string; username: string; fshubId: number; pilotName: string; open: OpenFerry; aircraft: string; tail: string | null; serial: number | null }): Promise<Ferry> {
     const { open } = entry;
-    if (this.openOn(panel.id, entry.discordId, open.dep, open.arr)) throw new FerryError(`You already have a ferry open from ${open.dep} to ${open.arr}. Send \`ferry cancel ${open.dep}-${open.arr}\` first.`);
-    if (entry.serial !== null && this.d.store.listFerries(panel.id, ['pending', 'approved']).some((f) => f.serial === entry.serial)) {
-      throw new FerryError(`${entry.tail} already has a ferry waiting. It has to be flown or cancelled first.`);
-    }
+    const blocked = await this.blockedBy(panel, entry.discordId, open.dep, open.arr, entry.tail, entry.serial);
+    if (blocked) throw new FerryError(blocked);
     const gid = await this.ferryTab(panel);
     if (gid === null) throw new FerryError("Your airline's sheet has no **Ferry Flights** tab I can write to.");
     const now = this.now();
@@ -316,6 +314,34 @@ export class FerryService {
     return this.d.store.getFerry(ferry.id) as Ferry;
   }
 
+  /**
+   * A ferry on record whose row is no longer on the tab (a manager deleted it, or wrote OPEN over it, by hand) can never be flown, so it is let go: marked
+   * cancelled, so it stops blocking a pilot or an aircraft. True when it was let go; false when its row is there, or the tab can't be read just now.
+   */
+  private async letGoIfGone(panel: Panel, ferry: Ferry): Promise<boolean> {
+    try {
+      const gid = await this.ferryTab(panel);
+      if (gid === null) return false;
+      const sheet = await this.d.writeback!.readFerries(panel, gid);
+      if (matchingRows(sheet, matchOf(ferry)).some((r) => !r.done)) return false;
+      const gone = this.d.store.updateFerry(ferry.id, { status: 'cancelled', decidedAt: this.now(), decidedBy: 'gone' }, ferry.status === 'approved' ? 'approved' : 'pending');
+      if (gone) this.log.info(`Let go of ferry ${ferry.id} of ${panel.airlineName}: its row is no longer on the Ferry Flights tab`);
+      return gone;
+    } catch (e) {
+      this.log.warn(`Could not look for the row of ferry ${ferry.id}: ${e instanceof Error ? e.message : String(e)}`);
+      return false;
+    }
+  }
+
+  /** The reason a pilot may not take or ask for a ferry on this route in this aircraft right now, or null. Ferries whose rows have gone from the tab don't count. */
+  private async blockedBy(panel: Panel, discordId: string, dep: string, arr: string, tail: string | null, serial: number | null): Promise<string | null> {
+    const same = this.openOn(panel.id, discordId, dep, arr);
+    if (same && !(await this.letGoIfGone(panel, same))) return `You already have a ferry open from ${dep} to ${arr}. Send \`ferry cancel ${dep}-${arr}\` first.`;
+    const held = serial === null ? undefined : this.d.store.listFerries(panel.id, ['pending', 'approved']).find((f) => f.serial === serial);
+    if (held && !(await this.letGoIfGone(panel, held))) return `${tail} already has a ferry waiting. It has to be flown or cancelled first.`;
+    return null;
+  }
+
   /** A ferry of this pilot on this route that is still open. */
   openOn(panelId: number, discordId: string, dep: string, arr: string): Ferry | undefined {
     return this.d.store.listFerriesOf(discordId, ['pending', 'approved']).find((f) => f.panelId === panelId && f.dep === dep && f.arr === arr);
@@ -323,10 +349,8 @@ export class FerryService {
 
   /** Log a ferry: on record and on the sheet, waiting for a manager. */
   async create(panel: Panel, entry: { discordId: string; username: string; fshubId: number; pilotName: string; dep: string; arr: string; aircraft: string; tail: string | null; serial: number | null }): Promise<Ferry> {
-    if (this.openOn(panel.id, entry.discordId, entry.dep, entry.arr)) throw new FerryError(`You already have a ferry open from ${entry.dep} to ${entry.arr}. Send \`ferry cancel ${entry.dep}-${entry.arr}\` first.`);
-    if (entry.serial !== null && this.d.store.listFerries(panel.id, ['pending', 'approved']).some((f) => f.serial === entry.serial)) {
-      throw new FerryError(`${entry.tail} already has a ferry waiting. It has to be flown or cancelled first.`);
-    }
+    const blocked = await this.blockedBy(panel, entry.discordId, entry.dep, entry.arr, entry.tail, entry.serial);
+    if (blocked) throw new FerryError(blocked);
     const gid = await this.ferryTab(panel);
     if (gid === null) throw new FerryError("Your airline's sheet has no **Ferry Flights** tab I can write to.");
     const nm = await this.distance(entry.dep, entry.arr).catch(() => null);

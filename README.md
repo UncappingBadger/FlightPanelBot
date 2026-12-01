@@ -1260,8 +1260,8 @@ chooses which account the pay comes from and sends test payments, and **Pay pilo
 
 ### Ferry flights
 
-For flights outside the schedule, such as moving an aircraft (`src/services/ferry.ts`). It needs a tab called **Ferry Flights** in the airline's sheet, headed **Pilot**, **Date**, **Route**,
-**Distance**, **Flight Completed**, **Pilot Pay** and **Pilot Paid** (the bot adds **Aircraft** and **Tail Number** the first time), the panel linked to FsHub with **Read the airline's recent FsHub flights** on, the bot writing to the sheet and a
+For flights outside the schedule, such as moving an aircraft (`src/services/ferry.ts`). It needs a tab called **Ferry Flights** in the airline's sheet, headed at least **Pilot**, **Route** and **Flight Completed**
+(with **Distance**, **Pilot Pay** and **Pilot Paid** to pay pilots; the bot adds **Date**, **Aircraft**, **Tail Number** and **Land By** when it needs one and the tab has none), the panel linked to FsHub with **Read the airline's recent FsHub flights** on, the bot writing to the sheet and a
 FsHub token.
 
 - A pilot DMs the bot `ferry` and is asked for the departure airport, the destination and the aircraft type. Where Aeroconomy shows two or more of that type at the departure airport,
@@ -1273,6 +1273,7 @@ FsHub token.
   the route, the aircraft, the straight-line distance and the time limit in a **Land By** column (headed that, added to the tab when it has none) as `Tuesday 1st December 2026 22:00z`. A manager can also write such a
   row by hand, with OPEN in the Pilot cell and the route as one leg; a **Land By**, **Time Limit** or **Deadline** cell with a time in UTC (the same format, `2026-12-01 22:00` or `12/1/2026 22:00`) works the same, and a
   row with no time limit gives the pilot 48 hours from taking it. Rows whose time has passed, with a pilot's name in them, ticked as flown or of more than one leg are not offered, and the bot never deletes an untaken row.
+- A ferry on record whose row has gone from the tab (a manager deleted it, or wrote OPEN over it by hand) can never be flown, so the bot lets go of it the next time it would have blocked a pilot or an aircraft.
 - When a pilot sends `ferry`, the bot first reads the tab and lists the open ones (OPEN in any capitals) with their time limits; the pilot replies with the number of the one they want, or `new` for a ferry that isn't
   listed, which carries on as below. Taking one puts the pilot's name in place of OPEN and nothing else on the row, and it is theirs at once (a manager put it there, so nobody is asked), until its time limit. A row that
   names no aircraft type asks for it; a row that names a tail number settles which aircraft; otherwise the tail number is asked for as below. If somebody else got there first the pilot is told. Given back

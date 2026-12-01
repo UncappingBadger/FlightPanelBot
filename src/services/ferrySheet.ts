@@ -131,7 +131,8 @@ export function readFerrySheet(values: string[][]): FerrySheet | null {
       deduction: at((n) => DEDUCTION_COLUMNS.includes(n)),
       landBy: at((n) => LAND_BY_COLUMNS.includes(n)),
     };
-    if (cols.pilot < 0 || cols.date < 0 || cols.route < 0 || cols.done < 0) continue;
+    // A tab is a ferry tab with these three; the Date column (and the others) are added by the bot when they are missing.
+    if (cols.pilot < 0 || cols.route < 0 || cols.done < 0) continue;
     const rows: FerryRow[] = [];
     for (let r = i + 1; r < values.length; r++) {
       const cells = values[r] ?? [];
@@ -201,12 +202,13 @@ export function newFerryCells(values: string[][], sheet: FerrySheet, entry: { pi
   const aircraft = column(sheet.cols.aircraft, 'Aircraft');
   const tail = column(sheet.cols.tail, 'Tail Number');
   const landBy = entry.landBy === undefined ? -1 : column(sheet.cols.landBy, 'Land By');
+  const date = entry.date ? column(sheet.cols.date, 'Date') : -1;
   cells.push({ a1: `${colLetter(sheet.cols.pilot)}${row}`, value: entry.pilot });
   if (landBy >= 0 && entry.landBy !== undefined) cells.push({ a1: `${colLetter(landBy)}${row}`, value: fullUtc(entry.landBy) });
   cells.push({ a1: `${colLetter(sheet.cols.route)}${row}`, value: routeKey(entry.route) });
   cells.push({ a1: `${colLetter(aircraft)}${row}`, value: entry.aircraft.toUpperCase() });
   if (entry.tail) cells.push({ a1: `${colLetter(tail)}${row}`, value: entry.tail.toUpperCase() });
-  if (sheet.cols.date >= 0 && entry.date) cells.push({ a1: `${colLetter(sheet.cols.date)}${row}`, value: entry.date });
+  if (date >= 0 && entry.date) cells.push({ a1: `${colLetter(date)}${row}`, value: entry.date });
   if (sheet.cols.distance >= 0 && entry.nm !== undefined && entry.nm !== null) cells.push({ a1: `${colLetter(sheet.cols.distance)}${row}`, value: Math.round(entry.nm) });
   return { row, cells };
 }
@@ -245,14 +247,20 @@ export function doneFerryCells(values: string[][], sheet: FerrySheet, row: Ferry
   const { cols } = sheet;
   const at = (c: number) => (values[row.row - 1]?.[c] ?? '').trim();
   const cells: Cell[] = [];
+  // A tab with no Date column gets one, after the last heading: the pay list needs the day a ferry was flown.
+  let dateCol = cols.date;
+  if (dateCol < 0) {
+    dateCol = sheet.headings.reduce((end, h, i) => (h.trim() ? i : end), -1) + 1;
+    cells.push({ a1: `${colLetter(dateCol)}${sheet.header + 1}`, value: 'Date' });
+  }
   const sameDay = (a: string, b: string | undefined) => {
     const x = parseSheetDate(a);
     const y = b === undefined ? null : parseSheetDate(b);
     return x !== null && y !== null && x.y === y.y && x.m === y.m && x.d === y.d;
   };
   const sameNm = (a: string, n: number | null | undefined) => n !== null && n !== undefined && a !== '' && Number(a.replace(/[,\s]/g, '')) === Math.round(n);
-  const day = at(cols.date);
-  if (cols.date >= 0 && (day === '' || (sameDay(day, done.logged?.date) && !sameDay(day, done.date)))) cells.push({ a1: `${colLetter(cols.date)}${row.row}`, value: done.date });
+  const day = cols.date >= 0 ? at(cols.date) : '';
+  if (day === '' || (sameDay(day, done.logged?.date) && !sameDay(day, done.date))) cells.push({ a1: `${colLetter(dateCol)}${row.row}`, value: done.date });
   const far = at(cols.distance);
   if (cols.distance >= 0 && done.nm !== null && (far === '' || (sameNm(far, done.logged?.nm) && !sameNm(far, done.nm)))) cells.push({ a1: `${colLetter(cols.distance)}${row.row}`, value: Math.round(done.nm) });
   if (!row.done) cells.push({ a1: `${colLetter(cols.done)}${row.row}`, value: true });

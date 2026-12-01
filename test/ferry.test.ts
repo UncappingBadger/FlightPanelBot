@@ -1217,3 +1217,71 @@ describe('a manager adds a ferry flight with add ferry', () => {
     assert.deepEqual([row.Pilot, row.Distance, row['Flight Completed'], row['Pilot Pay'], row['Land By'] !== undefined], ['Alex', '188', 'TRUE', '2000', true]);
   });
 });
+
+describe('a tab with no Date column, and ferries whose rows were changed by hand', () => {
+  let w: World;
+  let f: Fakes;
+  const pilot = (text: string) => f.desk.reply(f.ctx, dm(f, PILOT), text);
+  const grid = () => w.sheet.grids.get('7')!;
+
+  beforeEach(async () => {
+    w = await world();
+    f = discord(w);
+    w.h.store.saveRoleAccess({ guildId: w.h.panel.guildId, roleId: ROLE, channelId: CHANNEL, panelIds: [w.h.panel.id], tasks: ['ferry'], now: T0 });
+    for (let i = 0; i < 4; i++) grid().push(['', '', '', '', 'FALSE', '', 'FALSE']);
+  });
+  afterEach(() => w.h.close());
+
+  /** The Date heading changed to Land By, as a manager might, with an open ferry written on the first row. */
+  const withoutDate = () => {
+    grid()[0]![1] = 'Land By';
+    grid()[0]!.push('Aircraft');
+    grid()[1] = ['OPEN', fullUtc(w.h.clock.now + 72 * HOUR), 'EGLL-LSZH', '', 'FALSE', '', 'FALSE', 'A320'];
+  };
+
+  it('still reads the tab, offers the open ferry, and adds a Date column when it has been flown', async () => {
+    withoutDate();
+    await f.desk.command(f.ctx, dm(f, PILOT), '');
+    assert.match(last(f, PILOT), /\*\*1\.\*\* EGLL → LSZH · A320 · land by <t:\d+:F>/);
+    await pilot('1');
+    const mine = w.h.store.listFerries(w.h.panel.id, ['approved'])[0]!;
+    assert.deepEqual([mine.decidedBy, mine.deadline, w.sheet.row(2).Pilot], ['sheet', w.h.clock.now + 72 * HOUR, 'Alex']);
+    w.h.clock.now += 5 * HOUR;
+    flown(w);
+    w.books = inBook(11, 'G-AAAA');
+    await w.service.run();
+    assert.equal(w.h.store.getFerry(mine.id)!.status, 'completed');
+    assert.deepEqual([grid()[0]!.at(-1), w.sheet.row(2).Date, w.sheet.row(2)['Flight Completed'], w.sheet.row(2)['Pilot Pay']], ['Date', '11/11/2026', 'TRUE', '2000']);
+  });
+
+  it('adds a Date column when a pilot asks for a ferry on such a tab', async () => {
+    grid()[0]![1] = 'Land By';
+    await w.service.create(panelOf(w), request());
+    assert.equal(grid()[0]!.at(-1), 'Date');
+    assert.match(w.sheet.row(2).Date ?? '', /^11\/11\/2026$/);
+  });
+
+  it('lets a pilot take an open row written over their own earlier request by hand', async () => {
+    await w.service.create(panelOf(w), request());
+    grid()[1]![0] = 'OPEN';
+    await f.desk.command(f.ctx, dm(f, PILOT), '');
+    assert.match(last(f, PILOT), /\*\*1\.\*\* EGLL → LSZH/);
+    await pilot('1');
+    assert.doesNotMatch(last(f, PILOT), /already have a ferry open/);
+    assert.equal(w.sheet.row(2).Pilot, 'Alex');
+    const all = w.h.store.listFerries(w.h.panel.id, ['pending', 'approved', 'cancelled']);
+    assert.deepEqual(all.map((x) => [x.status, x.decidedBy]), [['cancelled', 'gone'], ['approved', 'sheet']]);
+  });
+
+  it("lets go of another pilot's earlier request for the same aircraft once its row is gone from the tab", async () => {
+    const stale = w.h.store.createFerry({ panelId: w.h.panel.id, discordId: OTHER, username: 'sam', fshubId: 1002, pilotName: 'Sam', dep: 'EGLL', arr: 'LSZH', aircraft: 'A320', tail: 'G-AAAA', serial: 11, requestedAt: w.h.clock.now });
+    const made = await w.service.create(panelOf(w), request());
+    assert.equal(made.status, 'pending');
+    assert.deepEqual([w.h.store.getFerry(stale.id)!.status, w.h.store.getFerry(stale.id)!.decidedBy], ['cancelled', 'gone']);
+  });
+
+  it('still refuses while that other request has its row on the tab', async () => {
+    await w.service.create(panelOf(w), request({ discordId: OTHER, pilotName: 'Sam', fshubId: 1002 }));
+    await assert.rejects(w.service.create(panelOf(w), request({ arr: 'LFPG' })), /G-AAAA already has a ferry waiting/);
+  });
+});
