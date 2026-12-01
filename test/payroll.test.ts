@@ -1110,8 +1110,8 @@ describe('paying pilots is on unless the person running the bot switches it off'
     assert.deepEqual(names(false), ['commands', 'eta', 'fuel', 'help', 'hideunavailable']);
     assert.deepEqual(names(true), ['commands', 'eta', 'fuel', 'help', 'hideunavailable'], 'paying is done from the task menus, not a command');
     assert.deepEqual(commandSet(true, true).map((c) => c.data.name).sort(), ['commands', 'eta', 'fuel', 'help', 'hideunavailable', 'payroll', 'setup'], 'a bot without the host app can ask for them');
-    assert.deepEqual(prefixes(false), ['banking', 'dm', 'mgr', 'notices', 'panel', 'profit', 'safety', 'weather']);
-    assert.deepEqual(prefixes(true), ['banking', 'dm', 'mgr', 'notices', 'panel', 'payroll', 'paytest', 'profit', 'safety', 'weather']);
+    assert.deepEqual(prefixes(false), ['banking', 'dm', 'ferry', 'mgr', 'notices', 'panel', 'profit', 'safety', 'weather']);
+    assert.deepEqual(prefixes(true), ['banking', 'dm', 'ferry', 'mgr', 'notices', 'panel', 'payroll', 'paytest', 'profit', 'safety', 'weather']);
   });
 
   it('is on in the set the bot actually uses, when nobody has switched it off', () => {

@@ -36,6 +36,8 @@ export type AircraftLogbooks = (panel: Panel) => Promise<ReadonlyMap<number, str
 
 /** A logbook entry can trail the landing: a flight that is in none yet is looked at again until this long after it landed. */
 export const LOGBOOK_WAIT_MS = 45 * 60_000;
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
 /** One read of the logbooks serves every landing looked at within this long. */
 const LOGBOOKS_KEPT_MS = 3 * 60_000;
 
@@ -49,9 +51,14 @@ export function evidenceFor(store: Store, panel: Panel, f: FlownFlight, aboard: 
       return f.arrivedAt >= from && f.arrivedAt <= to;
     })
     .map((job) => ({ code: job.code, aircraft: job.aircraft }));
+  // A ferry the pilot logged is on the airline's books as well: asked for, approved or flown, from when it was asked for until a little after it ran out.
+  const ferries = store
+    .listFerries(panel.id, ['pending', 'approved', 'completed'])
+    .filter((x) => x.fshubId === f.pilotId && x.dep === f.dep.toUpperCase() && x.arr === f.arr.toUpperCase() && f.arrivedAt >= x.requestedAt - HOUR && f.arrivedAt <= (x.deadline ?? x.requestedAt + 7 * DAY) + HOUR);
+  onSchedule.push(...ferries.map((x) => ({ code: 'a ferry flight', aircraft: x.aircraft })));
   const types = aboard.kind === 'company' ? onSchedule.map((s) => sameAircraft(s.aircraft, aboard.type)) : [];
   const typeOk = types.some((t) => t === true) ? true : types.length > 0 && types.every((t) => t === false) ? false : null;
-  return { code, callsign, callsignOk: isAirlineCallsign(callsign, code), onSchedule, routeListed: route.length > 0, aboard, typeOk };
+  return { code, callsign, callsignOk: isAirlineCallsign(callsign, code), onSchedule, routeListed: route.length > 0 || ferries.length > 0, aboard, typeOk };
 }
 
 export function verdictOf(e: Evidence): Verdict {

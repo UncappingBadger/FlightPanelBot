@@ -1,0 +1,857 @@
+/** Ferry flights: the `ferry` DM, the Ferry Flights tab, a manager's approval, and what happens once it is flown. */
+import assert from 'node:assert/strict';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import type { ButtonInteraction, Client, Message, ModalSubmitInteraction } from 'discord.js';
+import type { AeroAircraft } from '../src/aeroconomy/account.js';
+import type { BotContext } from '../src/discord/context.js';
+import { componentHandlers } from '../src/discord/commands/index.js';
+import { handleDmMessage } from '../src/discord/dm.js';
+import { FERRY_REQUEST, FerryDesk, parseDeadline, utcText } from '../src/discord/ferryUi.js';
+import type { Cell, SheetsPort } from '../src/google/sheetsApi.js';
+import type { SheetRef } from '../src/jobs/sheet.js';
+import { FERRY_WINDOW_MS, FerryError, FerryService, type FlownAboard } from '../src/services/ferry.js';
+import { ferryFlightsForPay, freeRow, newFerryCells, readFerrySheet } from '../src/services/ferrySheet.js';
+import { confirmationsFor } from '../src/services/flightMatch.js';
+import type { FlightFacts } from '../src/services/fshubDistances.js';
+import { Payroll } from '../src/services/payrollService.js';
+import { evidenceFor, LOGBOOK_WAIT_MS, verdictOf } from '../src/services/landingCheck.js';
+import { SheetWriteBack } from '../src/services/writeback.js';
+import { silentLogger } from '../src/util/log.js';
+import { FakeUser, fakeComponent, fakeDm, makeDiscordHarness, settle } from './discord-helpers.js';
+import { HOUR, makeHarness, T0, type Harness } from './helpers.js';
+
+/* Everything below is made up. */
+
+const MIN = 60_000;
+const PILOT = '200000000000000001';
+const MANAGER = '200000000000000002';
+const OWNER = '200000000000000003';
+const OTHER = '200000000000000004';
+const ROLE = '300000000000000001';
+const CHANNEL = '400000000000000001';
+
+const letters = (i: number) => String.fromCharCode(65 + i);
+
+/** A sheet with a schedule tab (gid 0) and, usually, a Ferry Flights tab (gid 7), held as rows of text. */
+class FakeSheet implements SheetsPort {
+  readonly grids = new Map<string, string[][]>();
+  titles = new Map<string, string>([
+    ['0', 'Sign Up'],
+    ['7', 'Ferry Flights'],
+  ]);
+  fail = false;
+  constructor() {
+    this.grids.set('0', [['Route', 'Date', 'Landing Window Zulu', 'Pilot', 'Flight Completed']]);
+    this.grids.set('7', [['Pilot', 'Date', 'Route', 'Distance', 'Flight Completed', 'Pilot Pay', 'Pilot Paid'], ...Array.from({ length: 5 }, () => ['', '', '', '', 'FALSE', '', 'FALSE'])]);
+  }
+  private grid(ref: SheetRef): string[][] {
+    if (this.fail) throw new Error('Google is down');
+    return this.grids.get(ref.gid ?? '0')!;
+  }
+  async tabs() {
+    return [...this.titles].map(([gid, title]) => ({ gid, title }));
+  }
+  async tabTitle(ref: SheetRef) {
+    return this.titles.get(ref.gid ?? '0')!;
+  }
+  async readTab(ref: SheetRef) {
+    return { title: await this.tabTitle(ref), values: this.grid(ref).map((r) => [...r]) };
+  }
+  async update(ref: SheetRef, _title: string, cells: Cell[]) {
+    const grid = this.grid(ref);
+    for (const c of cells) {
+      const m = /^([A-Z])(\d+)$/.exec(c.a1)!;
+      const col = m[1]!.charCodeAt(0) - 65;
+      const row = Number(m[2]) - 1;
+      while (grid.length <= row) grid.push([]);
+      while (grid[row]!.length <= col) grid[row]!.push('');
+      grid[row]![col] = typeof c.value === 'boolean' ? String(c.value).toUpperCase() : String(c.value);
+    }
+  }
+  async columnNumberFormats() {
+    return { sheetId: 7, types: new Map<number, string>() };
+  }
+  async setNumberFormat() {}
+  /** A data row of the ferry tab as `heading: value`, empty cells left out. */
+  row(n: number): Record<string, string> {
+    const [head, ...rest] = this.grids.get('7')!;
+    return Object.fromEntries(head!.map((h, i) => [h, rest[n - 2]?.[i] ?? '']).filter(([, v]) => v !== '' && v !== 'FALSE'));
+  }
+}
+
+const aircraft = (serial: number, registration: string, type: string, airport: string): AeroAircraft => ({ serial, registration, type, airport, ownerType: 'airline', ownerAirlineId: 42, businessId: 1 });
+
+interface World {
+  h: Harness;
+  sheet: FakeSheet;
+  service: FerryService;
+  told: Array<{ to: string; text: string }>;
+  toManagers: string[];
+  fleet: AeroAircraft[];
+  books: FlownAboard | null;
+  facts: FlightFacts | null;
+}
+
+async function world(): Promise<World> {
+  const h = await makeHarness();
+  h.store.updatePanel(h.panel.id, { fshubAirlineId: 42, sheetId: 'sheet1', sheetGid: '0', writeback: true, fshubConfirm: true });
+  h.store.setPilotId(PILOT, 1001, T0);
+  const sheet = new FakeSheet();
+  const w = {
+    h,
+    sheet,
+    told: [],
+    toManagers: [],
+    fleet: [aircraft(11, 'G-AAAA', 'A320', 'EGLL'), aircraft(12, 'G-BBBB', 'A320', 'LFPG'), aircraft(13, 'G-CCCC', 'B738', 'EGLL')],
+    books: new Map(),
+    facts: { distanceNm: 188, landingRate: -150 },
+  } as unknown as World;
+  w.service = new FerryService({
+    store: h.store,
+    writeback: new SheetWriteBack(sheet, 'bot@example.com', { logger: silentLogger, settleMs: 0, now: () => h.clock.now }),
+    airports: { coords: async (codes) => new Map(codes.filter((c) => c !== 'ZZZZ').map((c) => [c, c === 'LSZH' ? { name: c, lat: 47.46, lon: 8.55 } : { name: c, lat: 51.47, lon: -0.45 }])) },
+    aircraft: async () => w.fleet,
+    logbooks: async () => w.books,
+    facts: async () => w.facts,
+    tell: async (to, text) => (w.told.push({ to, text }), true),
+    toManagers: async (_p, text) => void w.toManagers.push(text),
+    now: () => h.clock.now,
+  });
+  return w;
+}
+
+const panelOf = (w: World) => w.h.store.getPanel(w.h.panel.id)!;
+const request = (over: Partial<Parameters<FerryService['create']>[1]> = {}) => ({ discordId: PILOT, username: 'alex', fshubId: 1001, pilotName: 'Alex', dep: 'EGLL', arr: 'LSZH', aircraft: 'A320', tail: 'G-AAAA', serial: 11, ...over });
+
+/** FsHub has the pilot's flight of the ferry's route, landed at `arrivedAt`. */
+function flown(w: World, over: Partial<{ id: number; pilot: number; type: string; arrivedAt: number; rate: number; callsign: string }> = {}) {
+  const f = { id: 900, pilot: 1001, type: 'A320', arrivedAt: w.h.clock.now - HOUR, rate: -150, callsign: 'TST123', ...over };
+  w.h.store.upsertFshubFlights(w.h.panel.id, [{ flightId: f.id, pilotId: f.pilot, pilotName: 'Alex', dep: 'EGLL', arr: 'LSZH', departedAt: f.arrivedAt - HOUR, arrivedAt: f.arrivedAt, aircraftIcao: f.type, aircraftName: null, scheduleStatus: null, landingRate: f.rate, callsign: f.callsign }]);
+  return f;
+}
+const inBook = (serial: number, registration: string) => new Map([[900, { serial, type: 'A320', registration }]]);
+
+describe('the Ferry Flights tab', () => {
+  const values = () => new FakeSheet().grids.get('7')!.map((r) => [...r]);
+
+  it('is read by its headings, and the Aircraft and Tail Number columns are added the first time', () => {
+    const sheet = readFerrySheet(values())!;
+    assert.equal(freeRow(values(), sheet), 2);
+    const { cells } = newFerryCells(values(), sheet, { pilot: 'Alex', route: 'egll → lszh', aircraft: 'a320', tail: 'g-aaaa' });
+    assert.deepEqual(cells.map((c) => `${c.a1}=${String(c.value)}`), ['H1=Aircraft', 'I1=Tail Number', 'A2=Alex', 'C2=EGLL-LSZH', 'H2=A320', 'I2=G-AAAA']);
+  });
+
+  it('gives the pay list its finished rows only', () => {
+    const rows = [
+      values()[0]!,
+      ['Alex', '12/1/2026', 'EGLL-LSZH', '420', 'TRUE', '$2,000', 'FALSE'],
+      ['Sam', '', 'EGLL-LSZH', '', 'FALSE', '', 'FALSE'],
+      ['Kim', '12/1/2026', 'LFPG-LSZH', '250', 'TRUE', '2000', 'TRUE'],
+    ];
+    assert.deepEqual(ferryFlightsForPay(rows).map((f) => [f.pilot, f.paid, f.sourceKey]), [
+      ['Alex', false, 'FERRY:EGLL-LSZH@2026-12-01#2'],
+      ['Kim', true, 'FERRY:LFPG-LSZH@2026-12-01#4'],
+    ]);
+  });
+});
+
+describe('logging a ferry and having it approved', () => {
+  let w: World;
+  beforeEach(async () => (w = await world()));
+  afterEach(() => w.h.close());
+
+  it('writes it on the tab at once, waiting, with the day it was asked for and the straight-line distance', async () => {
+    const ferry = await w.service.create(panelOf(w), request());
+    assert.equal(ferry.status, 'pending');
+    const day = new Date(T0);
+    const nm = await w.service.distance('EGLL', 'LSZH');
+    assert.ok(nm !== null && nm > 100 && nm !== 188);
+    assert.deepEqual(w.sheet.row(2), { Pilot: 'Alex', Date: `${day.getUTCMonth() + 1}/${day.getUTCDate()}/${day.getUTCFullYear()}`, Route: 'EGLL-LSZH', Distance: String(nm), Aircraft: 'A320', 'Tail Number': 'G-AAAA' });
+  });
+
+  it('leaves the distance blank, and still logs it, when the airports are not known', async () => {
+    const ferry = await w.service.create(panelOf(w), request({ dep: 'EGLL', arr: 'ZZZZ' }));
+    assert.equal(ferry.status, 'pending');
+    assert.equal(w.sheet.row(2).Distance, undefined);
+    assert.equal(w.sheet.row(2).Route, 'EGLL-ZZZZ');
+  });
+
+  it('logs nothing when the sheet cannot be written', async () => {
+    await w.service.ferryTab(panelOf(w));
+    w.sheet.fail = true;
+    await assert.rejects(w.service.create(panelOf(w), request()), FerryError);
+    assert.deepEqual(w.h.store.listFerries(w.h.panel.id, ['pending']), []);
+  });
+
+  it('refuses a second one on the route, or for the same aircraft', async () => {
+    await w.service.create(panelOf(w), request());
+    await assert.rejects(w.service.create(panelOf(w), request({ serial: null, tail: null })), /already have a ferry open/);
+    await assert.rejects(w.service.create(panelOf(w), request({ discordId: OTHER, arr: 'LFPG' })), /G-AAAA already has a ferry waiting/);
+  });
+
+  it('keeps the row when approved, with 48 hours to fly it, and only once', async () => {
+    const ferry = await w.service.create(panelOf(w), request());
+    const approved = w.service.approve(ferry.id, MANAGER)!;
+    assert.equal(approved.status, 'approved');
+    assert.equal(approved.deadline, w.h.clock.now + FERRY_WINDOW_MS, '48 hours on when none is given');
+    assert.equal(w.service.approve(ferry.id, MANAGER), null);
+    assert.equal(await w.service.deny(ferry.id, MANAGER), null);
+    assert.equal(w.sheet.row(2).Pilot, 'Alex');
+  });
+
+  it('lets the manager set when it has to be landed by, within reason', async () => {
+    const a = await w.service.create(panelOf(w), request());
+    assert.throws(() => w.service.approve(a.id, MANAGER, w.h.clock.now - 1), /already passed/);
+    assert.throws(() => w.service.approve(a.id, MANAGER, w.h.clock.now + 31 * 24 * HOUR), /more than 30 days/);
+    assert.equal(w.h.store.getFerry(a.id)!.status, 'pending');
+    const until = w.h.clock.now + 6 * 24 * HOUR;
+    assert.equal(w.service.approve(a.id, MANAGER, until)!.deadline, until);
+  });
+
+  it('takes the row off when denied or cancelled', async () => {
+    const a = await w.service.create(panelOf(w), request());
+    assert.equal((await w.service.deny(a.id, MANAGER))!.status, 'denied');
+    assert.deepEqual(w.sheet.row(2), {});
+    const b = await w.service.create(panelOf(w), request());
+    assert.equal(await w.service.cancel(b), true);
+    assert.deepEqual(w.sheet.row(2), {});
+    assert.deepEqual(w.toManagers, []);
+  });
+
+  it('offers the aircraft of the type that are at the departure airport, of the very type first', async () => {
+    w.fleet = [aircraft(1, 'G-AAAA', 'A320', 'EGLL'), aircraft(2, 'G-DDDD', 'A320', 'EGLL'), aircraft(3, 'G-NEO', 'A20N', 'EGLL')];
+    assert.deepEqual((await w.service.aircraftAt(panelOf(w), 'A320', 'EGLL'))!.here.map((a) => a.tail), ['G-AAAA', 'G-DDDD']);
+    assert.deepEqual(await w.service.aircraftAt(panelOf(w), 'A320', 'LSZH'), { inFleet: true, here: [] });
+    assert.equal((await w.service.aircraftAt(panelOf(w), 'C172', 'EGLL'))!.inFleet, false);
+  });
+});
+
+describe('once an approved ferry is flown', () => {
+  let w: World;
+  let id: number;
+  beforeEach(async () => {
+    w = await world();
+    const ferry = await w.service.create(panelOf(w), request());
+    id = ferry.id;
+    w.service.approve(id, MANAGER);
+    w.h.clock.now += 5 * HOUR;
+  });
+  afterEach(() => w.h.close());
+  const status = () => w.h.store.getFerry(id)!.status;
+
+  it('fills in the day, distance, tick and pay, and tells the pilot', async () => {
+    flown(w);
+    w.books = inBook(11, 'G-AAAA');
+    await w.service.run();
+    assert.equal(status(), 'completed');
+    assert.deepEqual(w.sheet.row(2), { Pilot: 'Alex', Date: '11/11/2026', Route: 'EGLL-LSZH', Distance: '188', 'Flight Completed': 'TRUE', 'Pilot Pay': '2000', Aircraft: 'A320', 'Tail Number': 'G-AAAA' });
+    assert.match(w.told.at(-1)!.text, /logged as flown: 188 nm\. Pay: \*\*\$2,000\*\*/);
+    await w.service.run();
+    assert.equal(w.told.length, 1, 'once');
+  });
+
+  it('puts the day right when it was flown on another day than it was asked for', async () => {
+    w.h.clock.now += 20 * HOUR;
+    flown(w);
+    w.books = inBook(11, 'G-AAAA');
+    await w.service.run();
+    assert.equal(status(), 'completed');
+    assert.equal(w.sheet.row(2).Date, '11/12/2026');
+    assert.equal(w.sheet.row(2).Distance, '188');
+  });
+
+  it('never replaces a day or a distance somebody else wrote', async () => {
+    const grid = w.sheet.grids.get('7')!;
+    grid[1]![grid[0]!.indexOf('Date')] = '11/9/2026';
+    grid[1]![grid[0]!.indexOf('Distance')] = '999';
+    w.h.clock.now += 20 * HOUR;
+    flown(w);
+    w.books = inBook(11, 'G-AAAA');
+    await w.service.run();
+    assert.equal(status(), 'completed');
+    assert.deepEqual([w.sheet.row(2).Date, w.sheet.row(2).Distance, w.sheet.row(2)['Pilot Pay']], ['11/9/2026', '999', '2000']);
+  });
+
+  it('pays by distance, as a flight that earned nothing is', async () => {
+    flown(w);
+    w.books = inBook(11, 'G-AAAA');
+    w.facts = { distanceNm: 1600, landingRate: -150 };
+    await w.service.run();
+    assert.equal(w.sheet.row(2)['Pilot Pay'], '4000');
+  });
+
+  it('cuts the pay for a hard landing where safety pay is on, and leaves it blank without a rate to trust', async () => {
+    w.h.store.updatePanel(w.h.panel.id, { safetyPaySince: T0 - HOUR, safetyLossTier1: 25 });
+    flown(w, { rate: -550 });
+    w.books = inBook(11, 'G-AAAA');
+    await w.service.run();
+    assert.equal(w.sheet.row(2)['Pilot Pay'], '1500');
+    assert.match(w.told.at(-1)!.text, /cut for a hard landing/);
+  });
+
+  it('writes what the landing took off in a Safety Deductions column, where the airline has that written down', async () => {
+    w.h.store.updatePanel(w.h.panel.id, { safetyPaySince: T0 - HOUR, safetyLossTier1: 25, safetyDeductions: true });
+    w.sheet.grids.get('7')![0]!.push('Aircraft', 'Tail Number', 'Safety Deductions');
+    flown(w, { rate: -550 });
+    w.books = inBook(11, 'G-AAAA');
+    await w.service.run();
+    assert.equal(w.sheet.row(2)['Pilot Pay'], '1500');
+    assert.equal(w.sheet.row(2)['Safety Deductions'], '500');
+  });
+
+  it('ticks it but leaves the pay to a manager when safety pay is on and there is no landing rate', async () => {
+    w.h.store.updatePanel(w.h.panel.id, { safetyPaySince: T0 - HOUR });
+    flown(w, { rate: 0 });
+    w.books = inBook(11, 'G-AAAA');
+    w.facts = { distanceNm: 188, landingRate: null };
+    await w.service.run();
+    assert.equal(w.sheet.row(2)['Flight Completed'], 'TRUE');
+    assert.equal(w.sheet.row(2)['Pilot Pay'], undefined);
+    assert.match(w.toManagers[0]!, /left the pay blank/);
+  });
+
+  it('goes on the pay list, and is ticked as paid on the ferry tab', async () => {
+    flown(w);
+    w.books = inBook(11, 'G-AAAA');
+    await w.service.run();
+    const SHEET = 'sheet1';
+    w.sheet.grids.get('0')![0]!.push('Pilot Pay', 'Pilot Paid');
+    w.sheet.grids.set('9', [
+      ['Pilot', 'FSHUB ID', 'Bank Acct'],
+      ['Alex', '1001', '2002-0001111'],
+    ]);
+    w.h.store.savePayrollSettings(w.h.panel.id, { sourceAccount: '9954-0000001', infoSheetId: SHEET, infoGid: '9' });
+    const paid: number[] = [];
+    const fetchFn = (async (url: string) => {
+      const gid = /gid=(\d+)/.exec(String(url))![1]!;
+      return new Response(w.sheet.grids.get(gid)!.map((r) => r.join(',')).join('\n'), { status: 200, headers: { 'content-type': 'text/csv' } });
+    }) as unknown as typeof fetch;
+    const writeback = new SheetWriteBack(w.sheet, 'bot@example.com', { logger: silentLogger, settleMs: 0, now: () => w.h.clock.now });
+    const payroll = new Payroll({
+      store: w.h.store,
+      gateway: { connected: true, pay: async (r) => (paid.push(r.cents), { ok: true, reference: 'r1' }) },
+      writeback,
+      fetchFn,
+      now: () => w.h.clock.now,
+    });
+    const settings = w.h.store.getPayrollSettings(w.h.panel.id)!;
+    const draft = await payroll.prepare(panelOf(w), settings);
+    assert.deepEqual(draft.lines.map((l) => [l.pilot, l.cents, l.flags, l.dep, l.arr, l.sourceKey]), [['Alex', 200000, [], 'EGLL', 'LSZH', 'FERRY:EGLL-LSZH@2026-11-11#2']]);
+    const outcome = await payroll.pay(panelOf(w), settings, draft.lines);
+    assert.deepEqual(paid, [200000]);
+    assert.deepEqual(outcome.tick, { done: [2], already: [], left: [] });
+    assert.equal(w.sheet.row(2)['Pilot Paid'], 'TRUE');
+    assert.deepEqual((await payroll.prepare(panelOf(w), settings)).lines, []);
+  });
+
+  it('only counts a flight by that pilot, of that type, landed in time', async () => {
+    flown(w, { id: 901, pilot: 7 });
+    flown(w, { id: 902, type: 'B738' });
+    flown(w, { id: 903, arrivedAt: T0 - 2 * HOUR });
+    w.books = new Map([901, 902, 903].map((n) => [n, { serial: 11, type: 'A320', registration: 'G-AAAA' }]));
+    await w.service.run();
+    assert.equal(status(), 'approved');
+  });
+
+  it('does not count one flown in another tail, and says so once', async () => {
+    flown(w);
+    w.books = inBook(12, 'G-BBBB');
+    await w.service.run();
+    await w.service.run();
+    assert.equal(status(), 'approved');
+    assert.equal(w.toManagers.length, 1);
+    assert.match(w.toManagers[0]!, /flown in G-BBBB, not G-AAAA/);
+  });
+
+  it('waits for the logbook, then says it is in none', async () => {
+    flown(w, { arrivedAt: w.h.clock.now - 10 * MIN });
+    await w.service.run();
+    assert.deepEqual(w.toManagers, []);
+    w.h.clock.now += LOGBOOK_WAIT_MS;
+    await w.service.run();
+    assert.match(w.toManagers[0]!, /not in the logbook/);
+  });
+
+  it('drops it once its time has passed unflown, off the sheet', async () => {
+    w.h.clock.now += FERRY_WINDOW_MS + 2 * HOUR;
+    w.h.store.updatePanel(w.h.panel.id, { fshubFlightsAt: w.h.clock.now, fshubFlightsNote: null });
+    await w.service.run();
+    assert.equal(status(), 'expired');
+    assert.deepEqual(w.sheet.row(2), {});
+    assert.match(w.told.at(-1)!.text, /was not flown by <t:\d+:f>/);
+  });
+
+  it('counts a flight landed inside the time the manager set, and drops it at that time and not 48 hours on', async () => {
+    const later = await w.service.create(panelOf(w), request({ discordId: OTHER, arr: 'LFPG', tail: null, serial: null }));
+    w.h.store.updatePanel(w.h.panel.id, { fshubFlightsAt: w.h.clock.now + 200 * HOUR, fshubFlightsNote: null });
+    w.service.approve(later.id, MANAGER, w.h.clock.now + 10 * HOUR);
+    w.h.clock.now += 12 * HOUR;
+    await w.service.run();
+    assert.equal(w.h.store.getFerry(later.id)!.status, 'expired', 'ten hours were given, not 48');
+    assert.equal(status(), 'approved', 'the other one still has its 48 hours');
+  });
+
+  it('does not call it unflown until FsHub has been read after the window, and leaves the row if it never can be', async () => {
+    w.h.clock.now += FERRY_WINDOW_MS + 2 * HOUR;
+    // Never read, read before the window closed, a failed read, and reading switched off: none of these say it was not flown.
+    const unread = [
+      {},
+      { fshubFlightsAt: w.h.clock.now - 10 * HOUR },
+      { fshubFlightsAt: w.h.clock.now, fshubFlightsNote: 'FsHub is busy' },
+      { fshubFlightsAt: w.h.clock.now, fshubFlightsNote: null, fshubConfirm: false },
+    ];
+    for (const patch of unread) {
+      w.h.store.updatePanel(w.h.panel.id, patch);
+      await w.service.run();
+      assert.equal(status(), 'approved');
+    }
+    w.h.clock.now += 3 * 24 * HOUR;
+    await w.service.run();
+    assert.equal(status(), 'expired');
+    assert.equal(w.sheet.row(2).Pilot, 'Alex', 'the row stays');
+    assert.match(w.toManagers.at(-1)!, /couldn't confirm .* check it and fill it in by hand/);
+  });
+
+  it('is not offered where FsHub flights are not being read', () => {
+    assert.equal(w.service.unavailable(panelOf(w)), null);
+    w.h.store.updatePanel(w.h.panel.id, { fshubConfirm: false });
+    assert.match(w.service.unavailable(panelOf(w))!, /switched off/);
+  });
+
+  it('keeps that landing to itself: it confirms no scheduled flight, and counts as scheduled for the landing check', async () => {
+    flown(w);
+    w.books = inBook(11, 'G-AAAA');
+    const landing = w.h.store.listFshubFlights(w.h.panel.id, 'EGLL', 'LSZH', 0, w.h.clock.now)[0]!;
+    assert.equal(verdictOf(evidenceFor(w.h.store, panelOf(w), landing, { kind: 'company', type: 'A320' }, w.h.clock.now)), 'airline');
+    await w.service.run();
+    assert.ok(w.h.store.ferryFlightIds(w.h.panel.id).has(900));
+    assert.equal(confirmationsFor(w.h.store, panelOf(w), [], w.h.clock.now).size, 0);
+  });
+});
+
+/* ------------------------------------------------------------------ the DM conversation and the buttons */
+
+interface Fakes {
+  desk: FerryDesk;
+  ctx: BotContext;
+  dms: Map<string, string[]>;
+  posts: Array<{ channel: string; id: string; content: string; roles: string[] }>;
+  edits: Array<{ id: string; content: string }>;
+}
+
+function discord(w: World): Fakes {
+  const dms = new Map<string, string[]>();
+  const posts: Fakes['posts'] = [];
+  const edits: Fakes['edits'] = [];
+  const user = (id: string) => ({ id, send: async (m: { content: string }) => (dms.set(id, [...(dms.get(id) ?? []), m.content]), { id: `dm${dms.get(id)!.length}`, channelId: `dmc-${id}` }) });
+  const member = (id: string) => ({ id, displayName: 'Alex', user: { globalName: 'Alex' }, permissions: { has: () => false }, roles: { cache: new Map(id === MANAGER || id === PILOT ? [[ROLE, {}]] : []) } });
+  const guild = { id: w.h.panel.guildId, ownerId: OWNER, members: { fetch: async (id: string) => member(id) }, roles: { cache: new Map() } };
+  const channel = {
+    permissionsFor: () => ({ has: () => true }),
+    send: async (m: { content: string; allowedMentions: { roles?: string[] } }) => {
+      posts.push({ channel: CHANNEL, id: `m${posts.length + 1}`, content: m.content, roles: m.allowedMentions.roles ?? [] });
+      return { id: `m${posts.length}` };
+    },
+    messages: { edit: async (id: string, m: { content: string }) => void edits.push({ id, content: m.content }) },
+  };
+  const client = { guilds: { cache: new Map([[guild.id, guild]]), fetch: async () => guild }, channels: { fetch: async () => channel }, users: { fetch: async (id: string) => user(id) } } as unknown as Client;
+  const desk = new FerryDesk(w.service, client, () => w.h.clock.now);
+  const ctx = { store: w.h.store, log: silentLogger } as unknown as BotContext;
+  return { desk, ctx, dms, posts, edits };
+}
+
+const dm = (f: Fakes, id: string) => ({ author: { id, username: 'alex', globalName: 'Alex', send: async (m: { content: string }) => void f.dms.set(id, [...(f.dms.get(id) ?? []), m.content]) } }) as unknown as Message;
+const last = (f: Fakes, id: string) => f.dms.get(id)!.at(-1)!;
+/** A button pressed: what was said, and the form it opened (its ID, title and the time it suggests). */
+const click = async (f: Fakes, who: string, action: string, ferry: number) => {
+  const answers: string[] = [];
+  let form: { id: string; title: string; value: string } | null = null;
+  const i: Record<string, unknown> = {
+    customId: `ferry:${action}:${ferry}`,
+    user: { id: who, username: 'sam', globalName: 'Sam' },
+    deferred: false,
+    replied: false,
+    reply: async (m: { content: string }) => {
+      i.replied = true;
+      answers.push(m.content);
+    },
+    deferReply: async () => {
+      i.deferred = true;
+    },
+    editReply: async (m: { content: string }) => void answers.push(m.content),
+    isButton: () => true,
+    isModalSubmit: () => false,
+    showModal: async (m: { toJSON(): { custom_id: string; title: string; components: Array<{ components: Array<{ value: string }> }> } }) => {
+      const j = m.toJSON();
+      form = { id: j.custom_id, title: j.title, value: j.components[0]!.components[0]!.value };
+    },
+  };
+  await f.desk.press(f.ctx, i as unknown as ButtonInteraction);
+  return { text: answers.join('\n'), form };
+};
+const press = async (f: Fakes, who: string, action: string, ferry: number) => (await click(f, who, action, ferry)).text;
+/** The approval form sent back with this time typed in. */
+const answerForm = async (f: Fakes, who: string, ferry: number, text: string) => {
+  const answers: string[] = [];
+  const i: Record<string, unknown> = {
+    customId: `ferry:until:${ferry}`,
+    user: { id: who, username: 'sam', globalName: 'Sam' },
+    deferred: false,
+    replied: false,
+    reply: async (m: { content: string }) => {
+      i.replied = true;
+      answers.push(m.content);
+    },
+    deferReply: async () => {
+      i.deferred = true;
+    },
+    editReply: async (m: { content: string }) => void answers.push(m.content),
+    isButton: () => false,
+    isModalSubmit: () => true,
+    fields: { getTextInputValue: () => text },
+  };
+  await f.desk.press(f.ctx, i as unknown as ModalSubmitInteraction);
+  return answers.join('\n');
+};
+
+describe('the ferry direct message', () => {
+  let w: World;
+  let f: Fakes;
+  beforeEach(async () => {
+    w = await world();
+    f = discord(w);
+    w.h.store.saveRoleAccess({ guildId: w.h.panel.guildId, roleId: ROLE, channelId: CHANNEL, panelIds: [w.h.panel.id], tasks: ['ferry'], now: T0 });
+  });
+  afterEach(() => w.h.close());
+
+  it('is the word ferry, with cancel', () => {
+    for (const t of ['ferry', 'Ferry', '/ferry', 'ferry cancel', 'ferry cancel EGLL-LSZH']) assert.match(t, FERRY_REQUEST);
+    assert.ok(!FERRY_REQUEST.test('ferryman'));
+  });
+
+  const say = (text: string) => f.desk.reply(f.ctx, dm(f, PILOT), text);
+
+  it('asks for the airports and the type, logs the ferry and asks a manager', async () => {
+    await f.desk.command(f.ctx, dm(f, PILOT), '');
+    assert.match(last(f, PILOT), /departure airport/);
+    await say('egll');
+    await say('zzzz');
+    assert.match(last(f, PILOT), /don't know an airport/);
+    await say('lszh');
+    await say('a320');
+    const [ferry] = w.h.store.listFerries(w.h.panel.id, ['pending']);
+    assert.equal(ferry!.tail, 'G-AAAA', 'the only one at the airport');
+    assert.match(last(f, PILOT), /Logged: \*\*EGLL → LSZH\*\*/);
+    assert.equal(f.posts.length, 1);
+    assert.deepEqual(f.posts[0]!.roles, [ROLE]);
+    assert.match(f.posts[0]!.content, /Ferry flight to approve[\s\S]*Aircraft:\*\* A320 G-AAAA[\s\S]*about \$2,000/);
+    assert.equal(f.desk.hasDraft(PILOT), false);
+  });
+
+  it('asks which tail number when two of the type are at the airport', async () => {
+    w.fleet = [aircraft(11, 'G-AAAA', 'A320', 'EGLL'), aircraft(14, 'G-DDDD', 'A320', 'EGLL')];
+    await f.desk.command(f.ctx, dm(f, PILOT), '');
+    for (const t of ['EGLL', 'LSZH', 'A320']) await say(t);
+    assert.match(last(f, PILOT), /There are 2 of those at \*\*EGLL\*\*[\s\S]*1\.\*\* G-AAAA[\s\S]*2\.\*\* G-DDDD/);
+    assert.deepEqual(w.h.store.listFerries(w.h.panel.id, ['pending']), []);
+    await say('G-ZZZZ');
+    assert.match(last(f, PILOT), /not one of the aircraft/);
+    await say('gdddd');
+    assert.equal(w.h.store.listFerries(w.h.panel.id, ['pending'])[0]!.serial, 14);
+  });
+
+  it('refuses a type the airline does not have, and says when none is at the airport', async () => {
+    await f.desk.command(f.ctx, dm(f, PILOT), '');
+    for (const t of ['EGLL', 'LSZH', 'C172']) await say(t);
+    assert.match(last(f, PILOT), /has no C172/);
+    w.fleet = [aircraft(12, 'G-BBBB', 'A320', 'LFPG')];
+    await say('A320');
+    assert.equal(w.h.store.listFerries(w.h.panel.id, ['pending'])[0]!.tail, null);
+    assert.match(f.posts[0]!.content, /Aeroconomy shows no A320 of yours at EGLL/);
+  });
+
+  it('needs a FsHub pilot ID first, and a Ferry Flights tab', async () => {
+    await f.desk.command(f.ctx, dm(f, OTHER), '');
+    assert.match(last(f, OTHER), /FsHub pilot ID/);
+    w.sheet.titles.delete('7');
+    await f.desk.command(f.ctx, dm(f, PILOT), '');
+    assert.match(last(f, PILOT), /Ferry Flights/);
+    assert.equal(f.desk.hasDraft(PILOT), false);
+  });
+
+  const log = async () => {
+    await f.desk.command(f.ctx, dm(f, PILOT), '');
+    for (const t of ['EGLL', 'LSZH', 'A320']) await say(t);
+    return w.h.store.listFerries(w.h.panel.id, ['pending'])[0]!.id;
+  };
+
+  it('lets a manager approve it, but not the pilot their own, nor anyone without the task', async () => {
+    const id = await log();
+    assert.match(await press(f, OTHER, 'approve', id), /can't approve ferry flights/);
+    assert.match(await press(f, PILOT, 'approve', id), /your own ferry/);
+    const opened = await click(f, MANAGER, 'approve', id);
+    assert.equal(opened.text, '', 'the form comes first, so nothing is said yet');
+    assert.equal(w.h.store.getFerry(id)!.status, 'pending');
+    const until = w.h.clock.now + 3 * 24 * HOUR;
+    assert.match(await answerForm(f, MANAGER, id, utcText(until)), /Approved, to be landed by <t:\d+:f> \(2026-11-14 \d\d:\d\d UTC\)\. The pilot has been told/);
+    assert.equal(w.h.store.getFerry(id)!.deadline, Math.floor(until / 60_000) * 60_000);
+    assert.match(last(f, PILOT), /is approved\. Fly it and land by <t:\d+:f>/);
+    assert.match(f.edits[0]!.content, /Approved\*\* by Sam.*To be landed by <t:\d+:f>/);
+    assert.match(await press(f, MANAGER, 'deny', id), /already been dealt with \(approved\)/);
+    assert.match(await answerForm(f, MANAGER, id, utcText(until)), /already been dealt with \(approved\)/);
+  });
+
+  it('asks when it has to be landed by, suggesting 48 hours on', async () => {
+    const id = await log();
+    const opened = await click(f, MANAGER, 'approve', id);
+    assert.deepEqual(opened.form, { id: `ferry:until:${id}`, title: 'Approve EGLL → LSZH', value: utcText(w.h.clock.now + FERRY_WINDOW_MS) });
+    assert.match(f.posts[0]!.content, /Approve\*\* asks for the date and time \(UTC\) it has to be landed by, and suggests 48 hours from now/);
+  });
+
+  it('keeps the form to people who may approve, and refuses a time it cannot use without changing anything', async () => {
+    const id = await log();
+    assert.match(await answerForm(f, OTHER, id, utcText(w.h.clock.now + 5 * HOUR)), /can't approve ferry flights/);
+    const bad: Array<[string, RegExp]> = [
+      ['tomorrow', /couldn't read `tomorrow`/],
+      ['2026-13-40 10:00', /couldn't read|not a real date/],
+      ['2026-02-30 10:00', /not a real date and time/],
+      ['2026-11-11 25:00', /not a real date and time/],
+      [utcText(w.h.clock.now - HOUR), /has already passed/],
+      [utcText(w.h.clock.now + 31 * 24 * HOUR), /more than 30 days away/],
+      ['2026-11-12 `x`', /couldn't read `2026-11-12 'x'`/],
+    ];
+    for (const [text, said] of bad) {
+      assert.match(await answerForm(f, MANAGER, id, text), said, text);
+      assert.equal(w.h.store.getFerry(id)!.status, 'pending', text);
+    }
+    assert.match(await answerForm(f, MANAGER, id, utcText(w.h.clock.now + 5 * HOUR)), /Approved, to be landed by/);
+  });
+
+  it('reads the times managers write', () => {
+    const now = Date.UTC(2026, 10, 11, 10, 0);
+    const at = (text: string) => parseDeadline(text, now);
+    assert.deepEqual(at('2026-11-13 18:30'), { at: Date.UTC(2026, 10, 13, 18, 30) });
+    assert.deepEqual(at(' 2026-11-13T18:30Z '), { at: Date.UTC(2026, 10, 13, 18, 30) });
+    assert.deepEqual(at('2026-11-13 18:30 UTC'), { at: Date.UTC(2026, 10, 13, 18, 30) });
+    assert.deepEqual(at('2026-12-3 6:05'), { at: Date.UTC(2026, 11, 3, 6, 5) }, 'a single digit is fine');
+    assert.deepEqual(at('2026-11-13'), { at: Date.UTC(2026, 10, 13, 23, 59) }, 'a date alone means the end of that day');
+    assert.ok('error' in at('2026-11-11 09:59'), 'passed');
+    assert.equal(utcText(Date.UTC(2026, 10, 13, 8, 5)), '2026-11-13 08:05');
+  });
+
+  it('takes a denied one off the sheet and tells the pilot', async () => {
+    const id = await log();
+    assert.match(await press(f, MANAGER, 'deny', id), /Denied/);
+    assert.match(last(f, PILOT), /denied by your airline's management/);
+    assert.deepEqual(w.sheet.row(2), {});
+    assert.equal(w.h.store.getFerry(id)!.status, 'denied');
+  });
+
+  it('lets the pilot cancel, and says so where the approval was asked', async () => {
+    await log();
+    await f.desk.command(f.ctx, dm(f, PILOT), 'cancel');
+    assert.match(last(f, PILOT), /Cancelled your ferry EGLL → LSZH/);
+    assert.match(f.edits[0]!.content, /Cancelled by the pilot/);
+    assert.deepEqual(w.sheet.row(2), {});
+  });
+
+  it('asks the server owner by direct message when no role is ticked for it', async () => {
+    const role = w.h.store.listRoleAccess(w.h.panel.guildId)[0]!;
+    w.h.store.saveRoleAccess({ guildId: role.guildId, roleId: ROLE, channelId: CHANNEL, panelIds: [w.h.panel.id], tasks: ['reports'], now: T0 });
+    await log();
+    assert.equal(f.posts.length, 0);
+    assert.match(last(f, OWNER), /Ferry flight to approve/);
+  });
+});
+
+describe('adding the deductions missed on finished ferries', () => {
+  let w: World;
+  let writeback: SheetWriteBack;
+  beforeEach(async () => {
+    w = await world();
+    writeback = new SheetWriteBack(w.sheet, 'bot@example.com', { logger: silentLogger, settleMs: 0, now: () => w.h.clock.now });
+    // Safety pay on, but deductions not yet written down: a hard landing cuts the pay and records nothing.
+    w.h.store.updatePanel(w.h.panel.id, { safetyPaySince: T0 - HOUR, safetyLossTier1: 25 });
+    const ferry = await w.service.create(panelOf(w), request());
+    w.service.approve(ferry.id, MANAGER);
+    w.sheet.grids.get('7')![0]!.push('Safety Deductions');
+    w.h.clock.now += 5 * HOUR;
+    flown(w, { rate: -550 });
+    w.books = inBook(11, 'G-AAAA');
+    await w.service.run();
+    w.h.store.updatePanel(w.h.panel.id, { safetyDeductions: true });
+  });
+  afterEach(() => w.h.close());
+
+  const look = async () => (await w.service.missingDeductions(panelOf(w)))!;
+  const writes = (found: Awaited<ReturnType<typeof look>>) => found.fills.map((f) => ({ row: f.row, pilot: f.pilot, route: f.route, day: f.day, pay: f.pay, value: f.deduction }));
+  const cell = (heading: string, value: string) => {
+    const grid = w.sheet.grids.get('7')!;
+    grid[1]![grid[0]!.indexOf(heading)] = value;
+  };
+
+  it('finds the one missed, writes it, and then says it is there', async () => {
+    assert.equal(w.sheet.row(2)['Pilot Pay'], '1500');
+    assert.equal(w.sheet.row(2)['Safety Deductions'], undefined);
+    const found = await look();
+    assert.deepEqual(found.fills.map((f) => [f.row, f.pilot, f.route, f.tier, f.fpm, f.pay, f.normal, f.deduction]), [[2, 'Alex', 'EGLL-LSZH', 'tier1', 550, 1500, 2000, 500]]);
+    assert.deepEqual([found.matched, found.gid, found.problem], [1, '7', null]);
+    const done = await writeback.fillFerryDeductions(panelOf(w), found.gid!, writes(found));
+    assert.deepEqual([done.written.map((x) => x.value), done.skipped], [[500], []]);
+    assert.equal(w.sheet.row(2)['Safety Deductions'], '500');
+    assert.equal(w.sheet.row(2)['Pilot Pay'], '1500');
+    const again = await look();
+    assert.deepEqual([again.already, again.fills.length], [1, 0]);
+  });
+
+  it('leaves alone a pay the cut does not explain, one paid in full, an empty one and a soft landing', async () => {
+    const counts = async () => {
+      const f = await look();
+      return { fills: f.fills.length, differs: f.differs, paidInFull: f.paidInFull, unpaid: f.unpaid, uncut: f.uncut };
+    };
+    const none = { fills: 0, differs: 0, paidInFull: 0, unpaid: 0, uncut: 0 };
+    cell('Pilot Pay', '1999');
+    assert.deepEqual(await counts(), { ...none, differs: 1 });
+    cell('Pilot Pay', '$2,000');
+    assert.deepEqual(await counts(), { ...none, paidInFull: 1 });
+    cell('Pilot Pay', '');
+    assert.deepEqual(await counts(), { ...none, unpaid: 1 });
+    w.h.store.updateFerry(w.h.store.listFerries(w.h.panel.id, ['completed'])[0]!.id, { landingRate: -150 });
+    assert.deepEqual(await counts(), { ...none, uncut: 1 });
+  });
+
+  it('writes nothing once the pay has changed since it looked', async () => {
+    const found = await look();
+    cell('Pilot Pay', '$9,999');
+    const done = await writeback.fillFerryDeductions(panelOf(w), found.gid!, writes(found));
+    assert.deepEqual([done.written, done.skipped.map((x) => x.reason)], [[], ['pay-changed']]);
+    assert.equal(w.sheet.row(2)['Safety Deductions'], undefined);
+  });
+
+  it('says why when the tab has no Safety Deductions column', async () => {
+    const grid = w.sheet.grids.get('7')!;
+    grid[0]![grid[0]!.indexOf('Safety Deductions')] = 'Notes';
+    assert.match((await look()).problem!, /no Safety Deductions column, so no ferry flight was looked at/);
+  });
+
+  it('has nothing to say while safety pay is off', async () => {
+    w.h.store.updatePanel(w.h.panel.id, { safetyPaySince: null });
+    assert.equal(await w.service.missingDeductions(panelOf(w)), null);
+  });
+
+  it('tells two alike flown the same day apart by their pay', async () => {
+    const day = new Date(T0 + 4 * HOUR);
+    const date = `${day.getUTCMonth() + 1}/${day.getUTCDate()}/${day.getUTCFullYear()}`;
+    w.h.store.deleteFerry(w.h.store.listFerries(w.h.panel.id, ['completed'])[0]!.id);
+    for (const landingRate of [-550, -150]) {
+      const f = w.h.store.createFerry({ panelId: w.h.panel.id, discordId: PILOT, username: 'alex', fshubId: 1001, pilotName: 'Alex', dep: 'EGLL', arr: 'LSZH', aircraft: 'A320', tail: 'G-AAAA', serial: 11, requestedAt: T0 });
+      w.h.store.updateFerry(f.id, { status: 'completed', flownAt: T0 + 4 * HOUR, flownType: 'A320', landingRate, distanceNm: 188 });
+    }
+    const row = (pay: string) => ['Alex', date, 'EGLL-LSZH', '188', 'TRUE', pay, 'FALSE', 'A320', 'G-AAAA', ''];
+    w.sheet.grids.set('7', [['Pilot', 'Date', 'Route', 'Distance', 'Flight Completed', 'Pilot Pay', 'Pilot Paid', 'Aircraft', 'Tail Number', 'Safety Deductions'], row('2000'), row('1500')]);
+    const found = await look();
+    assert.deepEqual([found.fills.map((f) => f.row), found.uncut, found.differs, found.paidInFull], [[3], 1, 0, 0]);
+  });
+
+  it('does not call a pay cut when the airline takes nothing off', async () => {
+    w.h.store.updatePanel(w.h.panel.id, { safetyLossTier1: 0 });
+    const ferry = await w.service.create(panelOf(w), request({ discordId: OTHER, arr: 'LFPG', tail: null, serial: null }));
+    w.service.approve(ferry.id, MANAGER);
+    w.h.clock.now += 3 * HOUR;
+    w.h.store.upsertFshubFlights(w.h.panel.id, [{ flightId: 950, pilotId: 1001, pilotName: 'Alex', dep: 'EGLL', arr: 'LFPG', departedAt: w.h.clock.now - 2 * HOUR, arrivedAt: w.h.clock.now - HOUR, aircraftIcao: 'A320', aircraftName: null, scheduleStatus: null, landingRate: -550, callsign: 'TST124' }]);
+    w.books = new Map([[950, { serial: 11, type: 'A320', registration: 'G-AAAA' }]]);
+    await w.service.run();
+    assert.match(w.told.at(-1)!.text, /Pay: \*\*\$2,000\*\*\./);
+  });
+});
+
+describe('ferry flights among the pilot\'s flights, and released from there', () => {
+  let w: World;
+  let f: Fakes;
+  let d: ReturnType<typeof makeDiscordHarness>;
+  let pilot: FakeUser;
+  let other: FakeUser;
+  const say = (user: FakeUser, t: string) => handleDmMessage(d.ctx, fakeDm(user, t));
+  const tap = async (user: FakeUser, customId: string, o: { values?: string[]; guildId?: string | null } = {}) => {
+    const c = fakeComponent(user, customId, o);
+    await componentHandlers.find((x) => x.prefix === customId.split(':')[0])!.handle(d.ctx, c.i);
+    return c.calls;
+  };
+  const pid = () => w.h.panel.id;
+
+  beforeEach(async () => {
+    w = await world();
+    f = discord(w);
+    d = makeDiscordHarness(w.h);
+    d.ctx.ferries = f.desk;
+    pilot = d.client.user(new FakeUser(PILOT, 'alex'));
+    other = d.client.user(new FakeUser(OTHER, 'sam'));
+    d.client.user(new FakeUser(MANAGER, 'mgr'));
+    w.h.store.saveRoleAccess({ guildId: w.h.panel.guildId, roleId: ROLE, channelId: CHANNEL, panelIds: [pid()], tasks: ['ferry'], now: T0 });
+  });
+  afterEach(async () => {
+    await settle(40);
+    await w.h.close();
+  });
+
+  it('lists a waiting ferry with the other flights, and a way to drop it', async () => {
+    const ferry = await w.service.create(panelOf(w), request());
+    await say(pilot, 'flights');
+    const dmMessage = pilot.dms[0];
+    assert.match(dmMessage.content, /^\*\*Test Air\*\*\n\*\*Your flights\*\*\n\*\*Ferry\*\* · EGLL → LSZH · A320 G-AAAA\n↳ ⏳ Waiting for a manager to approve it\./);
+    const menu = dmMessage.components[0].toJSON().components[0];
+    assert.equal(menu.custom_id, `panel:release:${pid()}`);
+    assert.deepEqual(menu.options.map((o: any) => [o.value, o.label]), [[`f:${ferry.id}`, 'Ferry EGLL → LSZH · A320 G-AAAA · drop it']]);
+    assert.equal(menu.placeholder, 'Release a flight or drop a ferry…');
+    const button = await tap(pilot, `panel:mine:${pid()}`);
+    assert.match(button.edits[0].content, /\*\*Ferry\*\* · EGLL → LSZH · A320 G-AAAA/, 'under the panel as well');
+  });
+
+  it('says when an approved ferry has to be landed by', async () => {
+    const ferry = await w.service.create(panelOf(w), request());
+    const until = w.h.clock.now + 5 * 24 * HOUR;
+    w.service.approve(ferry.id, MANAGER, until);
+    await say(pilot, 'flights');
+    assert.match(pilot.lastText, new RegExp(`↳ ✅ Approved: land by <t:${Math.floor(until / 1000)}:F> \\(<t:${Math.floor(until / 1000)}:R>\\)\\.`));
+  });
+
+  it('lists nothing for a ferry that was flown, denied or cancelled', async () => {
+    const ferry = await w.service.create(panelOf(w), request());
+    await w.service.deny(ferry.id, MANAGER);
+    await say(pilot, 'flights');
+    assert.match(pilot.lastText, /haven't reserved any flights/);
+  });
+
+  it('drops a waiting ferry from the menu: it comes off the sheet, and the approval message says so', async () => {
+    await f.desk.command(f.ctx, { author: { id: PILOT, username: 'alex', globalName: 'Alex', send: async () => ({}) } } as unknown as Message, '');
+    for (const t of ['EGLL', 'LSZH', 'A320']) await f.desk.reply(f.ctx, { author: { id: PILOT, username: 'alex', globalName: 'Alex', send: async () => ({}) } } as unknown as Message, t);
+    const ferry = w.h.store.listFerries(pid(), ['pending'])[0]!;
+    assert.deepEqual(w.sheet.row(2).Pilot, 'Alex');
+    const calls = await tap(pilot, `panel:release:${pid()}`, { values: [`f:${ferry.id}`], guildId: null });
+    assert.match(calls.edits[0].content, /^Dropped the ferry EGLL → LSZH\. It is off the airline's sheet\./);
+    assert.equal(w.h.store.getFerry(ferry.id)!.status, 'cancelled');
+    assert.deepEqual(w.sheet.row(2), {});
+    assert.match(f.edits[0]!.content, /Cancelled by the pilot/);
+    await say(pilot, 'flights');
+    assert.match(pilot.lastText, /haven't reserved any flights/);
+  });
+
+  it('drops an approved ferry too, and tells the managers', async () => {
+    const ferry = await w.service.create(panelOf(w), request());
+    w.service.approve(ferry.id, MANAGER);
+    const calls = await tap(pilot, `panel:release:${pid()}`, { values: [`f:${ferry.id}`], guildId: null });
+    assert.match(calls.edits[0].content, /^Dropped the ferry EGLL → LSZH/);
+    assert.equal(w.h.store.getFerry(ferry.id)!.status, 'cancelled');
+    assert.match(f.posts.at(-1)!.content, /cancelled the approved ferry EGLL → LSZH/);
+  });
+
+  it("will not drop somebody else's ferry, or one that is already over", async () => {
+    const ferry = await w.service.create(panelOf(w), request());
+    const theirs = await tap(other, `panel:release:${pid()}`, { values: [`f:${ferry.id}`], guildId: null });
+    assert.match(theirs.edits[0].content, /^Nothing to release/);
+    assert.equal(w.h.store.getFerry(ferry.id)!.status, 'pending');
+    await w.service.deny(ferry.id, MANAGER);
+    const over = await tap(pilot, `panel:release:${pid()}`, { values: [`f:${ferry.id}`], guildId: null });
+    assert.match(over.edits[0].content, /the ferry EGLL → LSZH has already finished, so there is nothing to give back/);
+  });
+});

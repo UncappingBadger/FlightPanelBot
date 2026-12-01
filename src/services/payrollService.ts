@@ -1,6 +1,6 @@
 import type { BankAccount } from '../aeroconomy/banking.js';
 import type { Panel, PayrollSettings, Store } from '../db/store.js';
-import { ImportError } from '../jobs/import.js';
+import { ImportError, parseCsv } from '../jobs/import.js';
 import { downloadSheetCsv, sheetRefOf, type SheetRef } from '../jobs/sheet.js';
 import { silentLogger, type Logger } from '../util/log.js';
 import { dayName, readSheetFlights, type SheetFlight, type SheetFlights } from './contributions.js';
@@ -8,6 +8,7 @@ import type { PaymentGateway } from './payGateway.js';
 import { WriteBackError, type PaidTick, type PaidTickResult } from './writeback.js';
 import type { FsHubApi } from '../fshub/client.js';
 import { fshubDistances } from './fshubDistances.js';
+import { ferryFlightsForPay, isFerryPayKey } from './ferrySheet.js';
 import { buildPayLines, isAccount, isPayable, matchPaid, mayBePaid, nameKey, readPilotInfo, rowStillAgrees, samePilot, type BuildInput, type IdentityBook, type LedgerView, type PayDraft, type PayLine } from './payroll.js';
 import { appNow } from '../util/clock.js';
 
@@ -39,6 +40,8 @@ export class PayrollError extends Error {
 export interface PaidTicker {
   enabledFor(panel: Pick<Panel, 'writeback' | 'sheetId'>): boolean;
   markPilotsPaid(panel: Panel, ticks: PaidTick[]): Promise<PaidTickResult>;
+  /** The same on the Ferry Flights tab (services/ferry.ts). */
+  markFerriesPaid?(panel: Panel, gid: string, ticks: PaidTick[]): Promise<PaidTickResult>;
 }
 
 export interface PayrollDeps {
@@ -208,7 +211,30 @@ export class Payroll {
     const sheet = readSheetFlights(await this.download(ref, "the airline's schedule"));
     if (!sheet) throw new PayrollError("I couldn't read the schedule sheet (it needs Route, Date, Pilot and Flight Completed columns).");
     if (!sheet.hasPay) throw new PayrollError('The schedule sheet has no Pilot Pay column, so there is nothing to pay from.');
-    return sheet;
+    return { ...sheet, flights: [...sheet.flights, ...(await this.ferryFlights(panel, ref))] };
+  }
+
+  /**
+   * Finished ferry flights, read from the sheet's Ferry Flights tab, as flights to pay. The tab is known once a ferry has been logged. When it
+   * can't be read the list is not made without them: a pay run that silently left them out would look complete.
+   */
+  private async ferryFlights(panel: Panel, ref: SheetRef): Promise<SheetFlight[]> {
+    const gid = this.d.store.getKv(`ferry.tab.${panel.id}`);
+    if (!gid) return [];
+    const csv = await this.download({ id: ref.id, gid }, 'the Ferry Flights tab');
+    return ferryFlightsForPay(parseCsv(csv, { keepBlankRows: true })).map((f) => ({
+      row: f.row,
+      route: f.route.replace('-', ' → '),
+      sourceKey: f.sourceKey,
+      flightNumber: null,
+      day: f.day,
+      pilot: f.pilot,
+      completed: true,
+      profit: null,
+      profitRaw: '',
+      payRaw: f.payRaw,
+      pilotPaid: f.paid,
+    }));
   }
 
   private ledgerView(panelId: number, flights: SheetFlight[], minimum: number): LedgerView {
@@ -324,6 +350,17 @@ export class Payroll {
     return outcome;
   }
 
+  /** Tick the schedule's flights on the schedule tab, and ferries on theirs. */
+  private async mark(writer: PaidTicker, panel: Panel, ticks: PaidTick[]): Promise<PaidTickResult> {
+    const ferries = ticks.filter((t) => isFerryPayKey(t.sourceKey));
+    const scheduled = ticks.filter((t) => !isFerryPayKey(t.sourceKey));
+    const out: PaidTickResult = scheduled.length > 0 ? await writer.markPilotsPaid(panel, scheduled) : { ticked: [], already: [], skipped: [] };
+    if (ferries.length === 0) return out;
+    const gid = this.d.store.getKv(`ferry.tab.${panel.id}`);
+    const done = gid && writer.markFerriesPaid ? await writer.markFerriesPaid(panel, gid, ferries) : { ticked: [], already: [], skipped: ferries.map((t) => ({ sourceKey: t.sourceKey, reason: 'gone' as const })) };
+    return { ticked: [...out.ticked, ...done.ticked], already: [...out.already, ...done.already], skipped: [...out.skipped, ...done.skipped] };
+  }
+
   /**
    * Tick the Pilot Paid box of each of these flights. The payments are already made and written in the ledger, which is what keeps them from
    * being made again, so a box that cannot be ticked (writing to the sheet is off, Google refuses, the row changed) is only reported, with the
@@ -340,7 +377,7 @@ export class Payroll {
       return out;
     }
     try {
-      const got = await writer.markPilotsPaid(panel, ticks);
+      const got = await this.mark(writer, panel, ticks);
       for (const t of got.ticked) out.done.push((rowOf.get(t.sourceKey) as PaidTick).row);
       for (const key of got.already) out.already.push((rowOf.get(key) as PaidTick).row);
       for (const s of got.skipped) {

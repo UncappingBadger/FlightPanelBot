@@ -69,6 +69,8 @@ export function confirmationsFor(
   if (store.countFshubFlights(panel.id) === 0) return out;
 
   const claimed = new Set<number>(opts.taken ?? []);
+  // A landing that flew a ferry is that ferry's, and no scheduled flight's.
+  for (const id of store.ferryFlightIds(panel.id)) claimed.add(id);
   // A landing that has completed one flight is only ever that flight's, on this check and on every later one.
   const used = store.listFshubUsed(panel.id);
   if (opts.strict) for (const id of countedByCompleted(store, panel, views, used, now)) claimed.add(id);

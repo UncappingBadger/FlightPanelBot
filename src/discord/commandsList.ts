@@ -120,6 +120,7 @@ const DM_COMMANDS: string[] = [
   '• `flights`: the flights you hold, with a menu to give any back.',
   '• `my contributions`: what the flights you completed in the last 7 days made for the airline.',
   '• `metar EGLL`: the weather at an airport in plain language (up to three airports, or paste a METAR).',
+  '• `ferry`: log a ferry flight for a manager to approve (where your airline has a Ferry Flights tab); `ferry cancel` drops one.',
   '• `notifications`: choose which messages I send you.',
   "• `name <your name>`: the name I put against your flights in the airline's sheet.",
   '• `fshub <your ID>`: set your FsHub pilot ID.',

@@ -1026,7 +1026,7 @@ export const setupCommand: Command = {
             ? "Where the sheet has a *Flight Number* column, I also write each flight's number into its empty cells there, flights long past included, and never over anything that is already in a cell."
             : null,
           current.sheetId !== null
-            ? "A row whose landing window differs from Aeroconomy's for the same route and day is sent, once, to the people who **Receive hard landing reports** (the server owner when there are none). The sheet is not changed."
+            ? "A row whose landing window or flight number differs from Aeroconomy's for the same route and day is sent, once, to the people who **Receive hard landing reports** (the server owner when there are none). The sheet is not changed."
             : null,
           "Only Aeroconomy's public pages are read: no account or token, and nothing about anyone is sent. Switch it off with `/setup flight-numbers mode:off`.",
         ];
@@ -1047,16 +1047,18 @@ export const setupCommand: Command = {
             if (e instanceof ProfitError || e instanceof AeroconomyError) throw new UserError(e.message);
             throw e;
           }
-          const text = deductionReport(panel.airlineName, missing);
+          // Finished ferry flights have their deductions on a tab of their own.
+          const ferry = (await ctx.ferries?.service.missingDeductions(panel)) ?? null;
+          const text = deductionReport(panel.airlineName, missing, ferry);
           if (!ctx.writeback || !ctx.writeback.enabledFor(panel)) {
             await interaction.editReply({ content: `${text}\n\nNothing was changed: writing to the sheet isn't switched on for this panel (it needs the Google key and \`/setup writeback\`), so I can only show you the numbers.`, allowedMentions: noPings });
             return;
           }
-          if (missing.fills.length === 0) {
+          if (missing.fills.length === 0 && !ferry?.fills.length) {
             await interaction.editReply({ content: `${text}\n\nThere are no deductions I can add, so nothing was changed.`, allowedMentions: noPings });
             return;
           }
-          await showDeductionPreview(ctx, interaction, panel, missing);
+          await showDeductionPreview(ctx, interaction, panel, missing, ferry);
           return;
         }
         let found;

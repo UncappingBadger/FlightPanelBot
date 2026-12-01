@@ -37,6 +37,7 @@ import { plainText, truncate } from '../../util/format.js';
 import { commandInteraction, type CommandReply } from '../commandRun.js';
 import { setupCommand } from '../commands/setup.js';
 import type { BotContext, ComponentHandler } from '../context.js';
+import { ferryAircraftText, ferryRoute } from '../../services/ferry.js';
 import { answerOrPutBack, describeError, UserError } from '../errors.js';
 import { askTest } from '../payTestUi.js';
 import { historyText, openList, runTimeText } from '../payrollUi.js';
@@ -281,6 +282,8 @@ interface Held {
   who: string;
   code: string;
   leg: number | null;
+  /** Set for a ferry flight (`code` is then its route). */
+  ferryId?: number;
 }
 
 function heldFlights(c: Cx): Held[] {
@@ -296,6 +299,10 @@ function heldFlights(c: Cx): Held[] {
     } else {
       for (const l of taken) out.push({ value: `${v.job.code}|${l.legNo}`, label: `${v.job.code} leg ${l.legNo} · ${l.dep} → ${l.arr} · ${l.holder!.username}`, who: l.holder!.discordId, code: v.job.code, leg: l.legNo });
     }
+  }
+  // Ferry flights asked for and not yet flown.
+  for (const f of c.ctx.store.listFerries((c.panel as Panel).id, ['pending', 'approved'])) {
+    out.push({ value: `ferry|${f.id}`, label: `Ferry ${ferryRoute(f)} · ${ferryAircraftText(f)} · ${f.username} · ${f.status === 'pending' ? 'waiting' : 'approved'}`, who: f.discordId, code: ferryRoute(f), leg: null, ferryId: f.id });
   }
   return out;
 }
@@ -316,13 +323,13 @@ const airlinesOf = (c: Pick<Cx, 'ctx' | 'access' | 'guild'>): Panel[] => c.acces
 
 function releaseView(c: Cx, page: number): View {
   const all = heldFlights(c);
-  if (all.length === 0) return view(c, ['Nobody holds a flight right now.'], [row(closeButton(c))]);
+  if (all.length === 0) return view(c, ['Nobody holds a flight right now, and no ferry flight is waiting or approved.'], [row(closeButton(c))]);
   const pages = Math.ceil(all.length / 25);
   const at = Math.min(Math.max(0, page), pages - 1);
   const rows = [row(select(c, 'pick', 'Choose the flight', all.slice(at * 25, at * 25 + 25).map((h) => ({ label: h.label, value: h.value }))))];
   const nav = pages > 1 ? [button(c, `page:${at - 1}`, '◀', ButtonStyle.Secondary, at === 0), button(c, `page:${at + 1}`, '▶', ButtonStyle.Secondary, at >= pages - 1)] : [];
   rows.push(row(...nav, closeButton(c, 'Cancel')));
-  return view(c, ['Choose the flight to take a pilot off.', pages > 1 ? `Page ${at + 1} of ${pages}` : null], rows);
+  return view(c, ['Choose the flight, or the ferry flight, to take a pilot off.', pages > 1 ? `Page ${at + 1} of ${pages}` : null], rows);
 }
 
 const releaseScreen: Screen = {
@@ -334,6 +341,23 @@ const releaseScreen: Screen = {
     if (action !== 'pick' || !i.isStringSelectMenu()) return;
     const held = heldFlights(c).find((h) => h.value === i.values[0]);
     if (!held) return show(i, releaseView(c, 0));
+    if (held.ferryId !== undefined) {
+      const id = held.ferryId;
+      await ask(
+        c,
+        i,
+        [`Remove <@${held.who}>'s ferry flight **${held.code}**?`, 'The row comes off the Ferry Flights tab, and they are told in a private message.'],
+        async (p) => {
+          const ferry = c.ctx.store.getFerry(id);
+          const desk = c.ctx.ferries;
+          if (!desk || !ferry || ferry.panelId !== (c.panel as Panel).id || (ferry.status !== 'pending' && ferry.status !== 'approved')) return { content: 'That ferry flight is no longer open, so nothing was changed.' };
+          const removed = await desk.withdraw(c.ctx, ferry, { id: p.user.id, name: p.user.globalName ?? p.user.username });
+          return { content: removed ? `✅ Removed the ferry flight **${held.code}**. It is off the sheet, and the pilot has been told.` : 'That ferry flight is no longer open, so nothing was changed.' };
+        },
+        { danger: true },
+      );
+      return;
+    }
     await ask(c, i, [`Remove <@${held.who}> from **${held.code}**${held.leg === null ? '' : ` (leg ${held.leg})`}?`, 'They are told in a private message, and the flight opens again.'], (p) => fullResult(c, p, 'release', { code: held.code, leg: held.leg }));
   },
 };

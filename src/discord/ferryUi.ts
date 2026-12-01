@@ -1,0 +1,411 @@
+/**
+ * The Discord side of ferry flights: the `ferry` conversation in a direct message, the approval a manager is asked for (in the channel ticked for
+ * "Approve ferry flights", or to the server's owner in a direct message), and its Approve and Deny buttons. The rules are in services/ferry.ts.
+ */
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, ModalBuilder, PermissionFlagsBits, TextInputBuilder, TextInputStyle, type ButtonInteraction, type Client, type Message, type ModalSubmitInteraction } from 'discord.js';
+import type { Ferry, Panel } from '../db/store.js';
+import { FERRY_HOURS, FERRY_MAX_DAYS, FERRY_MAX_MS, FERRY_WINDOW_MS, FerryError, ferryAircraftText, ferryRoute, type FerryAircraft, type FerryService } from '../services/ferry.js';
+import { pilotPay } from '../services/pilotPay.js';
+import { trustedFshubId } from '../services/autoComplete.js';
+import { sheetNameOf } from '../services/pilotNames.js';
+import { normalizeAircraft } from '../services/safetyPay.js';
+import { appNow } from '../util/clock.js';
+import { plainText, truncate } from '../util/format.js';
+import { str } from '../jobs/import.js';
+import { bookingAccess } from './access.js';
+import type { BotContext, ComponentHandler, ComponentInteraction } from './context.js';
+import { mayDo, rolesFor, type Standing } from './roleAccess.js';
+import { noPings } from './ui.js';
+
+/** `ferry`, `ferry cancel`, `ferry cancel EGLL-LSZH`. */
+export const FERRY_REQUEST = /^\/?ferry(?:\s+(.*))?$/is;
+/** How long a ferry conversation stays open. */
+const DRAFT_MS = 10 * 60_000;
+const MAX_TRIES = 3;
+const CANCEL = new Set(['cancel', 'stop', 'quit', 'never mind', 'nevermind']);
+const ICAO = /^[A-Z]{4}$/;
+const TYPE = /^[A-Z][A-Z0-9]{1,3}$/;
+
+interface Draft {
+  step: 'panel' | 'dep' | 'arr' | 'aircraft' | 'tail';
+  panels: number[];
+  panelId?: number;
+  dep?: string;
+  arr?: string;
+  aircraft?: string;
+  choices?: FerryAircraft[];
+  displayName: string | null;
+  expiresAt: number;
+  tries: number;
+}
+
+const money = (n: number) => `$${n.toLocaleString('en-US')}`;
+
+/** `2026-12-03 18:00`: a time in UTC, as a manager is asked to write the time a ferry has to be landed by. */
+export const utcText = (t: number): string => new Date(t).toISOString().slice(0, 16).replace('T', ' ');
+
+/** The time a manager typed to land a ferry by (UTC; a date alone means the end of that day), or why it can't be used. */
+export function parseDeadline(text: string, now: number): { at: number } | { error: string } {
+  const shown = truncate(text.trim(), 30).replace(/`/g, "'");
+  const example = utcText(now + FERRY_WINDOW_MS);
+  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T]+(\d{1,2}):(\d{2}))?\s*(?:z|utc|gmt)?$/i.exec(text.trim());
+  if (!m) return { error: `I couldn't read \`${shown}\` as a date and time. Press **Approve** again and write it like \`${example}\`, in UTC (Zulu). Nothing was changed.` };
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const h = m[4] === undefined ? 23 : Number(m[4]);
+  const mi = m[5] === undefined ? 59 : Number(m[5]);
+  const at = Date.UTC(y, mo - 1, d, h, mi);
+  const back = new Date(at);
+  if (h > 23 || mi > 59 || back.getUTCFullYear() !== y || back.getUTCMonth() !== mo - 1 || back.getUTCDate() !== d) {
+    return { error: `\`${shown}\` is not a real date and time. Press **Approve** again and write it like \`${example}\`, in UTC (Zulu). Nothing was changed.` };
+  }
+  if (at <= now) return { error: `\`${shown}\` has already passed. Press **Approve** again and give a time ahead, in UTC (Zulu). Nothing was changed.` };
+  if (at > now + FERRY_MAX_MS) return { error: `\`${shown}\` is more than ${FERRY_MAX_DAYS} days away. Press **Approve** again and give an earlier time. Nothing was changed.` };
+  return { at };
+}
+const say = async (user: Message['author'], content: string) => void (await user.send({ content, allowedMentions: noPings }));
+
+export class FerryDesk {
+  private readonly drafts = new Map<string, Draft>();
+
+  constructor(
+    readonly service: FerryService,
+    private readonly client: Client,
+    private readonly now: () => number = appNow,
+  ) {}
+
+  /* ------------------------------------------------------------------ the conversation */
+
+  hasDraft(discordId: string): boolean {
+    const draft = this.drafts.get(discordId);
+    if (draft && draft.expiresAt > this.now()) return true;
+    this.drafts.delete(discordId);
+    return false;
+  }
+
+  /** `ferry …` was sent. */
+  async command(ctx: BotContext, message: Message, rest: string): Promise<void> {
+    const user = message.author;
+    const [word = '', ...more] = rest.trim().split(/\s+/);
+    if (/^cancel$/i.test(word)) return this.cancelOpen(ctx, user, more.join(' '));
+    if (word !== '') return say(user, 'Send `ferry` on its own to log a ferry flight, or `ferry cancel` to drop one.');
+    // A reservation conversation left open would read the answers that follow.
+    ctx.store.deleteSession(user.id);
+    if (trustedFshubId(ctx.store, user.id) === null) return say(user, 'I need your FsHub pilot ID before you can log a ferry. Send `fshub 1234` (your own number), then `ferry` again.');
+
+    const possible = ctx.store.listAllPanels().filter((p) => this.service.unavailable(p) === null);
+    const mine: Array<{ panel: Panel; displayName: string | null }> = [];
+    let problem = false;
+    for (const panel of possible) {
+      const access = await bookingAccess(this.client, panel, user.id);
+      if (!access.ok) continue;
+      try {
+        if ((await this.service.ferryTab(panel)) !== null) mine.push({ panel, displayName: access.displayName });
+      } catch (e) {
+        problem = true;
+        ctx.log.warn(`Could not look for the Ferry Flights tab of ${panel.airlineName}`, e);
+      }
+    }
+    if (mine.length === 0) {
+      return say(user, problem ? "I couldn't read your airline's sheet just now. Try `ferry` again in a minute." : "None of the airlines you can fly for takes ferry flights here. It needs a **Ferry Flights** tab in the airline's sheet, the bot writing to the sheet, and the panel linked to FsHub with its flights being read.");
+    }
+    const draft: Draft = { step: 'dep', panels: mine.map((m) => m.panel.id), displayName: mine[0]!.displayName, expiresAt: this.now() + DRAFT_MS, tries: 0 };
+    if (mine.length > 1) {
+      draft.step = 'panel';
+      this.drafts.set(user.id, draft);
+      return say(user, `Which airline is this ferry for? Reply with the number.\n${mine.map((m, i) => `**${i + 1}.** ${plainText(m.panel.airlineName)}`).join('\n')}\nSay \`cancel\` to stop.`);
+    }
+    draft.panelId = mine[0]!.panel.id;
+    this.drafts.set(user.id, draft);
+    return say(user, `✈️ **Ferry flight** for **${plainText(mine[0]!.panel.airlineName)}**. What is the **departure airport**? Send its ICAO code, like \`EGLL\`. Say \`cancel\` to stop.`);
+  }
+
+  /** A message while the conversation is open. */
+  async reply(ctx: BotContext, message: Message, text: string): Promise<void> {
+    const user = message.author;
+    const draft = this.drafts.get(user.id);
+    if (!draft) return;
+    if (CANCEL.has(text.toLowerCase())) {
+      this.drafts.delete(user.id);
+      return say(user, 'Okay, cancelled. Nothing was logged. Send `ferry` whenever you want to start again.');
+    }
+    draft.expiresAt = this.now() + DRAFT_MS;
+    const again = async (why: string) => {
+      draft.tries++;
+      if (draft.tries >= MAX_TRIES) {
+        this.drafts.delete(user.id);
+        return say(user, `${why} I've closed this, and nothing was logged. Send \`ferry\` to start again.`);
+      }
+      return say(user, `${why} Try again, or say \`cancel\`.`);
+    };
+    const next = (step: Draft['step']) => {
+      draft.step = step;
+      draft.tries = 0;
+    };
+    const word = text.trim().toUpperCase();
+
+    if (draft.step === 'panel') {
+      const panelId = draft.panels[Number(word) - 1];
+      const panel = panelId === undefined ? null : ctx.store.getPanel(panelId);
+      if (!panel) return again('That is not one of the numbers.');
+      draft.panelId = panel.id;
+      next('dep');
+      return say(user, 'What is the **departure airport**? Send its ICAO code, like `EGLL`.');
+    }
+
+    const panel = ctx.store.getPanel(draft.panelId as number);
+    if (!panel) {
+      this.drafts.delete(user.id);
+      return say(user, 'That airline is no longer set up here. Nothing was logged.');
+    }
+
+    if (draft.step === 'dep' || draft.step === 'arr') {
+      if (!ICAO.test(word)) return again('An airport code is four letters, like `EGLL`.');
+      if (draft.step === 'arr' && word === draft.dep) return again('The destination has to be a different airport.');
+      if ((await this.service.unknownAirports([word])).length > 0) return again(`I don't know an airport called **${word}**.`);
+      if (draft.step === 'dep') {
+        draft.dep = word;
+        next('arr');
+        return say(user, 'And the **destination airport**?');
+      }
+      draft.arr = word;
+      next('aircraft');
+      return say(user, 'Which **aircraft type** is it? Like `A320`, `A20N` or `B738`.');
+    }
+
+    if (draft.step === 'aircraft') {
+      const type = normalizeAircraft(word);
+      if (type === null || !TYPE.test(type)) return again('Send the aircraft type code, like `A320`, `A20N` or `B738`.');
+      const found = await this.service.aircraftAt(panel, type, draft.dep as string);
+      if (found && !found.inFleet) return again(`**${plainText(panel.airlineName)}** has no ${type} (or a type that counts as one).`);
+      draft.aircraft = type;
+      if (found && found.here.length > 1) {
+        draft.choices = found.here;
+        next('tail');
+        return say(user, `There are ${found.here.length} of those at **${draft.dep}**. Which one are you moving? Reply with the number or the tail number.\n${found.here.map((a, i) => `**${i + 1}.** ${a.tail} (${a.type})`).join('\n')}`);
+      }
+      const only = found?.here[0] ?? null;
+      const note = found === null ? "I couldn't read the airline's aircraft, so check which one this is." : only ? null : `Aeroconomy shows no ${type} of yours at ${draft.dep}.`;
+      return this.finish(ctx, user, draft, panel, only, note);
+    }
+
+    // The tail number, of several of the type at the airport.
+    const choices = draft.choices ?? [];
+    const bare = (t: string) => t.replace(/[^A-Z0-9]/g, '');
+    const chosen = /^\d{1,2}$/.test(word) ? choices[Number(word) - 1] : choices.find((a) => bare(a.tail) === bare(word));
+    if (!chosen) return again('That is not one of the aircraft listed.');
+    return this.finish(ctx, user, draft, panel, chosen, null);
+  }
+
+  private async finish(ctx: BotContext, user: Message['author'], draft: Draft, panel: Panel, aircraft: FerryAircraft | null, note: string | null): Promise<void> {
+    this.drafts.delete(user.id);
+    const fshubId = trustedFshubId(ctx.store, user.id);
+    if (fshubId === null) return say(user, 'I no longer have a FsHub pilot ID I can use for you. Send `fshub 1234`, then `ferry` again.');
+    let pilotName = ctx.store.getPilotName(user.id);
+    if (!pilotName) {
+      pilotName = sheetNameOf(str(draft.displayName, 40), str(user.globalName, 40), user.username);
+      ctx.store.setPilotName(user.id, pilotName, this.now());
+    }
+    let ferry: Ferry;
+    try {
+      ferry = await this.service.create(panel, { discordId: user.id, username: user.username, fshubId, pilotName, dep: draft.dep as string, arr: draft.arr as string, aircraft: draft.aircraft as string, tail: aircraft?.tail ?? null, serial: aircraft?.serial ?? null });
+    } catch (e) {
+      if (e instanceof FerryError) return say(user, e.message);
+      throw e;
+    }
+    const nm = await this.service.distance(ferry.dep, ferry.arr).catch(() => null);
+    const asked = await this.askApproval(ctx, panel, ferry, nm, note);
+    await say(
+      user,
+      `Logged: **${ferryRoute(ferry)}** in the **${plainText(ferryAircraftText(ferry))}**${nm === null ? '' : `, about ${nm.toLocaleString('en-US')} nm`}. It is on the Ferry Flights tab as **${plainText(ferry.pilotName)}**.\n${asked ? 'A manager has been asked to approve it, and I will tell you what they decide.' : "⚠️ I couldn't reach anyone to approve it: please tell your airline's managers."} Once approved, the manager sets the date and time you have to land by${ferry.tail ? `, and it has to be flown in ${plainText(ferry.tail)}` : ''}. Send \`ferry cancel ${ferry.dep}-${ferry.arr}\` to drop it.`,
+    );
+  }
+
+  private async cancelOpen(ctx: BotContext, user: Message['author'], which: string): Promise<void> {
+    this.drafts.delete(user.id);
+    const open = ctx.store.listFerriesOf(user.id, ['pending', 'approved']);
+    if (open.length === 0) return say(user, 'You have no ferry flight open.');
+    const wanted = which.toUpperCase().match(/[A-Z]{4}/g);
+    const matches = wanted ? open.filter((f) => f.dep === wanted[0] && (wanted[1] === undefined || f.arr === wanted[1])) : open;
+    if (matches.length !== 1) return say(user, `Which one? Send one of these:\n${open.map((f) => `\`ferry cancel ${f.dep}-${f.arr}\` (${f.status === 'pending' ? 'waiting for approval' : 'approved'})`).join('\n')}`);
+    const ferry = matches[0]!;
+    if (!(await this.withdraw(ctx, ferry))) return say(user, 'That ferry is no longer open.');
+    return say(user, `Cancelled your ferry ${ferryRoute(ferry)}, and taken it off the sheet.`);
+  }
+
+  /**
+   * Take an open ferry off the books and off the sheet. By the pilot (no `manager`): where it was still waiting, the approval message says so; where it
+   * was approved, the managers are told. By a manager: the pilot is told, and the approval message says so. False when it was no longer open.
+   */
+  async withdraw(ctx: BotContext, ferry: Ferry, manager?: { id: string; name: string }): Promise<boolean> {
+    if (!(await this.service.cancel(ferry, manager?.id))) return false;
+    const panel = ctx.store.getPanel(ferry.panelId);
+    if (manager) {
+      await this.settle(ferry, `🚫 **Removed** by ${plainText(manager.name)}: ${ferryRoute(ferry)}, ${plainText(ferryAircraftText(ferry))}, ${plainText(ferry.pilotName)}. It has been taken off the sheet.`);
+      await this.dm(ferry.discordId, `🚫 Your ferry **${ferryRoute(ferry)}** (${plainText(ferryAircraftText(ferry))}) was removed by your airline's management. It is not being tracked, and it has been taken off the sheet.`);
+    } else if (ferry.status === 'pending') await this.settle(ferry, `🚫 Cancelled by the pilot: ${ferryRoute(ferry)} (${plainText(ferry.pilotName)}).`);
+    else if (panel) await this.toManagers(ctx, panel, `🚫 ${plainText(ferry.pilotName)} cancelled the approved ferry ${ferryRoute(ferry)}.`);
+    return true;
+  }
+
+  /* ------------------------------------------------------------------ the managers */
+
+  /** The channels ticked for approving this airline's ferries, with the roles to ping in each. */
+  private channels(ctx: BotContext, panel: Panel): Map<string, string[]> {
+    const channels = new Map<string, string[]>();
+    for (const a of ctx.store.listRoleAccess(panel.guildId)) {
+      if (!a.channelId || !a.tasks.includes('ferry') || !a.panelIds.includes(panel.id)) continue;
+      const roles = channels.get(a.channelId) ?? [];
+      if (a.roleId !== null) roles.push(a.roleId);
+      channels.set(a.channelId, roles);
+    }
+    // Where a role is asked, the owner's own channel is not asked as well.
+    if (rolesFor(ctx.store, panel.guildId, 'ferry', panel.id).length > 0) for (const [id, roles] of channels) if (roles.length === 0) channels.delete(id);
+    return channels;
+  }
+
+  /** Send something to the managers: their channels, or failing that the server's owner in a direct message. The messages sent. */
+  async toManagers(ctx: BotContext, panel: Panel, content: string, components: ActionRowBuilder<ButtonBuilder>[] = []): Promise<Array<{ channelId: string; messageId: string }>> {
+    const sent: Array<{ channelId: string; messageId: string }> = [];
+    for (const [channelId, roles] of this.channels(ctx, panel)) {
+      try {
+        const channel = (await this.client.channels.fetch(channelId)) as { send(p: unknown): Promise<{ id: string }> } | null;
+        if (!channel) continue;
+        const ping = roles.map((r) => `<@&${r}>`).join(' ');
+        const message = await channel.send({ content: ping ? `${ping}\n${content}` : content, components, allowedMentions: { parse: [], roles } });
+        sent.push({ channelId, messageId: message.id });
+      } catch (e) {
+        ctx.log.warn(`Could not post to the managers of ${panel.airlineName}`, e);
+      }
+    }
+    if (sent.length > 0) return sent;
+    try {
+      const guild = await this.client.guilds.fetch(panel.guildId);
+      const owner = await this.client.users.fetch(guild.ownerId);
+      const message = await owner.send({ content, components, allowedMentions: noPings });
+      sent.push({ channelId: message.channelId, messageId: message.id });
+    } catch (e) {
+      ctx.log.warn(`Nobody of ${panel.airlineName} could be told about a ferry flight`, e);
+    }
+    return sent;
+  }
+
+  private async askApproval(ctx: BotContext, panel: Panel, ferry: Ferry, nm: number | null, note: string | null): Promise<boolean> {
+    const estimate = nm === null ? null : pilotPay(-1, nm, null, panel.payShare, panel.payMinimum)?.amount ?? null;
+    const content = [
+      `🛩️ **Ferry flight to approve** · ${plainText(truncate(panel.airlineName, 60))}`,
+      `**Pilot:** ${plainText(truncate(ferry.pilotName, 60))} · FsHub ID ${ferry.fshubId}`,
+      `**Route:** ${ferryRoute(ferry)}${nm === null ? '' : ` · about ${nm.toLocaleString('en-US')} nm`}`,
+      `**Aircraft:** ${plainText(ferryAircraftText(ferry))}${note ? `\n⚠️ ${note}` : ''}`,
+      estimate === null ? '**Pay if approved:** by the distance FsHub records.' : `**Pay if approved:** about ${money(estimate)} (worked out from the distance FsHub records).`,
+      `**Approve** asks for the date and time (UTC) it has to be landed by, and suggests ${FERRY_HOURS} hours from now. It is on the Ferry Flights tab. **Deny** takes it off.`,
+    ].join('\n');
+    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder().setCustomId(`ferry:approve:${ferry.id}`).setLabel('Approve').setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId(`ferry:deny:${ferry.id}`).setLabel('Deny').setStyle(ButtonStyle.Danger),
+    );
+    const sent = await this.toManagers(ctx, panel, content, [row]);
+    if (sent.length > 0) ctx.store.updateFerry(ferry.id, { messages: sent });
+    return sent.length > 0;
+  }
+
+  /** Put the outcome on every message that asked, and take its buttons away. */
+  async settle(ferry: Ferry, outcome: string): Promise<void> {
+    for (const m of ferry.messages) {
+      try {
+        const channel = (await this.client.channels.fetch(m.channelId)) as { messages?: { edit(id: string, p: unknown): Promise<unknown> } } | null;
+        await channel?.messages?.edit(m.messageId, { content: outcome, components: [], allowedMentions: noPings });
+      } catch {
+        /* the message is gone: nothing to settle */
+      }
+    }
+  }
+
+  /* ------------------------------------------------------------------ Approve and Deny */
+
+  /** The Approve and Deny buttons, and the form Approve opens to ask when the ferry has to be landed by. */
+  async press(ctx: BotContext, interaction: ButtonInteraction | ModalSubmitInteraction): Promise<void> {
+    const [, action, raw] = interaction.customId.split(':');
+    const ferry = ctx.store.getFerry(Number(raw));
+    const panel = ferry ? ctx.store.getPanel(ferry.panelId) : null;
+    const said = async (content: string) =>
+      void (await (interaction.deferred || interaction.replied
+        ? interaction.editReply({ content, allowedMentions: noPings })
+        : interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: noPings })));
+    if (!ferry || !panel) return said('That ferry is no longer on record.');
+    // Approve answers with the form at once; the rest takes a moment, so it is acknowledged first.
+    const asksWhen = action === 'approve' && interaction.isButton();
+    if (!asksWhen) await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+    const who = await this.standing(panel, interaction.user.id);
+    if (!who || !mayDo(ctx.store, panel.guildId, who, 'ferry', panel.id)) return said("You can't approve ferry flights for this airline. It needs **Approve ferry flights** for one of your roles.");
+    if (ferry.discordId === interaction.user.id && !who.admin) return said("You can't approve your own ferry. Another manager has to.");
+    const by = interaction.user.globalName ?? interaction.user.username;
+    const already = () => said(`That ferry has already been dealt with (${ctx.store.getFerry(ferry.id)?.status ?? 'gone'}). Nothing was changed.`);
+
+    if (asksWhen && interaction.isButton()) {
+      if (ferry.status !== 'pending') return already();
+      await interaction.showModal(this.deadlineForm(ferry));
+      return;
+    }
+    if (action === 'until' && interaction.isModalSubmit()) {
+      const when = parseDeadline(interaction.fields.getTextInputValue('until'), this.now());
+      if ('error' in when) return said(when.error);
+      let approved: Ferry | null;
+      try {
+        approved = this.service.approve(ferry.id, interaction.user.id, when.at);
+      } catch (e) {
+        if (e instanceof FerryError) return said(`${e.message} Press **Approve** again. Nothing was changed.`);
+        throw e;
+      }
+      if (!approved) return already();
+      const until = `<t:${Math.floor(when.at / 1000)}:f>`;
+      await this.settle(approved, `✅ **Approved** by ${plainText(by)}: ${ferryRoute(approved)}, ${plainText(ferryAircraftText(approved))}, ${plainText(approved.pilotName)}. To be landed by ${until}.`);
+      const told = await this.dm(approved.discordId, `✅ Your ferry **${ferryRoute(approved)}** (${plainText(ferryAircraftText(approved))}) is approved. Fly it and land by ${until}. I'll tick it once FsHub shows it.`);
+      return said(`Approved, to be landed by ${until} (${utcText(when.at)} UTC).${told ? ' The pilot has been told.' : " ⚠️ I couldn't message the pilot: please tell them."}`);
+    }
+    if (action !== 'deny') return said('That button is out of date.');
+    const denied = await this.service.deny(ferry.id, interaction.user.id);
+    if (!denied) return already();
+    await this.settle(denied, `❌ **Denied** by ${plainText(by)}: ${ferryRoute(denied)}, ${plainText(denied.pilotName)}. It has been taken off the sheet.`);
+    const told = await this.dm(denied.discordId, `❌ Your ferry **${ferryRoute(denied)}** was denied by your airline's management. It is not being tracked, and it has been taken off the sheet.`);
+    return said(`Denied.${told ? ' The pilot has been told.' : " ⚠️ I couldn't message the pilot: please tell them."}`);
+  }
+
+  /** The form Approve opens: when the ferry has to be landed by, in UTC, with 48 hours from now filled in. */
+  private deadlineForm(ferry: Ferry): ModalBuilder {
+    const input = new TextInputBuilder().setCustomId('until').setLabel('Must land by (UTC): YYYY-MM-DD HH:MM').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(25).setValue(utcText(this.now() + FERRY_WINDOW_MS));
+    return new ModalBuilder().setCustomId(`ferry:until:${ferry.id}`).setTitle(truncate(`Approve ${ferryRoute(ferry)}`, 45)).addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(input));
+  }
+
+  /** What the person may do in the airline's server, wherever they pressed (a direct message among them). */
+  private async standing(panel: Panel, userId: string): Promise<Standing | null> {
+    try {
+      const guild = await this.client.guilds.fetch(panel.guildId);
+      const member = await guild.members.fetch(userId);
+      return { admin: guild.ownerId === userId || member.permissions.has(PermissionFlagsBits.ManageGuild), hasRole: (roleId) => member.roles.cache.has(roleId) };
+    } catch {
+      return null;
+    }
+  }
+
+  async dm(discordId: string, content: string): Promise<boolean> {
+    try {
+      const user = await this.client.users.fetch(discordId);
+      await user.send({ content, allowedMentions: noPings });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+export const ferryHandler: ComponentHandler = {
+  prefix: 'ferry',
+  async handle(ctx: BotContext, interaction: ComponentInteraction): Promise<void> {
+    if (!ctx.ferries || !(interaction.isButton() || interaction.isModalSubmit())) {
+      if (interaction.isRepliable()) await interaction.reply({ content: 'Ferry flights are not available in this copy of the bot.', flags: MessageFlags.Ephemeral, allowedMentions: noPings });
+      return;
+    }
+    await ctx.ferries.press(ctx, interaction);
+  },
+};

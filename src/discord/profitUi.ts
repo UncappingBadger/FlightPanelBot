@@ -16,9 +16,10 @@ import type { Panel } from '../db/store.js';
 import type { TaskId } from '../services/roleTasks.js';
 import { dayName, formatMoney } from '../services/contributions.js';
 import type { DeductionAnalysis, DeductionFill, HeldFlight, PayPlan, PayProblem, ProfitAnalysis, ProfitFillPlan } from '../services/airlineProfits.js';
+import type { FerryDeductionFill, FerryDeductions } from '../services/ferry.js';
 import { PAY_MINIMUM, PAY_SHARE_PERCENT } from '../services/pilotPay.js';
 import { tierName } from '../services/safetyPay.js';
-import { WriteBackError } from '../services/writeback.js';
+import { WriteBackError, type DeductionWriteResult } from '../services/writeback.js';
 import { plainText, ts } from '../util/format.js';
 import type { BotContext, ComponentHandler } from './context.js';
 import { answerOrPutBack, isDmClosed } from './errors.js';
@@ -47,6 +48,8 @@ interface Pending {
   fills: ProfitFillPlan[];
   /** Set when the preview is of Safety Deductions to add beside pay already in the sheet (`fills` is then empty). */
   deductions?: DeductionFill[];
+  /** The same on the Ferry Flights tab, when the preview has any. */
+  ferry?: { gid: string; fills: FerryDeductionFill[] };
   /** Where the preview was shown. */
   where: ProfitSendTo;
   expiresAt: number;
@@ -266,8 +269,25 @@ function payIntro(fills: ProfitFillPlan[]): string {
 
 /* ------------------------------------------------------------------ deductions for flights already filled in */
 
+type DeductionCounts = Pick<DeductionAnalysis, 'already' | 'uncut' | 'paidInFull' | 'differs' | 'unpaid' | 'noRate' | 'waiting'> & { fills: { length: number } };
+
+/** The schedule's flights and the finished ferries, counted together. */
+function withFerries(a: DeductionAnalysis, f: FerryDeductions | null): DeductionCounts {
+  if (!f) return a;
+  return {
+    fills: { length: a.fills.length + f.fills.length },
+    already: a.already + f.already,
+    uncut: a.uncut + f.uncut,
+    paidInFull: a.paidInFull + f.paidInFull,
+    differs: a.differs + f.differs,
+    unpaid: a.unpaid + f.unpaid,
+    noRate: a.noRate + f.noRate,
+    waiting: a.waiting,
+  };
+}
+
 /** The lines that say what a look for missing deductions found, besides the ones it could write. Only the kinds that have any are said. */
-function deductionCounts(a: DeductionAnalysis): string[] {
+function deductionCounts(a: DeductionCounts): string[] {
   const n = (count: number, one: string, many: string = one) => `**${count}** ${count === 1 ? one : many}`;
   return [
     `• ✍️ ${n(a.fills.length, 'can have its deduction written: the Pilot Pay in the sheet is exactly what the cut gives', 'can have their deduction written: the Pilot Pay in the sheet is exactly what the cut gives')}`,
@@ -282,15 +302,22 @@ function deductionCounts(a: DeductionAnalysis): string[] {
 }
 
 /** What a look for missing deductions found, in words. Reading only. */
-export function deductionReport(airline: string, a: DeductionAnalysis): string {
+export function deductionReport(airline: string, a: DeductionAnalysis, ferry: FerryDeductions | null = null): string {
   const lines = [
     `🧾 **Missing Safety Deductions: ${plainText(airline)}**`,
     `I read ${a.aircraft} aircraft logbook${a.aircraft === 1 ? '' : 's'} from Aeroconomy and the sheet, and matched **${a.matched}** completed flights to the logbooks.`,
+    ...(ferry && ferry.matched > 0 ? [`I also looked at **${ferry.matched}** finished ferry flight${ferry.matched === 1 ? '' : 's'} on the Ferry Flights tab; ${ferry.matched === 1 ? 'it is' : 'they are'} counted below.`] : []),
+    ...(ferry?.problem ? [`• ⚠️ ${ferry.problem}`] : []),
     ...(a.leasedProblem ? [`• ⚠️ I couldn't list the airline's leased aircraft (${a.leasedProblem.replace(/\.$/, '')}), so only the aircraft it owns are in this.`] : []),
     ...(a.leasedHidden > 0 ? [`• ⚠️ Aeroconomy wouldn't show **${a.leasedHidden}** leased aircraft logbook${a.leasedHidden === 1 ? '' : 's'} to this account, so ${a.leasedHidden === 1 ? 'its' : 'their'} flights are left out.`] : []),
-    ...deductionCounts(a),
+    ...deductionCounts(withFerries(a, ferry)),
   ];
   return lines.join('\n');
+}
+
+/** The same for a ferry. */
+function ferryDeductionLine(f: FerryDeductionFill): string {
+  return `• Ferry Flights ${row(f.row, `${plainText(f.route.replace(/-/g, ' → '))} · ${dayName(f.day)} · ${tierName(f.tier)} (-${f.fpm} fpm) · paid ${formatMoney(f.pay)}, ${formatMoney(f.normal)} without the cut · deduction ${formatMoney(f.deduction)}`)}`;
 }
 
 /** One flight to be given its deduction, as a line. */
@@ -302,15 +329,19 @@ function deductionLine(f: DeductionFill): string {
  * What pressing the button would write, for the admin to read first. A `note` (who asked, who may press, or why it is not where it was meant to be) goes after
  * the closing words, and is counted in the budget so the message always fits.
  */
-export function deductionPreviewText(airline: string, a: DeductionAnalysis, note = ''): string {
+export function deductionPreviewText(airline: string, a: DeductionAnalysis, note = '', ferry: FerryDeductions | null = null): string {
   const closing = `Each one is checked again against the sheet as it is when you press the button, and skipped if its row has moved, its pilot or box has changed, its Pilot Pay is not what it is now, or the cell is no longer empty. Nothing is written unless you press **Write**.${note ? `\n${note}` : ''}`;
+  const ferries = ferry?.fills ?? [];
+  const total = a.fills.length + ferries.length;
+  const where = ferries.length === 0 ? '' : a.fills.length === 0 ? ' on the Ferry Flights tab' : ` (${ferries.length} of them on the Ferry Flights tab)`;
   const lines = [
     `✍️ **Add missing Safety Deductions: ${plainText(airline)}**`,
-    `I would write what each hard landing took off (what the flight would have paid, less what it was paid) into **${a.fills.length}** empty Safety Deductions cell${a.fills.length === 1 ? '' : 's'}, beside Pilot Pay that already matches the cut. I would change nothing else.`,
-    ...deductionCounts(a).slice(1),
+    `I would write what each hard landing took off (what the flight would have paid, less what it was paid) into **${total}** empty Safety Deductions cell${total === 1 ? '' : 's'}${where}, beside Pilot Pay that already matches the cut. I would change nothing else.`,
+    ...(ferry?.problem ? [`• ⚠️ ${ferry.problem}`] : []),
+    ...deductionCounts(withFerries(a, ferry)).slice(1),
     '',
   ];
-  addWithin(lines, a.fills.slice(0, SHOWN_FILLS).map(deductionLine), PREVIEW_BUDGET - closing.length - 2, a.fills.length);
+  addWithin(lines, [...a.fills.map(deductionLine), ...ferries.map(ferryDeductionLine)].slice(0, SHOWN_FILLS), PREVIEW_BUDGET - closing.length - 2, total);
   lines.push('', closing);
   return lines.join('\n');
 }
@@ -341,12 +372,13 @@ export async function showPreview(ctx: BotContext, interaction: ChatInputCommand
 }
 
 /** The same for the Safety Deductions to add beside pay that is already in the sheet (`/setup profit action:deductions`). */
-export async function showDeductionPreview(ctx: BotContext, interaction: ChatInputCommandInteraction, panel: Panel, found: DeductionAnalysis): Promise<void> {
+export async function showDeductionPreview(ctx: BotContext, interaction: ChatInputCommandInteraction, panel: Panel, found: DeductionAnalysis, ferry: FerryDeductions | null = null): Promise<void> {
   const now = ctx.now();
   const asker = interaction.user.id;
   await deliverPreview(ctx, interaction, (where, note) => {
-    const token = rememberFills({ userId: asker, guildId: panel.guildId, panelId: panel.id, fills: [], deductions: found.fills, where }, now, where === 'here' ? PENDING_TTL_MS : SHARED_TTL_MS);
-    return { token, message: { content: deductionPreviewText(panel.airlineName, found, note), components: profitButtons(token, found.fills.length), allowedMentions: noPings } };
+    const onFerries = ferry?.gid && ferry.fills.length > 0 ? { ferry: { gid: ferry.gid, fills: ferry.fills } } : {};
+    const token = rememberFills({ userId: asker, guildId: panel.guildId, panelId: panel.id, fills: [], deductions: found.fills, ...onFerries, where }, now, where === 'here' ? PENDING_TTL_MS : SHARED_TTL_MS);
+    return { token, message: { content: deductionPreviewText(panel.airlineName, found, note, ferry), components: profitButtons(token, found.fills.length + (ferry?.fills.length ?? 0)), allowedMentions: noPings } };
   });
 }
 
@@ -437,16 +469,32 @@ export const profitHandler: ComponentHandler = {
     }
     try {
       if (wanted.deductions) {
-        const done = await ctx.writeback.fillDeductions(
-          panel,
-          wanted.deductions.map((d) => ({ sourceKey: d.sourceKey, value: d.deduction, row: d.row, pilot: d.pilot, pay: d.pay })),
-        );
-        const left = new Map<string, number>();
-        for (const x of done.skipped) left.set(x.reason, (left.get(x.reason) ?? 0) + 1);
-        const text = [
-          `✅ Wrote **${done.written.length}** Safety Deductions cell${done.written.length === 1 ? '' : 's'} in the sheet at ${ts(now, 't')}${done.written.length > 0 ? `: ${done.written.slice(0, 12).map((w) => w.cell).join(', ')}${done.written.length > 12 ? '…' : ''}` : '.'}`,
-          ...(done.skipped.length > 0 ? [`Left alone, because they changed since the preview: ${[...left].map(([r, n]) => `${n} (${REASON_TEXT[r] ?? r})`).join('; ')}.`] : []),
-        ];
+        const said = (done: DeductionWriteResult, where: string): string[] => {
+          const left = new Map<string, number>();
+          for (const x of done.skipped) left.set(x.reason, (left.get(x.reason) ?? 0) + 1);
+          return [
+            `✅ Wrote **${done.written.length}** Safety Deductions cell${done.written.length === 1 ? '' : 's'} ${where} at ${ts(now, 't')}${done.written.length > 0 ? `: ${done.written.slice(0, 12).map((w) => w.cell).join(', ')}${done.written.length > 12 ? '…' : ''}` : '.'}`,
+            ...(done.skipped.length > 0 ? [`Left alone, because they changed since the preview: ${[...left].map(([r, n]) => `${n} (${REASON_TEXT[r] ?? r})`).join('; ')}.`] : []),
+          ];
+        };
+        const text: string[] = [];
+        if (wanted.deductions.length > 0) {
+          const done = await ctx.writeback.fillDeductions(
+            panel,
+            wanted.deductions.map((d) => ({ sourceKey: d.sourceKey, value: d.deduction, row: d.row, pilot: d.pilot, pay: d.pay })),
+          );
+          text.push(...said(done, 'in the sheet'));
+        }
+        if (wanted.ferry) {
+          // Said apart: by now the schedule's cells may be written, so a failure here is not "nothing was written".
+          try {
+            const done = await ctx.writeback.fillFerryDeductions(panel, wanted.ferry.gid, wanted.ferry.fills.map((f) => ({ row: f.row, pilot: f.pilot, route: f.route, day: f.day, pay: f.pay, value: f.deduction })));
+            text.push(...said(done, 'on the Ferry Flights tab'));
+          } catch (e) {
+            if (!(e instanceof WriteBackError)) throw e;
+            text.push(`⚠️ I couldn't write to the Ferry Flights tab, so no ferry flight was given its deduction: ${e.message}`);
+          }
+        }
         await interaction.editReply({ content: text.join('\n'), components: [], allowedMentions: noPings });
         return;
       }

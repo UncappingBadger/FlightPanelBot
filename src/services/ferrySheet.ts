@@ -1,0 +1,218 @@
+/**
+ * The airline's "Ferry Flights" tab: one row per ferry flight, with the pilot, date, route, distance, the Flight Completed box, the Pilot Pay
+ * and the Pilot Paid box (and the aircraft and its tail number, whose columns are added when the tab has none; a Safety Deductions column is
+ * filled where there is one). Reading it, and working out
+ * which cells to write.
+ */
+import type { Cell } from '../google/sheetsApi.js';
+import { canon, parseLegChain } from '../jobs/import.js';
+import { colLetter, DEDUCTION_COLUMNS, DISTANCE_COLUMNS, isTicked, PAID_COLUMNS, PAY_COLUMNS, parseSheetDate } from '../jobs/sheet.js';
+
+/** The tab's name, matched whatever its capitals. */
+export const FERRY_TAB = 'Ferry Flights';
+export const isFerryTab = (title: string): boolean => title.trim().toLowerCase() === FERRY_TAB.toLowerCase();
+
+export interface FerryColumns {
+  pilot: number;
+  date: number;
+  route: number;
+  distance: number;
+  done: number;
+  pay: number;
+  paid: number;
+  aircraft: number;
+  tail: number;
+  deduction: number;
+}
+
+export interface FerryRow {
+  /** The sheet's own row number (1 is the first). */
+  row: number;
+  pilot: string;
+  date: string;
+  /** `EGLL-LSZH`, as far as the cell can be read; otherwise what it says. */
+  route: string;
+  aircraft: string;
+  tail: string;
+  done: boolean;
+  pay: string;
+  paid: string;
+  distance: string;
+  deduction: string;
+}
+
+export interface FerrySheet {
+  /** The index of the heading row (0 is the first row). */
+  header: number;
+  headings: string[];
+  cols: FerryColumns;
+  rows: FerryRow[];
+}
+
+/** `EGLL → LSZH` and `egll-lszh` as `EGLL-LSZH`. */
+export function routeKey(text: string): string {
+  const legs = parseLegChain(text.trim());
+  return typeof legs === 'string' ? text.trim().toUpperCase() : legs.map((l, i) => (i === 0 ? `${l.dep}-${l.arr}` : l.arr)).join('-');
+}
+
+export function readFerrySheet(values: string[][]): FerrySheet | null {
+  for (let i = 0; i < Math.min(values.length, 10); i++) {
+    const headings = values[i] ?? [];
+    const names = headings.map(canon);
+    const at = (test: (n: string) => boolean) => names.findIndex(test);
+    const cols: FerryColumns = {
+      pilot: at((n) => n === 'pilot' || n === 'pilotname'),
+      date: at((n) => n === 'date' || n === 'dateofferry'),
+      route: at((n) => n === 'route'),
+      distance: at((n) => DISTANCE_COLUMNS.includes(n)),
+      done: at((n) => n.startsWith('flightcompleted') || n === 'completed'),
+      pay: at((n) => PAY_COLUMNS.includes(n)),
+      paid: at((n) => PAID_COLUMNS.includes(n)),
+      aircraft: at((n) => n === 'aircraft' || n === 'aircrafttype'),
+      tail: at((n) => n === 'tailnumber' || n === 'tail' || n === 'registration'),
+      deduction: at((n) => DEDUCTION_COLUMNS.includes(n)),
+    };
+    if (cols.pilot < 0 || cols.date < 0 || cols.route < 0 || cols.done < 0) continue;
+    const rows: FerryRow[] = [];
+    for (let r = i + 1; r < values.length; r++) {
+      const cells = values[r] ?? [];
+      const cell = (c: number) => (c >= 0 ? (cells[c] ?? '').trim() : '');
+      if (!cell(cols.pilot) && !cell(cols.route)) continue;
+      rows.push({ row: r + 1, pilot: cell(cols.pilot), date: cell(cols.date), route: routeKey(cell(cols.route)), aircraft: cell(cols.aircraft).toUpperCase(), tail: cell(cols.tail).toUpperCase(), done: isTicked(cell(cols.done)), pay: cell(cols.pay), paid: cell(cols.paid), distance: cell(cols.distance), deduction: cell(cols.deduction) });
+    }
+    return { header: i, headings, cols, rows };
+  }
+  return null;
+}
+
+/** The first row below the headings with nothing in it but unticked boxes. */
+export function freeRow(values: string[][], sheet: FerrySheet): number {
+  const { cols } = sheet;
+  const data = [cols.pilot, cols.date, cols.route, cols.distance, cols.pay, cols.aircraft, cols.tail].filter((c) => c >= 0);
+  for (let r = sheet.header + 1; r < values.length; r++) {
+    const cells = values[r] ?? [];
+    if (data.every((c) => (cells[c] ?? '').trim() === '') && !isTicked(cells[cols.done] ?? '') && !(cols.paid >= 0 && isTicked(cells[cols.paid] ?? ''))) return r + 1;
+  }
+  return values.length + 1;
+}
+
+const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/** Which ferry a row is, as far as the sheet can say. */
+export interface FerryMatch {
+  pilot: string;
+  route: string;
+  aircraft?: string;
+  tail?: string | null;
+  /** Only a row of this day (midnight Zulu) will do. */
+  day?: number;
+}
+
+const dayOfCell = (text: string): number | null => {
+  const d = parseSheetDate(text);
+  return d ? Date.UTC(d.y, d.m - 1, d.d) : null;
+};
+
+export function matchingRows(sheet: FerrySheet, match: FerryMatch): FerryRow[] {
+  return sheet.rows.filter(
+    (r) =>
+      sameName(r.pilot, match.pilot) &&
+      r.route === routeKey(match.route) &&
+      (match.aircraft === undefined || sheet.cols.aircraft < 0 || r.aircraft === '' || r.aircraft === match.aircraft.toUpperCase()) &&
+      (!match.tail || sheet.cols.tail < 0 || r.tail === '' || r.tail === match.tail.toUpperCase()) &&
+      (match.day === undefined || dayOfCell(r.date) === match.day),
+  );
+}
+
+/**
+ * The cells of a new ferry: who, the route, the aircraft, the day it was asked for and the straight-line distance, where the tab has those columns. The
+ * day and the distance are put right once it is flown; its pay follows then.
+ */
+export function newFerryCells(values: string[][], sheet: FerrySheet, entry: { pilot: string; route: string; aircraft: string; tail: string | null; date?: string; nm?: number | null }): { row: number; cells: Cell[] } {
+  const row = freeRow(values, sheet);
+  const cells: Cell[] = [];
+  // A column the tab does not have yet is added after the last heading.
+  let last = sheet.headings.reduce((end, h, i) => (h.trim() ? i : end), -1);
+  const column = (have: number, title: string): number => {
+    if (have >= 0) return have;
+    last++;
+    cells.push({ a1: `${colLetter(last)}${sheet.header + 1}`, value: title });
+    return last;
+  };
+  const aircraft = column(sheet.cols.aircraft, 'Aircraft');
+  const tail = column(sheet.cols.tail, 'Tail Number');
+  cells.push({ a1: `${colLetter(sheet.cols.pilot)}${row}`, value: entry.pilot });
+  cells.push({ a1: `${colLetter(sheet.cols.route)}${row}`, value: routeKey(entry.route) });
+  cells.push({ a1: `${colLetter(aircraft)}${row}`, value: entry.aircraft.toUpperCase() });
+  if (entry.tail) cells.push({ a1: `${colLetter(tail)}${row}`, value: entry.tail.toUpperCase() });
+  if (sheet.cols.date >= 0 && entry.date) cells.push({ a1: `${colLetter(sheet.cols.date)}${row}`, value: entry.date });
+  if (sheet.cols.distance >= 0 && entry.nm !== undefined && entry.nm !== null) cells.push({ a1: `${colLetter(sheet.cols.distance)}${row}`, value: Math.round(entry.nm) });
+  return { row, cells };
+}
+
+/** Empty a ferry's row again (its boxes are left unticked). */
+export function clearFerryCells(sheet: FerrySheet, row: FerryRow): Cell[] {
+  const { cols } = sheet;
+  const cells: Cell[] = [
+    { a1: `${colLetter(cols.pilot)}${row.row}`, value: '' },
+    { a1: `${colLetter(cols.route)}${row.row}`, value: '' },
+  ];
+  if (cols.aircraft >= 0 && row.aircraft) cells.push({ a1: `${colLetter(cols.aircraft)}${row.row}`, value: '' });
+  if (cols.tail >= 0 && row.tail) cells.push({ a1: `${colLetter(cols.tail)}${row.row}`, value: '' });
+  if (cols.date >= 0 && row.date) cells.push({ a1: `${colLetter(cols.date)}${row.row}`, value: '' });
+  if (cols.distance >= 0 && row.distance) cells.push({ a1: `${colLetter(cols.distance)}${row.row}`, value: '' });
+  if (cols.pay >= 0 && row.pay) cells.push({ a1: `${colLetter(cols.pay)}${row.row}`, value: '' });
+  return cells;
+}
+
+/** What a flown ferry puts on the tab. `deduction` is what a hard landing took off the pay, where the airline has that written down. */
+export interface FerryDone {
+  date: string;
+  nm: number | null;
+  pay: number | null;
+  deduction?: number | null;
+  /** The day and distance the bot wrote when the ferry was logged: the only ones in those cells it may now put right. */
+  logged?: { date: string; nm: number | null };
+}
+
+/**
+ * What is written once a ferry has been flown: the day, the distance, the tick, the pay and any deduction. Each goes into an empty cell; the day and the distance
+ * also replace what the bot wrote when it was logged (the day it was asked for, the straight-line distance), but never what somebody else typed.
+ */
+export function doneFerryCells(values: string[][], sheet: FerrySheet, row: FerryRow, done: FerryDone): Cell[] {
+  const { cols } = sheet;
+  const at = (c: number) => (values[row.row - 1]?.[c] ?? '').trim();
+  const cells: Cell[] = [];
+  const sameDay = (a: string, b: string | undefined) => {
+    const x = parseSheetDate(a);
+    const y = b === undefined ? null : parseSheetDate(b);
+    return x !== null && y !== null && x.y === y.y && x.m === y.m && x.d === y.d;
+  };
+  const sameNm = (a: string, n: number | null | undefined) => n !== null && n !== undefined && a !== '' && Number(a.replace(/[,\s]/g, '')) === Math.round(n);
+  const day = at(cols.date);
+  if (cols.date >= 0 && (day === '' || (sameDay(day, done.logged?.date) && !sameDay(day, done.date)))) cells.push({ a1: `${colLetter(cols.date)}${row.row}`, value: done.date });
+  const far = at(cols.distance);
+  if (cols.distance >= 0 && done.nm !== null && (far === '' || (sameNm(far, done.logged?.nm) && !sameNm(far, done.nm)))) cells.push({ a1: `${colLetter(cols.distance)}${row.row}`, value: Math.round(done.nm) });
+  if (!row.done) cells.push({ a1: `${colLetter(cols.done)}${row.row}`, value: true });
+  if (cols.pay >= 0 && done.pay !== null && /^(|\$?0(\.00)?)$/.test(at(cols.pay))) {
+    cells.push({ a1: `${colLetter(cols.pay)}${row.row}`, value: done.pay });
+    if (cols.deduction >= 0 && done.deduction && at(cols.deduction) === '') cells.push({ a1: `${colLetter(cols.deduction)}${row.row}`, value: done.deduction });
+  }
+  return cells;
+}
+
+/** A ferry's key where the pay list keeps flights: its route and day, as a schedule row's key has them, and its row. */
+export const ferryPayKey = (route: string, day: number, row: number): string => `FERRY:${routeKey(route)}@${new Date(day).toISOString().slice(0, 10)}#${row}`;
+export const isFerryPayKey = (key: string): boolean => key.startsWith('FERRY:');
+
+/** The finished ferries of the tab, as the pay list reads flights: a completed row with a pilot, a route and a day. */
+export function ferryFlightsForPay(values: string[][]): Array<{ row: number; pilot: string; route: string; day: number; payRaw: string; paid: boolean | null; sourceKey: string }> {
+  const sheet = readFerrySheet(values);
+  if (!sheet || sheet.cols.pay < 0 || sheet.cols.paid < 0) return [];
+  return sheet.rows.flatMap((r) => {
+    const day = dayOfCell(r.date);
+    if (!r.done || !r.pilot || day === null) return [];
+    const paid = r.paid === '' || /^false$/i.test(r.paid) ? false : isTicked(r.paid) ? true : null;
+    return [{ row: r.row, pilot: r.pilot, route: r.route, day, payRaw: r.pay, paid, sourceKey: ferryPayKey(r.route, day, r.row) }];
+  });
+}

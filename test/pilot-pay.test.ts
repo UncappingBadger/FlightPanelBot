@@ -10,7 +10,7 @@ import { safetyPolicyOf } from '../src/services/safetyPay.js';
 import { AirlineProfits, compareDeductions, compareProfits, planPay, ProfitError, type DeductionAnalysis, type HeldFlight, type ProfitAnalysis, type ProfitFillPlan } from '../src/services/airlineProfits.js';
 import type { Panel } from '../src/db/store.js';
 import { pilotPay } from '../src/services/pilotPay.js';
-import { SheetWriteBack } from '../src/services/writeback.js';
+import { SheetWriteBack, WriteBackError, type FerryDeductionWrite } from '../src/services/writeback.js';
 import type { LogFlight } from '../src/aeroconomy/account.js';
 import { parseScheduleValues } from '../src/jobs/sheet.js';
 import { readSheetFlights, type SheetFlight } from '../src/services/contributions.js';
@@ -1051,6 +1051,52 @@ describe('/setup profit action:fill with a Pilot Pay column', () => {
     assert.match(again.text, /\*\*1\*\* already has something in Safety Deductions/);
     assert.match(again.text, /There are no deductions I can add, so nothing was changed\./);
     assert.equal(g.writes.length, 1);
+  });
+
+  it('adds those missed on finished ferry flights too, on their own tab', async () => {
+    g.values = [[...GRID_HEADER, 'Saftey Deductions'], ['Week 2', '11/8/2026', 'Week 2'], [...row('EGLL-EGCC', '11/12/2026', 'Alex', true, '$54,489', '$4,360'), '']];
+    h.store.updatePanel(h.panel.id, { safetyPaySince: D12 - 24 * HOUR, safetyLossTier1: 0, safetyLossTier2: 0, safetyDeductions: true });
+    d.ctx.profits = new AirlineProfits({
+      store: h.store,
+      account: {
+        ownedAircraft: async (b: number) => [{ serial: 151, registration: null, type: 'B738', ownerType: 'airline', ownerAirlineId: AIRLINE, businessId: b }],
+        aircraft: async () => null,
+        logbook: async () => [lf({ profit: 54489, distanceNm: 500, flightId: 5000 })],
+      },
+      publicClient: { pilotAircraftOwner: async () => ({ airlineId: AIRLINE, businessId: BUSINESS }) },
+      fshub: { airlineFlights: async (_a: number, cursor: number) => ({ flights: [{ id: cursor + 1, pilotId: 7001, pilotName: 'Alex', dep: 'EGLL', arr: 'EGCC', departedAt: null, arrivedAt: T0, aircraftIcao: null, aircraftName: null, scheduleStatus: null, distanceNm: 500, landingRate: -450 }], count: 1, lastId: cursor + 1, firstAt: null, lastAt: null }) },
+      fetchFn: (async () => new Response(csvOf(g.values), { status: 200, headers: { 'content-type': 'text/csv' } })) as typeof fetch,
+      now: () => h.clock.now,
+    });
+    const fill = { ferryId: 1, row: 2, pilot: 'Sam', route: 'EGLL-LSZH', day: D12, pay: 1500, normal: 2000, deduction: 500, tier: 'tier1' as const, fpm: 550 };
+    d.ctx.ferries = { service: { missingDeductions: async () => ({ gid: '7', matched: 1, fills: [fill], already: 0, uncut: 0, paidInFull: 0, differs: 0, unpaid: 0, noRate: 0, problem: null }) } } as never;
+    const asked: Array<{ gid: string; writes: FerryDeductionWrite[] }> = [];
+    let broken = false;
+    d.ctx.writeback!.fillFerryDeductions = async (_p, gid, writes) => {
+      if (broken) throw new WriteBackError('NO_COLUMNS', 'No such column.');
+      asked.push({ gid, writes });
+      return { written: [{ sourceKey: 'x', cell: 'J2', value: 500 }], skipped: [] };
+    };
+
+    const first = await run({ options: { action: 'deductions' } });
+    assert.match(first.text, /into \*\*2\*\* empty Safety Deductions cells \(1 of them on the Ferry Flights tab\), beside Pilot Pay/);
+    assert.match(first.text, /• Ferry Flights row 2 · EGLL → LSZH · Thu 12 Nov · Tier 1 \(-550 fpm\) · paid \$1,500, \$2,000 without the cut · deduction \$500/);
+    assert.match(JSON.stringify(first.components[0].toJSON?.() ?? first.components[0]), /Write 2 cells/);
+    assert.equal(asked.length, 0, 'nothing yet');
+    const done = await press(idsOf(first.components)[0]!);
+    assert.match(done, /Wrote \*\*1\*\* Safety Deductions cell in the sheet at <t:\d+:t>: L3\n✅ Wrote \*\*1\*\* Safety Deductions cell on the Ferry Flights tab at <t:\d+:t>: J2/);
+    assert.deepEqual(asked, [{ gid: '7', writes: [{ row: 2, pilot: 'Sam', route: 'EGLL-LSZH', day: D12, pay: 1500, value: 500 }] }]);
+
+    // With only a ferry left, it is still offered, and only its tab is written.
+    const only = await run({ options: { action: 'deductions' } });
+    assert.match(only.text, /into \*\*1\*\* empty Safety Deductions cell on the Ferry Flights tab, beside/);
+    const second = await press(idsOf(only.components)[0]!);
+    assert.match(second, /^✅ Wrote \*\*1\*\* Safety Deductions cell on the Ferry Flights tab/);
+    assert.equal(g.writes.length, 1, 'the schedule was written once');
+
+    broken = true;
+    const third = await run({ options: { action: 'deductions' } });
+    assert.match(await press(idsOf(third.components)[0]!), /couldn't write to the Ferry Flights tab, so no ferry flight was given its deduction: No such column\./);
   });
 
   it('refuses to look for missing deductions until the airline has switched them on, and says how', async () => {

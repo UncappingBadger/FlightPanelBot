@@ -407,6 +407,80 @@ export interface NewJob {
   now: number;
 }
 
+/** Where a ferry flight stands: asked for, allowed, flown, or over without being flown. */
+export type FerryStatus = 'pending' | 'approved' | 'completed' | 'denied' | 'cancelled' | 'expired';
+
+/** A flight a pilot logged with the `ferry` DM, outside the schedule (services/ferry.ts). */
+export interface Ferry {
+  id: number;
+  panelId: number;
+  discordId: string;
+  username: string;
+  fshubId: number;
+  /** The name written in the sheet. */
+  pilotName: string;
+  dep: string;
+  arr: string;
+  aircraft: string;
+  /** Which aircraft is being moved: its registration (tail number) and Aeroconomy serial; null when none of the type was at the airport. */
+  tail: string | null;
+  serial: number | null;
+  status: FerryStatus;
+  requestedAt: number;
+  decidedAt: number | null;
+  decidedBy: string | null;
+  /** The latest it may land, once approved. */
+  deadline: number | null;
+  /** The messages asking for approval, so they can be settled once it is. */
+  messages: Array<{ channelId: string; messageId: string }>;
+  /** The FsHub flight that flew it. */
+  flightId: number | null;
+  completedAt: number | null;
+  /** The last problem somebody was told of, so it is told once. */
+  noted: string | null;
+  /** Of the flight that flew it: when it landed, in what type, how hard (feet per minute) and how far (nautical miles). */
+  flownAt: number | null;
+  flownType: string | null;
+  landingRate: number | null;
+  distanceNm: number | null;
+}
+
+const toFerry = (r: Record<string, unknown>): Ferry => {
+  let messages: Ferry['messages'] = [];
+  try {
+    const parsed: unknown = JSON.parse(String(r.messages ?? '[]'));
+    if (Array.isArray(parsed)) messages = parsed.filter((m): m is Ferry['messages'][number] => !!m && typeof (m as { channelId?: unknown }).channelId === 'string' && typeof (m as { messageId?: unknown }).messageId === 'string');
+  } catch {
+    messages = [];
+  }
+  return {
+    id: Number(r.id),
+    panelId: Number(r.panel_id),
+    discordId: String(r.discord_id),
+    username: String(r.username),
+    fshubId: Number(r.fshub_id),
+    pilotName: String(r.pilot_name),
+    dep: String(r.dep),
+    arr: String(r.arr),
+    aircraft: String(r.aircraft),
+    tail: r.tail === null ? null : String(r.tail),
+    serial: r.serial === null ? null : Number(r.serial),
+    status: String(r.status) as FerryStatus,
+    requestedAt: Number(r.requested_at),
+    decidedAt: r.decided_at === null ? null : Number(r.decided_at),
+    decidedBy: r.decided_by === null ? null : String(r.decided_by),
+    deadline: r.deadline === null ? null : Number(r.deadline),
+    messages,
+    flightId: r.flight_id === null ? null : Number(r.flight_id),
+    completedAt: r.completed_at === null ? null : Number(r.completed_at),
+    noted: r.noted === null ? null : String(r.noted),
+    flownAt: r.flown_at === null ? null : Number(r.flown_at),
+    flownType: r.flown_type === null ? null : String(r.flown_type),
+    landingRate: r.landing_rate === null ? null : Number(r.landing_rate),
+    distanceNm: r.distance_nm === null ? null : Number(r.distance_nm),
+  };
+};
+
 type Row = Record<string, unknown>;
 
 const n = (v: unknown): number => Number(v);
@@ -1431,6 +1505,63 @@ export class Store {
   /** The FsHub flights whose landing a manager was asked to look at: nothing is done to their pay by the bot. */
   unsureLandings(panelId: number): Set<number> {
     return new Set(this.all("SELECT flight_id FROM landing_checks WHERE panel_id = ? AND verdict = 'unsure'", panelId).map((r) => n(r.flight_id)));
+  }
+
+  /* ------------------------------------------------------------------ ferry flights */
+
+  createFerry(f: Pick<Ferry, 'panelId' | 'discordId' | 'username' | 'fshubId' | 'pilotName' | 'dep' | 'arr' | 'aircraft' | 'requestedAt'> & Partial<Pick<Ferry, 'tail' | 'serial'>>): Ferry {
+    const { lastId } = this.run(
+      "INSERT INTO ferry_flights(panel_id, discord_id, username, fshub_id, pilot_name, dep, arr, aircraft, tail, serial, status, requested_at) VALUES (?,?,?,?,?,?,?,?,?,?,'pending',?)",
+      f.panelId,
+      f.discordId,
+      f.username,
+      f.fshubId,
+      f.pilotName,
+      f.dep,
+      f.arr,
+      f.aircraft,
+      f.tail ?? null,
+      f.serial ?? null,
+      f.requestedAt,
+    );
+    return this.getFerry(lastId) as Ferry;
+  }
+
+  getFerry(id: number): Ferry | null {
+    const r = this.get('SELECT * FROM ferry_flights WHERE id = ?', id);
+    return r === undefined ? null : toFerry(r);
+  }
+
+  /** A panel's ferry flights in any of these states, oldest first. */
+  listFerries(panelId: number, statuses: readonly FerryStatus[]): Ferry[] {
+    return this.all(`SELECT * FROM ferry_flights WHERE panel_id = ? AND status IN (${statuses.map(() => '?').join(',')}) ORDER BY id`, panelId, ...statuses).map(toFerry);
+  }
+
+  /** One person's ferry flights in any of these states, oldest first. */
+  listFerriesOf(discordId: string, statuses: readonly FerryStatus[]): Ferry[] {
+    return this.all(`SELECT * FROM ferry_flights WHERE discord_id = ? AND status IN (${statuses.map(() => '?').join(',')}) ORDER BY id`, discordId, ...statuses).map(toFerry);
+  }
+
+  /**
+   * Change a ferry flight. With `from`, only if it is still in that state, so that two managers pressing at once cannot both decide it. False when
+   * nothing was changed.
+   */
+  updateFerry(id: number, patch: Partial<Pick<Ferry, 'status' | 'decidedAt' | 'decidedBy' | 'deadline' | 'messages' | 'flightId' | 'completedAt' | 'noted' | 'tail' | 'serial' | 'flownAt' | 'flownType' | 'landingRate' | 'distanceNm'>>, from?: FerryStatus): boolean {
+    const columns: Record<string, string> = { status: 'status', decidedAt: 'decided_at', decidedBy: 'decided_by', deadline: 'deadline', messages: 'messages', flightId: 'flight_id', completedAt: 'completed_at', noted: 'noted', tail: 'tail', serial: 'serial', flownAt: 'flown_at', flownType: 'flown_type', landingRate: 'landing_rate', distanceNm: 'distance_nm' };
+    const keys = Object.keys(patch) as Array<keyof typeof patch>;
+    if (keys.length === 0) return false;
+    const values = keys.map((k) => (k === 'messages' ? JSON.stringify(patch[k]) : (patch[k] as string | number | null)));
+    return this.run(`UPDATE ferry_flights SET ${keys.map((k) => `${columns[k]} = ?`).join(', ')} WHERE id = ?${from ? ' AND status = ?' : ''}`, ...values, id, ...(from ? [from] : [])).changes > 0;
+  }
+
+  /** Forget a ferry flight that never got as far as being asked about (the sheet could not be written). */
+  deleteFerry(id: number): void {
+    this.run('DELETE FROM ferry_flights WHERE id = ?', id);
+  }
+
+  /** The FsHub flights that have flown a ferry: each counts for that and for nothing else. */
+  ferryFlightIds(panelId: number): Set<number> {
+    return new Set(this.all('SELECT flight_id FROM ferry_flights WHERE panel_id = ? AND flight_id IS NOT NULL', panelId).map((r) => Number(r.flight_id)));
   }
 
   /** The schedule's flights with a leg from `dep` to `arr`, whenever they are (not those taken off the schedule). */

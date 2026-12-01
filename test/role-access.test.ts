@@ -4,11 +4,13 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import type { Client, Guild } from 'discord.js';
 import { MIGRATIONS } from '../src/db/db.js';
 import { Store } from '../src/db/store.js';
+import { FerryDesk } from '../src/discord/ferryUi.js';
 import { ManagerMenus, menuMessage } from '../src/discord/manager/menu.js';
 import { forgetScreens, managerHandler } from '../src/discord/manager/screens.js';
 import { menuWords } from '../src/discord/manager/words.js';
 import { RoleConsole } from '../src/discord/roleConsole.js';
 import { mayDo } from '../src/discord/roleAccess.js';
+import { FerryService, type FerrySheetWriter } from '../src/services/ferry.js';
 import { ALL_TASKS, TASKS, type TaskId } from '../src/services/roleTasks.js';
 import { CHANNEL, GUILD, makeHarness, sj, T0, type Harness } from './helpers.js';
 import { FakeChannel, FakeUser, makeDiscordHarness, settle, type DiscordHarness } from './discord-helpers.js';
@@ -85,9 +87,9 @@ describe('who may do what', () => {
     assert.deepEqual(h.store.getRoleAccess(role.id)!.panelIds, []);
   });
 
-  it('has 21 tasks, one of which (reports) is not something chosen from a menu', () => {
-    assert.equal(TASKS.length, 21);
-    assert.deepEqual(TASKS.filter((t) => !t.menu).map((t) => t.id), ['reports']);
+  it('has 22 tasks, two of which (reports and ferry approvals) are not something chosen from a menu', () => {
+    assert.equal(TASKS.length, 22);
+    assert.deepEqual(TASKS.filter((t) => !t.menu).map((t) => t.id), ['reports', 'ferry']);
   });
 });
 
@@ -129,7 +131,7 @@ describe('the settings page and the posted menu', () => {
     const view = await console_.view(GUILD);
     assert.deepEqual(view.entries.map((e) => [e.name, e.owner, e.id]), [['Server owner and admins', true, null]]);
     assert.deepEqual(view.roles, [{ id: ROLE, name: 'Dispatcher' }], 'not @everyone, not a bot role');
-    assert.equal(view.tasks.length, 21);
+    assert.equal(view.tasks.length, 22);
     assert.deepEqual(view.airlines, [{ id: h.panel.id, name: 'Test Air' }]);
   });
 
@@ -482,6 +484,29 @@ describe('the task screens', () => {
     const done = await click(check, 'Apply');
     clean(done, 'release');
     assert.equal(h.jobs.open(pid())[0]!.legs[0]!.holder, null);
+  });
+
+  it('takes a ferry flight off too, after showing whose it is, and tells the pilot', async () => {
+    const ferry = h.store.createFerry({ panelId: pid(), discordId: PILOT, username: 'alex', fshubId: 1001, pilotName: 'Alex', dep: 'EGLL', arr: 'LSZH', aircraft: 'A320', tail: 'G-AAAA', serial: 11, requestedAt: h.clock.now });
+    const cleared: unknown[] = [];
+    const writeback = { enabledFor: () => true, ferryTab: async () => '7', clearFerry: async (...a: unknown[]) => (cleared.push(a), true) } as unknown as FerrySheetWriter;
+    const service = new FerryService({ store: h.store, writeback, airports: { coords: async () => new Map() }, aircraft: null, logbooks: null, facts: null, tell: async () => true, toManagers: async () => {}, now: () => h.clock.now });
+    d.ctx.ferries = new FerryDesk(service, d.client as unknown as Client, () => h.clock.now);
+    const s = await choose('release');
+    const pick = parts(s.components).find((c) => c.placeholder === 'Choose the flight');
+    assert.deepEqual(pick.options.map((o: any) => [o.value, o.label]), [[`ferry|${ferry.id}`, 'Ferry EGLL → LSZH · A320 G-AAAA · alex · waiting']]);
+    const check = await component(idOf(s, 'Choose the flight'), 'string', [`ferry|${ferry.id}`]);
+    assert.match(check.content, new RegExp(`Remove <@${PILOT}>'s ferry flight \\*\\*EGLL → LSZH\\*\\*`));
+    assert.match(check.content, /comes off the Ferry Flights tab, and they are told/);
+    assert.equal(h.store.getFerry(ferry.id)!.status, 'pending', 'nothing before Apply');
+    const done = await click(check, 'Apply');
+    assert.match(done.content, /✅ Removed the ferry flight \*\*EGLL → LSZH\*\*\. It is off the sheet, and the pilot has been told\./);
+    assert.deepEqual([h.store.getFerry(ferry.id)!.status, h.store.getFerry(ferry.id)!.decidedBy, cleared.length], ['cancelled', MANAGER, 1]);
+    assert.match(pilot.lastText, /Your ferry \*\*EGLL → LSZH\*\* \(A320 G-AAAA\) was removed by your airline's management/);
+    const again = await choose('release');
+    assert.match(again.content, /Nobody holds a flight right now, and no ferry flight is waiting or approved\./);
+    // Applying a second time, or from a list that was out of date, changes nothing.
+    assert.match((await click(check, 'Apply')).content, /already done|expired|no longer open/);
   });
 
   it("corrects a pilot's FsHub ID, and tells the pilot who did it", async () => {

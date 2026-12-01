@@ -5,6 +5,7 @@ import { normalizeFlightNumber, type NumberlessRow } from '../jobs/types.js';
 import { isUnsetPay, parseMoney } from './contributions.js';
 import { colLetter, findHeader, isCancelled, isTicked, PAID_COLUMNS, parseScheduleValues, parseSheetDate, sheetRefOf, type ParsedSchedule, type SheetRef } from '../jobs/sheet.js';
 import { plainNumber } from './flightPairing.js';
+import { clearFerryCells, doneFerryCells, ferryPayKey, isFerryTab, matchingRows, newFerryCells, readFerrySheet, routeKey, type FerryDone, type FerryMatch, type FerrySheet } from './ferrySheet.js';
 import { carry, repair, targetOf } from './sheetCheck.js';
 import { DEBUG_BUILD, callerPath, dbg } from '../util/debugBuild.js';
 import { silentLogger, type Logger } from '../util/log.js';
@@ -129,6 +130,20 @@ export interface DeductionWriteResult {
   written: Array<{ sourceKey: string; cell: string; value: number }>;
   /** Deductions not written, and why: the row is gone or has moved, its pilot changed, it is not ticked as completed, the Pilot Pay is not what it was, or the cell has something in it now. */
   skipped: Array<{ sourceKey: string; reason: 'gone' | 'moved' | 'changed' | 'not-completed' | 'pay-changed' | 'filled' }>;
+}
+
+/** A Safety Deductions cell to write on the Ferry Flights tab, and what its row looked like when this was worked out. */
+export interface FerryDeductionWrite {
+  row: number;
+  pilot: string;
+  /** `EGLL-LSZH`. */
+  route: string;
+  /** Midnight (Zulu) of the row's day. */
+  day: number;
+  /** The Pilot Pay the row had, in whole dollars: if the cell says anything else now, nothing is written. */
+  pay: number;
+  /** What to write, in whole dollars. */
+  value: number;
 }
 
 /** A flight whose Pilot Paid box is to be ticked, and what its row looked like when the pilot was paid. */
@@ -671,6 +686,151 @@ export class SheetWriteBack {
       } catch (e) {
         throw this.wrap(e);
       }
+    });
+  }
+
+  /* ------------------------------------------------------------------ the Ferry Flights tab (services/ferry.ts) */
+
+  /** The `gid` of the sheet's Ferry Flights tab, or null when it has none. */
+  async ferryTab(panel: Panel): Promise<string | null> {
+    const ref = this.refOf(panel);
+    if (!this.api.tabs) return null;
+    try {
+      return (await this.api.tabs(ref)).find((t) => isFerryTab(t.title))?.gid ?? null;
+    } catch (e) {
+      throw this.wrap(e);
+    }
+  }
+
+  /** One read-then-write of the ferry tab, in its own line. `work` says which cells to write, from what the tab holds now. */
+  private ferryWrite<T>(panel: Panel, gid: string, work: (values: string[][], sheet: FerrySheet) => { cells: Cell[]; result: T }): Promise<T> {
+    const ref = { id: this.refOf(panel).id, gid };
+    return this.serial({ sheetId: ref.id, sheetGid: gid }, async () => {
+      try {
+        const tab = await this.api.readTab(ref);
+        const sheet = readFerrySheet(tab.values);
+        if (!sheet) {
+          this.api.forgetTab?.(ref);
+          throw new WriteBackError('NO_COLUMNS', 'I couldn\'t find the Pilot, Date, Route and Flight Completed columns in the Ferry Flights tab.');
+        }
+        const { cells, result } = work(tab.values, sheet);
+        if (cells.length > 0) {
+          await this.checkedUpdate(panel, ref, tab.title, tab.values, cells);
+          this.log.info(`Wrote ${cells.map((c) => c.a1).join(', ')} in the airline's Ferry Flights tab`);
+        }
+        return result;
+      } catch (e) {
+        throw this.wrap(e);
+      }
+    });
+  }
+
+  /** What the Ferry Flights tab holds now. */
+  readFerries(panel: Panel, gid: string): Promise<FerrySheet> {
+    return this.ferryWrite(panel, gid, (_values, sheet) => ({ cells: [], result: sheet }));
+  }
+
+  /**
+   * Write Safety Deductions beside pay already on the Ferry Flights tab, as `fillDeductions` does for the schedule: the tab is read afresh, twice, and a
+   * cell is written only if its row is where it was with the same pilot, route and day, is ticked, still has exactly that Pilot Pay, and the Safety
+   * Deductions cell is empty (nothing, or $0). It touches no other cell.
+   */
+  fillFerryDeductions(panel: Panel, gid: string, writes: FerryDeductionWrite[]): Promise<DeductionWriteResult> {
+    const ref = { id: this.refOf(panel).id, gid };
+    return this.serial({ sheetId: ref.id, sheetGid: gid }, async () => {
+      const result: DeductionWriteResult = { written: [], skipped: [] };
+      if (writes.length === 0) return result;
+      try {
+        const tab = await this.api.readTab(ref);
+        const stored = await this.api.readTab(ref, 'FORMULA');
+        const sheet = readFerrySheet(tab.values);
+        if (!sheet || sheet.cols.pay < 0 || sheet.cols.deduction < 0) throw new WriteBackError('NO_COLUMNS', "I couldn't find the Pilot Pay and Safety Deductions columns in the Ferry Flights tab.");
+        const cells: Cell[] = [];
+        const amount = (text: string | undefined): number | null => (isUnsetPay(text) ? 0 : parseMoney(text));
+        for (const w of writes) {
+          const sourceKey = ferryPayKey(w.route, w.day, w.row);
+          const skip = (reason: DeductionWriteResult['skipped'][number]['reason']) => void result.skipped.push({ sourceKey, reason });
+          const found = matchingRows(sheet, { pilot: w.pilot, route: w.route, day: w.day });
+          const row = found.find((r) => r.row === w.row);
+          if (!row) {
+            skip(found.length > 0 ? 'moved' : sheet.rows.some((r) => r.row === w.row && r.route === routeKey(w.route)) ? 'changed' : 'gone');
+            continue;
+          }
+          const shown = tab.values[row.row - 1] ?? [];
+          const kept = stored.values[row.row - 1] ?? [];
+          if (!row.done) skip('not-completed');
+          else if (amount(shown[sheet.cols.pay]) !== w.pay || amount(kept[sheet.cols.pay]) !== w.pay) skip('pay-changed');
+          else if (!isUnsetPay(shown[sheet.cols.deduction]) || !isUnsetPay(kept[sheet.cols.deduction])) skip('filled');
+          else {
+            const a1 = `${colLetter(sheet.cols.deduction)}${row.row}`;
+            cells.push({ a1, value: w.value });
+            result.written.push({ sourceKey, cell: a1, value: w.value });
+          }
+        }
+        if (cells.length > 0) {
+          await this.checkedUpdate(panel, ref, tab.title, tab.values, cells, stored.values);
+          this.log.info(`Wrote ${result.written.length} blank Safety Deductions cell${result.written.length === 1 ? '' : 's'} on the airline's Ferry Flights tab (asked for by an admin)`);
+        }
+        return result;
+      } catch (e) {
+        throw this.wrap(e);
+      }
+    });
+  }
+
+  /** Put a new ferry on the tab. */
+  addFerry(panel: Panel, gid: string, entry: { pilot: string; route: string; aircraft: string; tail: string | null; date?: string; nm?: number | null }): Promise<{ row: number }> {
+    this.usable(entry.pilot);
+    return this.ferryWrite(panel, gid, (values, sheet) => {
+      const { row, cells } = newFerryCells(values, sheet, entry);
+      return { cells, result: { row } };
+    });
+  }
+
+  /** Take a ferry that was not flown off the tab again. False when no unticked row of it is there. */
+  clearFerry(panel: Panel, gid: string, match: FerryMatch): Promise<boolean> {
+    return this.ferryWrite(panel, gid, (_values, sheet) => {
+      const row = matchingRows(sheet, match).filter((r) => !r.done).at(-1);
+      return { cells: row ? clearFerryCells(sheet, row) : [], result: row !== undefined };
+    });
+  }
+
+  /** Fill in a ferry that has been flown: its day, distance, the Flight Completed tick and the pay. Null when its row is not there. */
+  completeFerry(panel: Panel, gid: string, match: FerryMatch, done: FerryDone): Promise<{ row: number } | null> {
+    return this.ferryWrite(panel, gid, (values, sheet) => {
+      // The row still waiting; failing that, one already ticked for the day (a write that was made but not seen).
+      const rows = matchingRows(sheet, match);
+      const written = parseSheetDate(done.date);
+      const row = rows.find((r) => !r.done) ?? (written ? matchingRows(sheet, { ...match, day: Date.UTC(written.y, written.m - 1, written.d) }).at(-1) : undefined);
+      return { cells: row ? doneFerryCells(values, sheet, row, done) : [], result: row ? { row: row.row } : null };
+    });
+  }
+
+  /** Tick Pilot Paid for ferries just paid: the box only, and only where it is empty or unticked. */
+  async markFerriesPaid(panel: Panel, gid: string, ticks: PaidTick[]): Promise<PaidTickResult> {
+    return this.ferryWrite(panel, gid, (values, sheet) => {
+      const result: PaidTickResult = { ticked: [], already: [], skipped: [] };
+      const cells: Cell[] = [];
+      for (const t of ticks) {
+        const parts = /^FERRY:(.+)@(\d{4}-\d{2}-\d{2})#/.exec(t.sourceKey);
+        const skip = (reason: PaidTickResult['skipped'][number]['reason']) => void result.skipped.push({ sourceKey: t.sourceKey, reason });
+        if (!parts || sheet.cols.paid < 0) {
+          skip('gone');
+          continue;
+        }
+        const found = matchingRows(sheet, { pilot: t.pilot, route: parts[1] as string, day: Date.parse(parts[2] as string) });
+        const row = found.find((r) => r.row === t.row) ?? (found.length === 1 ? found[0] : undefined);
+        if (!row) skip(found.length > 1 ? 'moved' : 'gone');
+        else if (!row.done) skip('not-completed');
+        else if (isTicked(row.paid)) result.already.push(t.sourceKey);
+        else if (row.paid !== '' && !/^false$/i.test(row.paid)) skip('filled');
+        else {
+          const a1 = `${colLetter(sheet.cols.paid)}${row.row}`;
+          cells.push({ a1, value: true });
+          result.ticked.push({ sourceKey: t.sourceKey, cell: a1 });
+        }
+      }
+      return { cells, result };
     });
   }
 

@@ -36,6 +36,8 @@ export interface SchedulerOptions {
   numbers?: { run(): Promise<unknown> };
   /** Sends the once-a-day note, when one is set up. Runs in the same lane, last. */
   daily?: { run(): Promise<unknown> };
+  /** Ferry flights that have been flown, or have run out (services/ferry.ts). */
+  ferries?: { run(): Promise<unknown> };
   /** Doris's post of the day, in her channel (services/doris.ts). */
   doris?: { run(): Promise<unknown> };
   /** Makes the day's list of pilot payments for an admin to check, at the time they chose. Nothing is paid by it. Runs in the same lane, last. */
@@ -73,6 +75,7 @@ export class Scheduler {
   private readonly numbers: SchedulerOptions['numbers'];
   private readonly daily: SchedulerOptions['daily'];
   private readonly doris: SchedulerOptions['doris'];
+  private readonly ferries: SchedulerOptions['ferries'];
   private readonly payroll: SchedulerOptions['payroll'];
   private readonly backups: SchedulerOptions['backups'];
   private readonly retries: SchedulerOptions['retries'];
@@ -103,6 +106,7 @@ export class Scheduler {
     this.numbers = opts.numbers;
     this.daily = opts.daily;
     this.doris = opts.doris;
+    this.ferries = opts.ferries;
     this.payroll = opts.payroll;
     this.backups = opts.backups;
     this.retries = opts.retries;
@@ -129,7 +133,7 @@ export class Scheduler {
    * overlapping lane is skipped just as an overlapping pass is.
    */
   private startLane(): Promise<void> {
-    if (this.stopped || this.laneRunning || (!this.fshub && !this.autoComplete && !this.live && !this.etas && !this.monitors && !this.numbers && !this.departures && !this.daily && !this.doris && !this.payroll && !this.backups && !this.retries)) return this.lane;
+    if (this.stopped || this.laneRunning || (!this.fshub && !this.autoComplete && !this.live && !this.etas && !this.monitors && !this.numbers && !this.departures && !this.daily && !this.doris && !this.ferries && !this.payroll && !this.backups && !this.retries)) return this.lane;
     this.laneRunning = true;
     this.lane = (async () => {
       // One step of the lane. Once the bot is stopping, the steps that have not started are not started (the database and Discord are about to
@@ -145,6 +149,8 @@ export class Scheduler {
       try {
         await step(this.fshub, 'FsHub roster and flight sync failed');
         await step(this.autoComplete, 'FsHub auto-complete failed');
+        // After the FsHub reads, and after the scheduled flights have claimed their landings.
+        await step(this.ferries, 'Checking ferry flights failed');
         // Who is flying, and a look for the flights of pilots who have just landed (after the reads, so they are current).
         await step(this.live, 'Live tracking failed');
         // When the flights in the air are expected to land (one request for each airline).

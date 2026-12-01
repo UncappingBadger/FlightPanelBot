@@ -1,6 +1,6 @@
 import { ChannelType, PermissionFlagsBits, type Guild } from 'discord.js';
 import type { RoleAccess, Store } from '../db/store.js';
-import { isTaskId, orderTasks, OWNER_ENTRY_NAME, TASKS, type TaskDef, type TaskId } from '../services/roleTasks.js';
+import { isTaskId, orderTasks, OWNER_ENTRY_NAME, taskOf, TASKS, type TaskDef, type TaskId } from '../services/roleTasks.js';
 import { SettingsError } from '../services/airlineSettings.js';
 import type { ManagerMenus } from './manager/menu.js';
 
@@ -129,6 +129,7 @@ export class RoleConsole {
       const sees = (channel as unknown as { permissionsFor?(r: string): { has(p: bigint): boolean } | null }).permissionsFor?.(req.roleId as string);
       if (sees && !sees.has(PermissionFlagsBits.ViewChannel)) warnings.push(`Members of ${roleName} can't see #${channel.name}. Give the role access to that channel in Discord.`);
       if (saved.tasks.every((t) => t === 'reports')) warnings.push('No menu is posted for this role, because receiving reports is all it does.');
+      else if (saved.tasks.every((t) => taskOf(t)?.menu === false)) warnings.push('No menu is posted for this role: it only receives things (reports, or ferry flights to approve).');
       if (saved.tasks.includes('pay') && !guild.roles.cache.get(req.roleId as string)?.mentionable && !(await this.canMentionAnyone(guild, channel))) {
         warnings.push(`The daily pay notice may not ping ${roleName}. In Discord, make the role mentionable, or give me "Mention Everyone" in #${channel.name}.`);
       }

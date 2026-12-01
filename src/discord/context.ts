@@ -17,6 +17,7 @@ import type { FlightMonitors } from '../services/flightMonitor.js';
 import type { AeroNumbers } from '../services/aeroNumbers.js';
 import type { AirlineProfits } from '../services/airlineProfits.js';
 import type { DailyNote } from '../services/dailyNote.js';
+import type { FerryDesk } from './ferryUi.js';
 import type { HourlySlot } from '../services/hourlySlot.js';
 import type { FlightEtas } from '../services/flightEtas.js';
 import type { FsHubSync } from '../services/fshubSync.js';
@@ -64,6 +65,8 @@ export interface BotContext {
   autoComplete: AutoCompleter | null;
   /** The once-a-day note to one configured person; absent or null when none is set up. */
   dailyNote?: DailyNote | null;
+  /** Ferry flights logged with the `ferry` direct message (discord/ferryUi.ts). */
+  ferries?: FerryDesk | null;
   /** When each flight that is in the air is expected to land, from FsHub's live feed; absent or null when it is not followed. */
   etas?: FlightEtas | null;
   /** Aeroconomy's own flight numbers for flights whose sheet row has none; absent or null in tests that do not use it. */

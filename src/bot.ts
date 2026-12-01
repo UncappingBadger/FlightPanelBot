@@ -35,6 +35,9 @@ import { FlightNumberFiller } from './services/flightNumberFill.js';
 import { AutoCompleter } from './services/autoComplete.js';
 import { DailyNote } from './services/dailyNote.js';
 import { Doris } from './services/doris.js';
+import { FerryDesk } from './discord/ferryUi.js';
+import { FerryService } from './services/ferry.js';
+import { fshubFlightFacts } from './services/fshubDistances.js';
 import { WindowCheck } from './services/windowCheck.js';
 import { DepartureWarnings } from './services/departureWarnings.js';
 import { JobEvents } from './services/events.js';
@@ -326,6 +329,18 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
       })
     : null;
   const timed = <T extends { run(): unknown }>(name: string, service: T): T => (perf ? perf.wrap(name, service) : service);
+  // Ferry flights logged with the `ferry` DM. They are written on the sheet's Ferry Flights tab, so they need the bot to write to it.
+  const ferries = new FerryService({
+    store,
+    writeback,
+    airports,
+    aircraft: config.fshubToken ? async (panel) => (profits ? profits.companyAircraft(panel) : null) : null,
+    logbooks: config.fshubToken ? async (panel) => (profits ? profits.companyFlightAircraft(panel) : null) : null,
+    facts: fshub ? async (panel, flightId) => (panel.fshubAirlineId === null ? null : ((await fshubFlightFacts(fshub, panel.fshubAirlineId, [flightId], 1, log)).get(flightId) ?? null)) : null,
+    tell: async (discordId, content) => (await notifier?.dm(discordId, content)) === true,
+    toManagers: async (panel, content) => void (await ctx.ferries?.toManagers(ctx, panel, content)),
+    logger: log,
+  });
   const scheduler = new Scheduler(jobs, refresher, {
     logger: log,
     ...(TEST_BUILD ? { tickMs: 2_000 } : {}),
@@ -343,6 +358,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     departures: timed('departure warnings', departures),
     ...(writeback ? { backups: timed('backup pilots', new BackupSheetCheck({ store, writeback, logger: log })) } : {}),
     ...(sheetRetries ? { retries: timed('sheet retries', sheetRetries) } : {}),
+    ...(fshubSync ? { ferries: timed('ferry flights', ferries) } : {}),
     ...(dailyNote ? { daily: timed('daily note', dailyNote) } : {}),
     ...(doris ? { doris: timed('Doris', doris) } : {}),
     ...(fshubSync ? { fshub: timed('FsHub sync', fshubSync) } : {}),
@@ -373,6 +389,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   panels.attach(client);
   const menus = new ManagerMenus(store, client, log);
   ctx.menus = menus;
+  ctx.ferries = new FerryDesk(ferries, client);
   market.attach(client);
   weather.attach(client);
   notifier = new Notifier(client, panels, log);

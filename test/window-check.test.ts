@@ -1,10 +1,10 @@
-/** A sheet row whose landing window is not Aeroconomy's: the managers are told, once. */
+/** A sheet row whose landing window or flight number is not Aeroconomy's: the managers are told, once. */
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import type { AeroFlight } from '../src/aeroconomy/client.js';
 import { parseSheetCsv } from '../src/jobs/sheet.js';
 import type { SourceJob } from '../src/jobs/types.js';
-import { WindowCheck, windowMessage, windowMismatches } from '../src/services/windowCheck.js';
+import { mismatchMessage, rowMismatches, WindowCheck } from '../src/services/windowCheck.js';
 import { HOUR, makeHarness, sj, T0, type Harness } from './helpers.js';
 
 /* Everything below is made up. */
@@ -19,7 +19,10 @@ const flight = (number: string, route: string, from: number, to: number, status 
   return { number, dep, arr, start: from, end: to, status };
 };
 const row = (key: string, route: string, from: number, to: number, over: Partial<SourceJob> = {}): SourceJob => sj(key, route, { availableFrom: from, deadline: to, ...over });
-const keys = (rows: SourceJob[], flights: AeroFlight[], now = at(0, 3)) => windowMismatches(rows, flights, now).map((m) => `${m.key}:${m.number}`);
+const keys = (rows: SourceJob[], flights: AeroFlight[], now = at(0, 3)) => rowMismatches(rows, flights, now).map((m) => `${m.key}:${m.aero.numbers.join('+')}`);
+/** What is wrong with each row, as `key:number` and/or `key:window`. */
+const wrong = (rows: SourceJob[], flights: AeroFlight[]) => rowMismatches(rows, flights, at(0, 3)).flatMap((m) => [...(m.numberDiffers ? [`${m.key}:number`] : []), ...(m.windowDiffers ? [`${m.key}:window`] : [])]);
+const numbered = (number: string) => ({ flightNumber: number, numberCell: number });
 
 describe('which rows disagree with Aeroconomy', () => {
   const published = [flight('SKY531', 'LSZH-EGLL', at(0, 6), at(0, 23, 59) + 59_000)];
@@ -46,9 +49,28 @@ describe('which rows disagree with Aeroconomy', () => {
     assert.deepEqual(keys([other, exact], published), []);
   });
 
-  it('compares a row that has a number of its own with that flight only', () => {
-    assert.deepEqual(keys([row('mine', 'LSZH-EGLL', at(0, 12), at(1, 6), { flightNumber: 'SKY531', numberCell: 'sky 531' })], published), ['mine:SKY531']);
-    assert.deepEqual(keys([row('theirs', 'LSZH-EGLL', at(0, 12), at(1, 6), { flightNumber: 'SKY900', numberCell: 'SKY900' })], published), []);
+  it('reports a number that differs, alone or with a window that differs too', () => {
+    assert.deepEqual(wrong([row('num', 'LSZH-EGLL', at(0, 6), at(0, 23, 59), numbered('SKY900'))], published), ['num:number']);
+    assert.deepEqual(wrong([row('both', 'LSZH-EGLL', at(0, 12), at(1, 6), numbered('SKY900'))], published), ['both:number', 'both:window']);
+    assert.deepEqual(wrong([row('win', 'LSZH-EGLL', at(0, 12), at(1, 6), numbered('sky-0531'))], published), ['win:window']);
+    assert.deepEqual(wrong([row('ok', 'LSZH-EGLL', at(0, 6), at(0, 23, 59), numbered('SKY 531'))], published), [], 'the same number however it is written');
+    assert.deepEqual(wrong([row('note', 'LSZH-EGLL', at(0, 6), at(0, 23, 59), { flightNumber: null, numberCell: 'TBD?' })], published), ['note:number']);
+  });
+
+  it('says nothing of a number where Aeroconomy lists nothing for that route and day', () => {
+    assert.deepEqual(wrong([row('own', 'EGLL-LSZH', at(0, 6), at(0, 23, 59), numbered('SKY900'))], published), []);
+  });
+
+  it('compares a row with the flight that has its number, where there are several that day', () => {
+    const two = [flight('SKY1', 'LSZH-EGLL', at(0, 6), at(0, 12)), flight('SKY2', 'LSZH-EGLL', at(0, 14), at(0, 22))];
+    assert.deepEqual(keys([row('r2', 'LSZH-EGLL', at(0, 6), at(0, 12), numbered('SKY2'))], two), ['r2:SKY2']);
+    assert.deepEqual(wrong([row('r2', 'LSZH-EGLL', at(0, 6), at(0, 12), numbered('SKY2')), row('r1', 'LSZH-EGLL', at(0, 14), at(0, 22), numbered('SKY1'))], two).sort(), ['r1:window', 'r2:window'], 'numbers swapped between rows');
+  });
+
+  it('names both when two flights share the window, and is content with either', () => {
+    const twins = [flight('SKY4', 'KORD-KMIA', at(0, 12), at(1, 6)), flight('SKY5', 'KORD-KMIA', at(0, 12), at(1, 6))];
+    assert.deepEqual(keys([row('t', 'KORD-KMIA', at(0, 12), at(1, 6), numbered('SKY9'))], twins), ['t:SKY4+SKY5']);
+    assert.deepEqual(keys([row('t', 'KORD-KMIA', at(0, 12), at(1, 6), numbered('SKY5'))], twins), []);
   });
 
   it('leaves alone rows that are ticked or cancelled, and ones long over', () => {
@@ -61,26 +83,35 @@ describe('which rows disagree with Aeroconomy', () => {
 });
 
 describe('what the managers are sent', () => {
-  const found = windowMismatches([row('late', 'LSZH-EGLL', at(0, 12), at(1, 6))], [flight('SKY531', 'LSZH-EGLL', at(0, 6), at(0, 23, 59))], at(0, 3));
+  const found = rowMismatches([row('late', 'LSZH-EGLL', at(0, 12), at(1, 6))], [flight('SKY531', 'LSZH-EGLL', at(0, 6), at(0, 23, 59))], at(0, 3));
 
   it('names the row, both windows, and which landings would not count', () => {
-    const text = windowMessage('Test Air', found, new Map([['late', 581]]));
-    assert.match(text, /^🕘 \*\*Landing windows to check\*\* · Test Air\n/);
-    assert.ok(text.includes('• Row 581 · **LSZH → EGLL** · 11 Nov · sheet 12:00–06:00 next day, Aeroconomy 06:00–23:59 (SKY531). I would not count a landing before 11:00.'), text);
-    assert.ok(text.includes('correct the Landing Window cell'));
+    const { text } = mismatchMessage('Test Air', found, new Map([['late', 581]]));
+    assert.match(text, /^🕘 \*\*Sheet rows to check\*\* · Test Air\n/);
+    assert.ok(text.includes('• Row 581 · **LSZH → EGLL** · 11 Nov · **Window:** sheet 12:00–06:00 next day, Aeroconomy 06:00–23:59 (SKY531). I would not count a landing before 11:00.'), text);
+    assert.ok(text.includes('If the sheet is right, there is nothing to do'));
+  });
+
+  it('gives both numbers for a number that differs, and the window as well when that does', () => {
+    const f = [flight('SKY531', 'LSZH-EGLL', at(0, 6), at(0, 23, 59))];
+    const say = (r: SourceJob) => mismatchMessage('Test Air', rowMismatches([r], f, at(0, 3)), undefined).text;
+    assert.ok(say(row('a', 'LSZH-EGLL', at(0, 6), at(0, 23, 59), numbered('SKY900'))).includes('• **LSZH → EGLL** · 11 Nov · **Flight number:** sheet SKY900, Aeroconomy SKY531.\n'));
+    assert.ok(say(row('b', 'LSZH-EGLL', at(0, 12), at(1, 6), numbered('SKY900'))).includes('**Flight number:** sheet SKY900, Aeroconomy SKY531. **Window:** sheet 12:00–06:00 next day, Aeroconomy 06:00–23:59. I would not count a landing before 11:00.'));
   });
 
   it('says so when it would be a late landing that is missed, and nothing when the hour of grace covers it', () => {
     const f = [flight('SKY1', 'LSZH-EGLL', at(0, 6), at(0, 23, 59))];
-    assert.match(windowMessage('Test Air', windowMismatches([row('a', 'LSZH-EGLL', at(0, 6), at(0, 17, 59))], f, at(0, 3)), undefined), /after 18:59\./);
-    assert.ok(!windowMessage('Test Air', windowMismatches([row('b', 'LSZH-EGLL', at(0, 6, 30), at(0, 23, 59))], f, at(0, 3)), undefined).includes('would not count'));
+    const say = (r: SourceJob) => mismatchMessage('Test Air', rowMismatches([r], f, at(0, 3)), undefined).text;
+    assert.match(say(row('a', 'LSZH-EGLL', at(0, 6), at(0, 17, 59))), /after 18:59\./);
+    assert.ok(!say(row('b', 'LSZH-EGLL', at(0, 6, 30), at(0, 23, 59))).includes('would not count'));
   });
 
-  it('stays short however many there are', () => {
-    const many = Array.from({ length: 40 }, (_, i) => ({ ...found[0]!, key: `k${i}` }));
-    const text = windowMessage('Test Air', many, undefined);
+  it('stays inside what Discord takes however many there are, and says how many are left', () => {
+    const many = Array.from({ length: 40 }, (_, i) => ({ ...found[0]!, key: `k${i}`, numberDiffers: true, sheet: { ...found[0]!.sheet, number: 'SKY900' } }));
+    const { text, listed } = mismatchMessage('Test Air', many, new Map(many.map((m, i) => [m.key, 1000 + i])));
     assert.ok(text.length < 2000, String(text.length));
-    assert.ok(text.includes('…and 28 more.'));
+    assert.ok(listed.length >= 5 && listed.length < 40, String(listed.length));
+    assert.ok(text.includes(`…and ${40 - listed.length} more, which I will send when I next read the sheet.`));
   });
 
   it('can say the row because the sheet reader keeps it', () => {
@@ -143,6 +174,17 @@ describe('telling them', () => {
     h.store.updatePanel(h.panel.id, { flightNumbers: false });
     assert.equal(await check.run(panel(), late()), 0);
     assert.deepEqual(sent, []);
+  });
+
+  it('sends the rows that did not fit the next time, and none of them twice', async () => {
+    people = ['m1'];
+    const days = Array.from({ length: 30 }, (_, i) => i);
+    published = days.map((d) => flight(`SKY${d + 1}`, 'LSZH-EGLL', at(d, 6), at(d, 23, 59)));
+    const read = () => ({ jobs: days.map((d) => row(`r${d}`, 'LSZH-EGLL', at(d, 12), at(d + 1, 6))), warnings: [], rowOf: new Map(days.map((d) => [`r${d}`, d + 2])) });
+    for (let i = 0; i < 10; i++) await check.run(panel(), read());
+    const told = sent.flatMap((s) => [...s.text.matchAll(/• Row (\d+)/g)].map((m) => Number(m[1])));
+    assert.deepEqual([...told].sort((a, b) => a - b), days.map((d) => d + 2));
+    assert.ok(sent.length > 1 && sent.every((s) => s.text.length < 2000));
   });
 
   it('does not tell twice when two reads come at once', async () => {

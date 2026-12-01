@@ -47,6 +47,8 @@ export interface SheetsPort {
   update(ref: SheetRef, title: string, cells: Cell[]): Promise<void>;
   /** Forget anything kept about this tab (its name), so the next read asks again. Called when what was read did not match what was expected. */
   forgetTab?(ref: SheetRef): void;
+  /** Every tab of the sheet. */
+  tabs?(ref: SheetRef): Promise<Array<{ gid: string; title: string }>>;
 }
 
 /** The most of a reply from Google that is read: a tab bigger than this is refused rather than held in memory and parsed on the bot's only thread. */
@@ -108,6 +110,13 @@ export class SheetsApi implements SheetsPort {
     if (res.status === 403) throw new SheetsError('NO_ACCESS', "The sheet isn't shared with me as an editor.");
     if (res.status === 404 || res.status === 400) throw new SheetsError('NOT_FOUND', "Google couldn't find that sheet or tab.");
     throw new SheetsError('UNAVAILABLE', `Google Sheets answered with an error (HTTP ${res.status}).`);
+  }
+
+  /** Every tab of the sheet, with its `gid`. */
+  async tabs(ref: SheetRef): Promise<Array<{ gid: string; title: string }>> {
+    const meta = await this.call('GET', `${BASE}/${ref.id}?fields=${encodeURIComponent('sheets.properties(sheetId,title)')}`);
+    const tabs: Array<{ properties?: { sheetId?: number; title?: string } }> = Array.isArray(meta?.sheets) ? meta.sheets : [];
+    return tabs.flatMap((t) => (typeof t.properties?.title === 'string' && Number.isSafeInteger(t.properties.sheetId) ? [{ gid: String(t.properties.sheetId), title: t.properties.title }] : []));
   }
 
   /** The tab's name. With no `gid` it is the sheet's first tab. */

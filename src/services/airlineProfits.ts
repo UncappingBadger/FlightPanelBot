@@ -622,22 +622,37 @@ export class AirlineProfits {
     return { businessId, types, untyped, problem };
   }
 
+  /** The airline's aircraft, owned and leased, each once, with where each is now. Reads only. */
+  async companyAircraft(panel: Panel): Promise<AeroAircraft[]> {
+    if (panel.fshubAirlineId === null) throw new ProfitError("This panel isn't linked to its airline's FsHub roster, so I don't know which airline's aircraft to look at.");
+    const businessId = await this.businessOf(panel, panel.fshubAirlineId, undefined);
+    const owned = await this.d.account.ownedAircraft(businessId);
+    const { aircraft: leased } = await this.leasedFleet(businessId);
+    const seen = new Set<number>();
+    return [...owned, ...leased].filter((a) => (seen.has(a.serial) ? false : (seen.add(a.serial), true)));
+  }
+
   /**
    * Which FsHub flights were flown in one of the airline's aircraft, owned or leased, with the aircraft's type: what their logbooks hold. A leased
    * aircraft whose logbook this account may not see is left out. Reads only.
    */
   async companyFlights(panel: Panel): Promise<Map<number, string | null>> {
+    return new Map([...(await this.companyFlightAircraft(panel))].map(([id, a]) => [id, a.type]));
+  }
+
+  /** The same, saying which aircraft flew each: its serial and type. */
+  async companyFlightAircraft(panel: Panel): Promise<Map<number, { serial: number; type: string | null; registration: string | null }>> {
     if (panel.fshubAirlineId === null) throw new ProfitError("This panel isn't linked to its airline's FsHub roster, so I don't know which airline's aircraft to look at.");
     const businessId = await this.businessOf(panel, panel.fshubAirlineId, undefined);
     const owned = await this.d.account.ownedAircraft(businessId);
     const { aircraft: leased } = await this.leasedFleet(businessId);
-    const out = new Map<number, string | null>();
+    const out = new Map<number, { serial: number; type: string | null; registration: string | null }>();
     const seen = new Set<number>();
     for (const a of [...owned, ...leased]) {
       if (seen.has(a.serial)) continue;
       seen.add(a.serial);
       try {
-        for (const f of await this.d.account.logbook(a.serial)) if (f.flightId !== null) out.set(f.flightId, a.type);
+        for (const f of await this.d.account.logbook(a.serial)) if (f.flightId !== null) out.set(f.flightId, { serial: a.serial, type: a.type, registration: a.registration });
       } catch (e) {
         if (!(e instanceof AeroconomyError) || e.status !== 403 || owned.includes(a)) throw e;
         this.log.debug(`Aeroconomy would not show the logbook of leased aircraft ${a.serial}`);

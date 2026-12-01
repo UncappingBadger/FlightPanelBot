@@ -1,3 +1,4 @@
+import { FERRY_REQUEST } from './ferryUi.js';
 import {
   ActionRowBuilder,
   ButtonBuilder,
@@ -15,6 +16,7 @@ import {
 } from 'discord.js';
 import type { DmSession, FlownFlight, Holder, JobView, Panel, SessionPurpose } from '../db/store.js';
 import { str } from '../jobs/import.js';
+import { ferryAircraftText, ferryRoute } from '../services/ferry.js';
 import { confirmationsFor, landingWindow } from '../services/flightMatch.js';
 import { andList, beyondDaysManyText, beyondDaysText, JobError, MAX_IDS_AT_ONCE, type FoundIds, type ReserveResult } from '../services/jobs.js';
 import { switchRemarks } from '../services/hardLanding.js';
@@ -419,13 +421,14 @@ function whenText(job: { availableFrom: number | null; deadline: number | null }
 
 /**
  * What a pilot holds on one panel, as the message the My flights button and the `flights` DM both show: each flight with
- * its deadline (and what FsHub shows of it), the flights they are down as backup for, and a menu to give any back. Null
- * when they hold nothing there. (The text is kept inside what one message can carry.)
+ * its deadline (and what FsHub shows of it), the flights they are down as backup for, the ferry flights they have asked for
+ * that are still open, and a menu to give any back. Null when they hold nothing there. (The text is kept inside what one message can carry.)
  */
 function myFlightsMessage(ctx: BotContext, panel: Panel, userId: string): { content: string; components: Row[] } | null {
   const views = ctx.jobs.mine(panel.id, userId);
   const backups = ctx.jobs.myBackups(panel.id, userId);
-  if (views.length === 0 && backups.length === 0) return null;
+  const ferries = ctx.store.listFerriesOf(userId, ['pending', 'approved']).filter((f) => f.panelId === panel.id);
+  if (views.length === 0 && backups.length === 0 && ferries.length === 0) return null;
   const options = [
     ...views.flatMap((v) =>
       v.legs.map((l) => ({
@@ -434,6 +437,7 @@ function myFlightsMessage(ctx: BotContext, panel: Panel, userId: string): { cont
       })),
     ),
     ...backups.map((v) => ({ label: truncate(`${v.job.code} · stand down as backup (${routeText(v.legs)})`, 100), value: `b:${v.job.id}` })),
+    ...ferries.map((f) => ({ label: truncate(`Ferry ${ferryRoute(f)} · ${ferryAircraftText(f)} · drop it`, 100), value: `f:${f.id}` })),
   ];
   const seen = fshubSeen(ctx, panel, views);
   const lines = views.map((v) => {
@@ -447,7 +451,10 @@ function myFlightsMessage(ctx: BotContext, panel: Panel, userId: string): { cont
   const backupLines = backups.map(
     (v) => `**${v.job.code}** · ${routeText(v.legs)}${whenText(v.job, ctx.now()) ? ` · ${whenText(v.job, ctx.now())}` : ''}\n↳ 🛟 You're the backup, if the pilot who has it can't fly it.`,
   );
-  const all = [...lines, ...backupLines];
+  const ferryLines = ferries.map(
+    (f) => `**Ferry** · ${ferryRoute(f)} · ${ferryAircraftText(f)}\n↳ ${f.status === 'approved' && f.deadline !== null ? `✅ Approved: land by ${ts(f.deadline, 'F')} (${ts(f.deadline, 'R')}).` : '⏳ Waiting for a manager to approve it.'}`,
+  );
+  const all = [...lines, ...backupLines, ...ferryLines];
   const kept: string[] = [];
   let size = 0;
   for (const line of all) {
@@ -458,7 +465,7 @@ function myFlightsMessage(ctx: BotContext, panel: Panel, userId: string): { cont
   const more = all.length - kept.length;
   const menu = new StringSelectMenuBuilder()
     .setCustomId(`panel:release:${panel.id}`)
-    .setPlaceholder(backups.length > 0 ? 'Release a flight or stand down…' : 'Release a flight…')
+    .setPlaceholder(ferries.length > 0 ? 'Release a flight or drop a ferry…' : backups.length > 0 ? 'Release a flight or stand down…' : 'Release a flight…')
     .setMinValues(1)
     .setMaxValues(Math.min(options.length, 25))
     .addOptions(options.slice(0, 25));
@@ -489,7 +496,7 @@ const MAX_PANELS_LISTED = 5;
  * panel, each with the menu to give flights back. They are shown the same as under the panel's My flights button.
  */
 async function listMyFlights(ctx: BotContext, user: Message['author']): Promise<void> {
-  const ids = new Set([...ctx.store.listPanelIdsHeldBy(user.id), ...ctx.store.listPanelIdsBackedBy(user.id)]);
+  const ids = new Set([...ctx.store.listPanelIdsHeldBy(user.id), ...ctx.store.listPanelIdsBackedBy(user.id), ...ctx.store.listFerriesOf(user.id, ['pending', 'approved']).map((f) => f.panelId)]);
   const lists = [...ids]
     .map((id) => ctx.store.getPanel(id))
     .filter((p): p is Panel => p !== null)
@@ -775,6 +782,7 @@ async function releaseSelected(ctx: BotContext, interaction: StringSelectMenuInt
   await interaction.deferUpdate();
   const freed: string[] = [];
   const stoodDown: string[] = [];
+  const droppedFerries: string[] = [];
   const written: Array<{ jobId: number; sourceKey: string; name: string; code: string }> = [];
   // Which flights had a backup before anything was given back (giving a flight back ends its backup's spot), and which legs went from each.
   const hadBackup = new Set<number>();
@@ -783,6 +791,14 @@ async function releaseSelected(ctx: BotContext, interaction: StringSelectMenuInt
   /** Flights picked from an old menu that have finished since: they stay with whoever had them. */
   const finished = new Set<string>();
   for (const value of interaction.values) {
+    if (value.startsWith('f:')) {
+      // A ferry flight of their own on this panel, given up: off the sheet, and the managers (or the approval message) told.
+      const ferry = ctx.store.getFerry(Number(value.slice(2)));
+      if (!ferry || ferry.panelId !== panelId || ferry.discordId !== interaction.user.id) continue;
+      if (ferry.status !== 'pending' && ferry.status !== 'approved') finished.add(`the ferry ${ferryRoute(ferry)}`);
+      else if (ctx.ferries && (await ctx.ferries.withdraw(ctx, ferry))) droppedFerries.push(`the ferry ${ferryRoute(ferry)}`);
+      continue;
+    }
     if (value.startsWith('b:')) {
       const backupJob = ctx.store.getJob(Number(value.slice(2)));
       if (backupJob && backupJob.panelId === panelId && ctx.jobs.removeBackup(backupJob.id, interaction.user.id)) stoodDown.push(backupJob.code);
@@ -833,6 +849,7 @@ async function releaseSelected(ctx: BotContext, interaction: StringSelectMenuInt
   const said = [
     freed.length > 0 ? `Released: ${freed.join(', ')}. The panel is updated and those legs are free again.${note}${spreadNote}` : '',
     stoodDown.length > 0 ? `You're no longer the backup for ${stoodDown.join(', ')}.` : '',
+    droppedFerries.length > 0 ? `Dropped ${droppedFerries.join(', ')}. It is off the airline's sheet.` : '',
     finished.size > 0 ? `${[...finished].join(', ')} ${finished.size === 1 ? 'has' : 'have'} already finished, so there is nothing to give back.` : '',
   ].filter(Boolean);
   await interaction.editReply({
@@ -1198,7 +1215,21 @@ async function handleDm(ctx: BotContext, message: Message): Promise<void> {
     return;
   }
 
+  // `ferry`: log a flight outside the schedule, for a manager to approve; `ferry cancel` drops one.
+  const ferry = FERRY_REQUEST.exec(text);
+  if (ferry && ctx.ferries) {
+    await ctx.ferries.command(ctx, message, ferry[1] ?? '');
+    return;
+  }
+
   const session = ctx.store.getSession(user.id, now);
+
+  // The answers of a ferry conversation (an airport, an aircraft type, a tail number). A reservation started since, and words that ask for
+  // one, take over.
+  if (!session && ctx.ferries?.hasDraft(user.id) && !directRequest(text)?.explicit) {
+    await ctx.ferries.reply(ctx, message, text);
+    return;
+  }
 
   // A flight asked for straight here, with no button pressed first: `reserve SKY330`, just `SKY330`, or `backup SKY330`. With nothing open it is
   // looked for on the panels of the servers the person is in; with a conversation open only words that name what to do (`reserve`, `backup`) start

@@ -15,6 +15,8 @@ export interface AeroAircraft {
   serial: number;
   registration: string | null;
   type: string | null;
+  /** The airport it is at now, by ICAO code, when Aeroconomy says. */
+  airport?: string;
   /** `airline` or `business`, and the FsHub airline number when it is an airline's. */
   ownerType: string | null;
   ownerAirlineId: number | null;
@@ -54,6 +56,7 @@ const AircraftRow = z
   .object({
     serial: z.union([z.string(), z.number()]),
     registration: z.string().nullish(),
+    current_airport_icao: z.unknown().optional(),
     airframe: z.preprocess(objectOrMissing, z.object({ icao: z.string().nullish() }).passthrough().optional()),
     owner: z.preprocess(objectOrMissing, z.object({ type: z.string().nullish(), fshub_airline_id: z.number().nullish(), business_id: z.number().nullish() }).passthrough().optional()),
     // Read by hand below, never strictly: an odd value here must not cost an aircraft its place in the list.
@@ -102,6 +105,7 @@ function aircraftFrom(raw: unknown): AeroAircraft | null {
     serial,
     registration: row.data.registration ?? null,
     type: row.data.airframe?.icao ?? null,
+    ...(typeof row.data.current_airport_icao === 'string' && /^[A-Za-z0-9]{3,4}$/.test(row.data.current_airport_icao) ? { airport: row.data.current_airport_icao.toUpperCase() } : {}),
     ownerType: row.data.owner?.type ?? null,
     ownerAirlineId: row.data.owner?.fshub_airline_id ?? null,
     businessId: row.data.owner?.business_id ?? null,

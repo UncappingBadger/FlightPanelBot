@@ -840,6 +840,38 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE panels ADD COLUMN pay_minimum INTEGER;
   `,
+  // v50: ferry flights pilots log with the `ferry` DM, each waiting for a manager before it counts (services/ferry.ts).
+  `
+  CREATE TABLE ferry_flights (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    panel_id     INTEGER NOT NULL REFERENCES panels(id) ON DELETE CASCADE,
+    discord_id   TEXT NOT NULL,
+    username     TEXT NOT NULL,
+    fshub_id     INTEGER NOT NULL,
+    pilot_name   TEXT NOT NULL,
+    dep          TEXT NOT NULL,
+    arr          TEXT NOT NULL,
+    aircraft     TEXT NOT NULL,
+    -- Which of the airline's aircraft is being moved: its registration and Aeroconomy serial (null when none was at the airport).
+    tail         TEXT,
+    serial       INTEGER,
+    status       TEXT NOT NULL CHECK (status IN ('pending','approved','completed','denied','cancelled','expired')),
+    requested_at INTEGER NOT NULL,
+    decided_at   INTEGER,
+    decided_by   TEXT,
+    deadline     INTEGER,
+    messages     TEXT,
+    flight_id    INTEGER,
+    completed_at INTEGER,
+    noted        TEXT,
+    -- The flight as it was when it was counted, so a deduction can be worked out later (FsHub flights are only kept a week).
+    flown_at     INTEGER,
+    flown_type   TEXT,
+    landing_rate REAL,
+    distance_nm  REAL
+  );
+  CREATE INDEX ferry_flights_panel ON ferry_flights(panel_id, status);
+  `,
 ];
 
 export function openDatabase(path: string): DatabaseSync {
