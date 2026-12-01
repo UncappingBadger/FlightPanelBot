@@ -1267,12 +1267,19 @@ FsHub token.
 - A pilot DMs the bot `ferry` and is asked for the departure airport, the destination and the aircraft type. Where Aeroconomy shows two or more of that type at the departure airport,
   the bot asks which tail number is being moved; where it shows one, that one is taken; where it shows none, the managers are told so when they are asked. A type the airline has none of is
   refused. The pilot needs a FsHub pilot ID the bot knows, and must be able to use the panel.
-- **Ferry flights a manager left open.** A manager can add one to the tab by hand: **OPEN** where the pilot's name goes, and the route (one leg, like `EGLL-LSZH`), with the aircraft type, the
-  tail number and the distance if wanted. When a pilot sends `ferry`, the bot first reads the tab and lists the open ones (OPEN in any capitals, not yet ticked); the pilot replies with the number of the
-  one they want, or `new` for a ferry that isn't listed, which carries on as below. Taking one puts the pilot's name in place of OPEN and nothing else on the row, and it is theirs at once
-  (a manager put it there, so nobody is asked), for 48 hours from then. A row that names no aircraft type asks for it; a row that names a tail number settles which aircraft; otherwise the tail number is
-  asked for as below. If somebody else got there first the pilot is told. Given back (`ferry cancel`, the `flights` drop-down, or removal by management) or lapsed unflown, **OPEN goes back where the
-  name was**, and the bot changes nothing else on the row; once flown it fills the **Date** and **Distance** cells only if they are empty, and the tick and the pay as usual.
+- **Ferry flights a manager adds.** A manager (anyone with **Approve ferry flights** for the airline, the server owner and admins) sends the bot `add ferry` and is asked for the departure airport, the
+  destination, the aircraft type (and which aircraft, when several of the type are at the departure airport; `any` leaves that to the pilot) and **the time limit**: a date and time in UTC like
+  `2026-12-03 18:00`, or how long from now like `48h` or `3d` (at most 30 days). The bot shows that time back in the manager's own timezone and writes the row only when told `yes`: **OPEN** where the pilot's name goes,
+  the route, the aircraft, the straight-line distance and the time limit in a **Land By** column (headed that, added to the tab when it has none) as `Tuesday 1st December 2026 22:00z`. A manager can also write such a
+  row by hand, with OPEN in the Pilot cell and the route as one leg; a **Land By**, **Time Limit** or **Deadline** cell with a time in UTC (the same format, `2026-12-01 22:00` or `12/1/2026 22:00`) works the same, and a
+  row with no time limit gives the pilot 48 hours from taking it. Rows whose time has passed, with a pilot's name in them, ticked as flown or of more than one leg are not offered, and the bot never deletes an untaken row.
+- When a pilot sends `ferry`, the bot first reads the tab and lists the open ones (OPEN in any capitals) with their time limits; the pilot replies with the number of the one they want, or `new` for a ferry that isn't
+  listed, which carries on as below. Taking one puts the pilot's name in place of OPEN and nothing else on the row, and it is theirs at once (a manager put it there, so nobody is asked), until its time limit. A row that
+  names no aircraft type asks for it; a row that names a tail number settles which aircraft; otherwise the tail number is asked for as below. If somebody else got there first the pilot is told. Given back
+  (`ferry cancel`, the `flights` drop-down, or removal by management) or lapsed unflown, **OPEN goes back where the name was** while there is time left on its limit, and the row is emptied once the limit has passed.
+  Once flown, the bot puts the day it landed in the **Date** cell if it is empty, FsHub's distance in the **Distance** cell if it is empty or holds the bot's own estimate, and ticks and pays it as usual.
+- Times said to people in these conversations are Discord timestamps in full, which each person sees in their own timezone (`Tuesday, 1 December 2026 22:00`); times a manager types are UTC, as the bot can't know their timezone,
+  and are shown back in their own before anything is written.
 - Whenever a pilot reserves a ferry flight or asks for one, the bot reminds them that **all revenue-generating flights must be completed as a priority before they complete a ferry flight**.
 - The ferry goes on the tab at once, with the pilot, the route, the aircraft and tail number, **the day it was asked for and the straight-line distance** (each only where the tab has that
   column; the distance is left blank when the bot doesn't know an airport). The people with **Approve ferry flights** (tick it for a role under *Who can do what*) are asked in that role's channel,

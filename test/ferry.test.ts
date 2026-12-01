@@ -6,11 +6,11 @@ import type { AeroAircraft } from '../src/aeroconomy/account.js';
 import type { BotContext } from '../src/discord/context.js';
 import { componentHandlers } from '../src/discord/commands/index.js';
 import { handleDmMessage } from '../src/discord/dm.js';
-import { FERRY_REQUEST, FerryDesk, parseDeadline, REVENUE_FIRST, utcText } from '../src/discord/ferryUi.js';
+import { ADD_FERRY_REQUEST, FERRY_REQUEST, FerryDesk, parseDeadline, REVENUE_FIRST, utcText } from '../src/discord/ferryUi.js';
 import type { Cell, SheetsPort } from '../src/google/sheetsApi.js';
 import type { SheetRef } from '../src/jobs/sheet.js';
 import { FERRY_WINDOW_MS, FerryError, FerryService, type FlownAboard } from '../src/services/ferry.js';
-import { ferryFlightsForPay, freeRow, newFerryCells, readFerrySheet } from '../src/services/ferrySheet.js';
+import { ferryFlightsForPay, freeRow, fullUtc, newFerryCells, parseLandBy, readFerrySheet } from '../src/services/ferrySheet.js';
 import { confirmationsFor } from '../src/services/flightMatch.js';
 import type { FlightFacts } from '../src/services/fshubDistances.js';
 import { Payroll } from '../src/services/payrollService.js';
@@ -213,7 +213,7 @@ describe('logging a ferry and having it approved', () => {
     assert.equal((await w.service.deny(a.id, MANAGER))!.status, 'denied');
     assert.deepEqual(w.sheet.row(2), {});
     const b = await w.service.create(panelOf(w), request());
-    assert.equal(await w.service.cancel(b), true);
+    assert.equal(await w.service.cancel(b), 'cleared');
     assert.deepEqual(w.sheet.row(2), {});
     assert.deepEqual(w.toManagers, []);
   });
@@ -378,7 +378,7 @@ describe('once an approved ferry is flown', () => {
     await w.service.run();
     assert.equal(status(), 'expired');
     assert.deepEqual(w.sheet.row(2), {});
-    assert.match(w.told.at(-1)!.text, /was not flown by <t:\d+:f>/);
+    assert.match(w.told.at(-1)!.text, /was not flown by <t:\d+:F>/);
   });
 
   it('counts a flight landed inside the time the manager set, and drops it at that time and not 48 hours on', async () => {
@@ -595,10 +595,10 @@ describe('the ferry direct message', () => {
     assert.equal(opened.text, '', 'the form comes first, so nothing is said yet');
     assert.equal(w.h.store.getFerry(id)!.status, 'pending');
     const until = w.h.clock.now + 3 * 24 * HOUR;
-    assert.match(await answerForm(f, MANAGER, id, utcText(until)), /Approved, to be landed by <t:\d+:f> \(2026-11-14 \d\d:\d\d UTC\)\. The pilot has been told/);
+    assert.match(await answerForm(f, MANAGER, id, utcText(until)), /Approved, to be landed by <t:\d+:F>\. The pilot has been told/);
     assert.equal(w.h.store.getFerry(id)!.deadline, Math.floor(until / 60_000) * 60_000);
-    assert.match(last(f, PILOT), /is approved\. Fly it and land by <t:\d+:f>/);
-    assert.match(f.edits[0]!.content, /Approved\*\* by Sam.*To be landed by <t:\d+:f>/);
+    assert.match(last(f, PILOT), /is approved\. Fly it and land by <t:\d+:F>/);
+    assert.match(f.edits[0]!.content, /Approved\*\* by Sam.*To be landed by <t:\d+:F>/);
     assert.match(await press(f, MANAGER, 'deny', id), /already been dealt with \(approved\)/);
     assert.match(await answerForm(f, MANAGER, id, utcText(until)), /already been dealt with \(approved\)/);
   });
@@ -849,7 +849,7 @@ describe('ferry flights among the pilot\'s flights, and released from there', ()
 
   it('shows one taken from the sheet as theirs to fly, and gives it back as OPEN', async () => {
     w.sheet.grids.get('7')![1] = ['OPEN', '', 'EGLL-LSZH', '', 'FALSE', '', 'FALSE'];
-    const mine = await w.service.claim(panelOf(w), { discordId: PILOT, username: 'alex', fshubId: 1001, pilotName: 'Alex', open: { row: 2, dep: 'EGLL', arr: 'LSZH', aircraft: 'A320', tail: null, nm: null }, aircraft: 'A320', tail: 'G-AAAA', serial: 11 });
+    const mine = await w.service.claim(panelOf(w), { discordId: PILOT, username: 'alex', fshubId: 1001, pilotName: 'Alex', open: { row: 2, dep: 'EGLL', arr: 'LSZH', aircraft: 'A320', tail: null, nm: null, landBy: null }, aircraft: 'A320', tail: 'G-AAAA', serial: 11 });
     assert.equal(w.sheet.row(2).Pilot, 'Alex');
     await say(pilot, 'flights');
     assert.match(pilot.lastText, /\*\*Ferry\*\* · EGLL → LSZH · A320 G-AAAA\n↳ ✅ Yours to fly: land by <t:\d+:F>/);
@@ -905,7 +905,7 @@ describe('ferry flights the managers leave OPEN on the tab', () => {
     const said = last(f, PILOT);
     assert.match(said, /Ferry flights\*\* for \*\*Test Air\*\*/);
     assert.ok(said.includes(REVENUE_FIRST));
-    assert.match(said, /\*\*1\.\*\* EGLL → LSZH · A320 · 340 nm\n\*\*2\.\*\* LFPG → EGLL · B738\n/, 'a name, a route of several legs and a flown row are not offered');
+    assert.match(said, /\*\*1\.\*\* EGLL → LSZH · A320 · 340 nm · 48 hours from when you take it\n\*\*2\.\*\* LFPG → EGLL · B738 · 48 hours from when you take it\n/, 'a name, a route of several legs and a flown row are not offered');
     assert.doesNotMatch(said, /\*\*3\./);
     assert.match(said, /Reply with the number of the one you want to fly, or say `new`/);
     assert.equal(f.desk.hasDraft(PILOT), true);
@@ -925,7 +925,7 @@ describe('ferry flights the managers leave OPEN on the tab', () => {
     const taken = ferry();
     assert.deepEqual([taken.status, taken.decidedBy, taken.dep, taken.arr, taken.aircraft, taken.tail, taken.serial, taken.deadline], ['approved', 'sheet', 'EGLL', 'LSZH', 'A320', 'G-AAAA', 11, w.h.clock.now + FERRY_WINDOW_MS]);
     assert.deepEqual(w.sheet.row(2), { Pilot: 'Alex', Route: 'EGLL-LSZH', Aircraft: 'A320', Distance: '340' }, 'only the name changed');
-    assert.match(last(f, PILOT), /is yours: your name is on its row of the Ferry Flights tab\. Fly it and land by <t:\d+:f> \(48 hours from now\)/);
+    assert.match(last(f, PILOT), /is yours: your name is on its row of the Ferry Flights tab\. Fly it and land by <t:\d+:F> \(48 hours from now\)/);
     assert.ok(last(f, PILOT).includes(REVENUE_FIRST));
     assert.equal(f.posts.length, 0, 'a manager put it there, so no approval is asked');
     assert.equal(f.desk.hasDraft(PILOT), false);
@@ -1001,7 +1001,7 @@ describe('ferry flights the managers leave OPEN on the tab', () => {
   it('puts OPEN back when a manager removes it, and when it lapses unflown', async () => {
     await start();
     await say('1');
-    assert.equal(await f.desk.withdraw(f.ctx, ferry(), { id: MANAGER, name: 'Sam' }), true);
+    assert.equal(await f.desk.withdraw(f.ctx, ferry(), { id: MANAGER, name: 'Sam' }), 'reopened');
     assert.equal(w.sheet.row(2).Pilot, 'OPEN');
     assert.match(last(f, PILOT), /removed by your airline's management[\s\S]*it is OPEN on the sheet again/);
     await start();
@@ -1029,6 +1029,191 @@ describe('ferry flights the managers leave OPEN on the tab', () => {
     await start();
     await say('1');
     assert.equal(ferry().decidedBy, 'sheet');
-    await assert.rejects(w.service.claim(panelOf(w), { discordId: PILOT, username: 'alex', fshubId: 1001, pilotName: 'Alex', open: { row: 3, dep: 'EGLL', arr: 'LSZH', aircraft: 'A320', tail: null, nm: null }, aircraft: 'A320', tail: null, serial: null }), /already have a ferry open from EGLL to LSZH/);
+    await assert.rejects(w.service.claim(panelOf(w), { discordId: PILOT, username: 'alex', fshubId: 1001, pilotName: 'Alex', open: { row: 3, dep: 'EGLL', arr: 'LSZH', aircraft: 'A320', tail: null, nm: null, landBy: null }, aircraft: 'A320', tail: null, serial: null }), /already have a ferry open from EGLL to LSZH/);
+  });
+});
+
+describe('times on the tab and from managers', () => {
+  it('writes a time out in full, as the tab shows a time limit', () => {
+    assert.equal(fullUtc(Date.UTC(2026, 11, 1, 22, 0)), 'Tuesday 1st December 2026 22:00z');
+    const day = (d: number) => fullUtc(Date.UTC(2026, 0, d, 9, 5)).split(' ')[1];
+    assert.deepEqual([1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 24, 31].map(day), ['1st', '2nd', '3rd', '4th', '11th', '12th', '13th', '21st', '22nd', '23rd', '24th', '31st']);
+    assert.equal(fullUtc(Date.UTC(2026, 11, 1, 9, 5)), 'Tuesday 1st December 2026 09:05z');
+  });
+
+  it('reads a time limit however it is written on the tab, and nothing else', () => {
+    const want = Date.UTC(2026, 11, 1, 22, 0);
+    for (const text of ['Tuesday 1st December 2026 22:00z', '1 December 2026 22:00', 'Tue, 1 Dec 2026 22:00 UTC', '2026-12-01 22:00', '2026-12-01T22:00:00Z', '12/1/2026 22:00', '12/1/2026 22:00:00']) assert.equal(parseLandBy(text), want, text);
+    assert.equal(parseLandBy('2026-12-01'), Date.UTC(2026, 11, 1, 23, 59), 'a date alone is the end of that day');
+    for (const text of ['', 'soon', '2026-02-30 10:00', '2026-12-01 25:00', '32 December 2026 10:00']) assert.equal(parseLandBy(text), null, text);
+  });
+
+  it('takes a length of time from a manager as well as a time in UTC', () => {
+    const now = Date.UTC(2026, 10, 11, 10, 0);
+    const at = (text: string) => (parseDeadline(text, now) as { at: number }).at;
+    assert.equal(at('48h'), now + 48 * HOUR);
+    assert.equal(at('3d'), now + 72 * HOUR);
+    assert.equal(at('2 days 6 hours'), now + 54 * HOUR);
+    assert.equal(at('in 36 hours'), now + 36 * HOUR);
+    assert.equal(at('1d12h'), now + 36 * HOUR);
+    assert.ok('error' in parseDeadline('0h', now), 'now is not ahead');
+    assert.match((parseDeadline('31d', now) as { error: string }).error, /more than 30 days away/);
+    assert.match((parseDeadline('soon', now) as { error: string }).error, /or how long from now like `48h` or `3d`/);
+  });
+
+  it('knows the manager\'s words', () => {
+    for (const t of ['add ferry', 'Add Ferry', '/add ferry', 'add ferry flight', 'add ferry?']) assert.match(t, ADD_FERRY_REQUEST);
+    for (const t of ['ferry', 'add ferrys', 'please add ferry']) assert.doesNotMatch(t, ADD_FERRY_REQUEST);
+  });
+});
+
+describe('a manager adds a ferry flight with add ferry', () => {
+  let w: World;
+  let f: Fakes;
+  const manager = (text: string) => f.desk.reply(f.ctx, dm(f, MANAGER), text);
+  const pilot = (text: string) => f.desk.reply(f.ctx, dm(f, PILOT), text);
+  const add = () => f.desk.addCommand(f.ctx, dm(f, MANAGER));
+  const grid = () => w.sheet.grids.get('7')!;
+
+  beforeEach(async () => {
+    w = await world();
+    f = discord(w);
+    w.h.store.saveRoleAccess({ guildId: w.h.panel.guildId, roleId: ROLE, channelId: CHANNEL, panelIds: [w.h.panel.id], tasks: ['ferry'], now: T0 });
+  });
+  afterEach(() => w.h.close());
+
+  it('asks for the route, the type and the time limit, shows the time back in the manager\'s own, and writes the row once told yes', async () => {
+    await add();
+    assert.match(last(f, MANAGER), /Add a ferry flight\*\* for \*\*Test Air\*\*[\s\S]*departure airport/);
+    for (const t of ['EGLL', 'LSZH', 'A320']) await manager(t);
+    assert.match(last(f, MANAGER), /By when must it be \*\*landed\*\*\? Give a date and time in UTC \(Zulu\) like `\d{4}-\d\d-\d\d \d\d:\d\d`, or how long from now like `48h` or `3d`/);
+    await manager('3d');
+    const at = Math.floor((w.h.clock.now + 72 * HOUR) / 1000);
+    assert.match(last(f, MANAGER), new RegExp(`To be landed by \\*\\*<t:${at}:F>\\*\\* \\(<t:${at}:R>\\), in your own time\\. Reply \`yes\` to add it`));
+    assert.equal(w.sheet.row(2).Pilot, undefined, 'nothing is written before yes');
+    await manager('yes');
+    const nm = await w.service.distance('EGLL', 'LSZH');
+    assert.deepEqual(w.sheet.row(2), { Pilot: 'OPEN', Route: 'EGLL-LSZH', Distance: String(nm), Aircraft: 'A320', 'Tail Number': 'G-AAAA', 'Land By': fullUtc(w.h.clock.now + 72 * HOUR) });
+    assert.match(last(f, MANAGER), new RegExp(`✅ Added \\*\\*EGLL → LSZH\\*\\* in the \\*\\*A320 G-AAAA\\*\\*.*until <t:${at}:F> \\(<t:${at}:R>\\)`));
+    assert.equal(f.desk.hasDraft(MANAGER), false);
+    assert.equal(w.h.store.listFerries(w.h.panel.id, ['pending', 'approved']).length, 0, 'nobody holds it yet');
+  });
+
+  it('lets the manager change the time before saying yes, and says what is wrong with one it cannot use', async () => {
+    await add();
+    for (const t of ['EGLL', 'LSZH', 'A320']) await manager(t);
+    await manager('tomorrow');
+    assert.match(last(f, MANAGER), /couldn't read `tomorrow` as a time/);
+    await manager('2d');
+    await manager('4d');
+    const at = Math.floor((w.h.clock.now + 96 * HOUR) / 1000);
+    assert.match(last(f, MANAGER), new RegExp(`<t:${at}:F>`));
+    await manager('yes');
+    assert.equal(w.sheet.row(2)['Land By'], fullUtc(w.h.clock.now + 96 * HOUR));
+  });
+
+  it('gives up after three times that cannot be read, and on cancel, and writes nothing', async () => {
+    await add();
+    for (const t of ['EGLL', 'LSZH', 'A320', 'x', 'y', 'z']) await manager(t);
+    assert.match(last(f, MANAGER), /I've closed this, and nothing was added\. Send `add ferry` to start again\./);
+    await add();
+    await manager('EGLL');
+    await manager('cancel');
+    assert.match(last(f, MANAGER), /Okay, cancelled\. Nothing was added\./);
+    assert.equal(w.sheet.row(2).Pilot, undefined);
+  });
+
+  it('asks which aircraft when two are at the airport, and `any` leaves that to the pilot', async () => {
+    w.fleet = [aircraft(11, 'G-AAAA', 'A320', 'EGLL'), aircraft(14, 'G-DDDD', 'A320', 'EGLL')];
+    await add();
+    for (const t of ['EGLL', 'LSZH', 'A320']) await manager(t);
+    assert.match(last(f, MANAGER), /There are 2 of those at \*\*EGLL\*\*\. Which one is to be moved\?[\s\S]*or `any` to leave the choice to the pilot/);
+    await manager('G-DDDD');
+    await manager('48h');
+    await manager('yes');
+    assert.equal(w.sheet.row(2)['Tail Number'], 'G-DDDD');
+    await add();
+    for (const t of ['EGLL', 'LFPG', 'A320', 'any', '48h', 'yes']) await manager(t);
+    assert.deepEqual([w.sheet.row(3)['Tail Number'], w.sheet.row(3).Pilot, w.sheet.row(3).Route], [undefined, 'OPEN', 'EGLL-LFPG']);
+  });
+
+  it('is for managers only, and for an airline that takes ferry flights', async () => {
+    await f.desk.addCommand(f.ctx, dm(f, OTHER));
+    assert.match(last(f, OTHER), /You can't add ferry flights for any airline here\. It needs \*\*Approve ferry flights\*\*/);
+    await add();
+    await manager('EGLL');
+    await manager('LSZH');
+    await manager('C172');
+    assert.match(last(f, MANAGER), /has no C172/);
+  });
+
+  it('is offered to a pilot with its time limit in the pilot\'s own time, and the pilot has until then', async () => {
+    await add();
+    for (const t of ['EGLL', 'LSZH', 'A320', '3d', 'yes']) await manager(t);
+    const at = Math.floor((w.h.clock.now + 72 * HOUR) / 1000);
+    await f.desk.command(f.ctx, dm(f, PILOT), '');
+    assert.match(last(f, PILOT), new RegExp(`\\*\\*1\\.\\*\\* EGLL → LSZH · A320 G-AAAA · \\d+ nm · land by <t:${at}:F>`));
+    await pilot('1');
+    assert.match(last(f, PILOT), new RegExp(`Fly it and land by <t:${at}:F>\\.`));
+    assert.doesNotMatch(last(f, PILOT), /hours from now/);
+    const taken = w.h.store.listFerries(w.h.panel.id, ['approved'])[0]!;
+    assert.deepEqual([taken.deadline, taken.decidedBy, w.sheet.row(2).Pilot, w.sheet.row(2)['Land By']], [w.h.clock.now + 72 * HOUR, 'sheet', 'Alex', fullUtc(w.h.clock.now + 72 * HOUR)]);
+  });
+
+  it('is no longer offered, or taken, once its time has run out', async () => {
+    await add();
+    for (const t of ['EGLL', 'LSZH', 'A320', '2h', 'yes']) await manager(t);
+    await f.desk.command(f.ctx, dm(f, PILOT), '');
+    const stale = await w.service.openFerries(panelOf(w));
+    assert.equal(stale!.length, 1);
+    w.h.clock.now += 3 * HOUR;
+    assert.deepEqual(await w.service.openFerries(panelOf(w)), []);
+    await pilot('1');
+    assert.match(last(f, PILOT), /time has already run out|Somebody else|no longer on the sheet|not one of the numbers/);
+    await assert.rejects(w.service.claim(panelOf(w), { discordId: PILOT, username: 'alex', fshubId: 1001, pilotName: 'Alex', open: stale![0]!, aircraft: 'A320', tail: null, serial: null }), /time has already run out/);
+    assert.equal(w.sheet.row(2).Pilot, 'OPEN', 'and the row is left for a manager');
+  });
+
+  it('goes back to OPEN when given back with time left, and comes off the sheet once the time has run out', async () => {
+    await add();
+    for (const t of ['EGLL', 'LSZH', 'A320', '10h', 'yes']) await manager(t);
+    await f.desk.command(f.ctx, dm(f, PILOT), '');
+    await pilot('1');
+    await f.desk.command(f.ctx, dm(f, PILOT), 'cancel');
+    assert.match(last(f, PILOT), /It is OPEN on the sheet again/);
+    assert.deepEqual([w.sheet.row(2).Pilot, w.sheet.row(2)['Land By'] !== undefined], ['OPEN', true]);
+    await f.desk.command(f.ctx, dm(f, PILOT), '');
+    await pilot('1');
+    w.h.clock.now += 11 * HOUR;
+    await f.desk.command(f.ctx, dm(f, PILOT), 'cancel');
+    assert.match(last(f, PILOT), /Cancelled your ferry EGLL → LSZH, and taken it off the sheet/);
+    assert.deepEqual(w.sheet.row(2), {}, 'its time had gone, so there is nothing to leave open');
+  });
+
+  it('is taken off the sheet, not reopened, when it is not flown by its time', async () => {
+    await add();
+    for (const t of ['EGLL', 'LSZH', 'A320', '10h', 'yes']) await manager(t);
+    await f.desk.command(f.ctx, dm(f, PILOT), '');
+    await pilot('1');
+    w.h.clock.now += 12 * HOUR;
+    w.h.store.updatePanel(w.h.panel.id, { fshubFlightsAt: w.h.clock.now, fshubFlightsNote: null });
+    await w.service.run();
+    assert.equal(w.h.store.listFerries(w.h.panel.id, ['expired']).length, 1);
+    assert.deepEqual(w.sheet.row(2), {});
+    assert.match(w.told.at(-1)!.text, /was not flown by <t:\d+:F>, so it has been dropped and taken off the sheet/);
+  });
+
+  it('puts FsHub\'s distance where it wrote the estimate, once flown', async () => {
+    await add();
+    for (const t of ['EGLL', 'LSZH', 'A320', '3d', 'yes']) await manager(t);
+    assert.notEqual(w.sheet.row(2).Distance, '188');
+    await f.desk.command(f.ctx, dm(f, PILOT), '');
+    await pilot('1');
+    w.h.clock.now += 5 * HOUR;
+    flown(w);
+    w.books = inBook(11, 'G-AAAA');
+    await w.service.run();
+    const row = w.sheet.row(2);
+    assert.deepEqual([row.Pilot, row.Distance, row['Flight Completed'], row['Pilot Pay'], row['Land By'] !== undefined], ['Alex', '188', 'TRUE', '2000', true]);
   });
 });

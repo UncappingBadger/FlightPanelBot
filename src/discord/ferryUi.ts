@@ -1,10 +1,12 @@
 /**
- * The Discord side of ferry flights: the `ferry` conversation in a direct message, the approval a manager is asked for (in the channel ticked for
- * "Approve ferry flights", or to the server's owner in a direct message), and its Approve and Deny buttons. The rules are in services/ferry.ts.
+ * The Discord side of ferry flights: the `ferry` conversation in a direct message, the `add ferry` conversation a manager has to put a ferry flight on the
+ * tab for any pilot to take, the approval a manager is asked for (in the channel ticked for "Approve ferry flights", or to the server's owner in a direct
+ * message), and its Approve and Deny buttons. The rules are in services/ferry.ts. Times said to people are Discord timestamps, which each reader sees in
+ * their own timezone, in full (`Tuesday, 1 December 2026 22:00`).
  */
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, ModalBuilder, PermissionFlagsBits, TextInputBuilder, TextInputStyle, type ButtonInteraction, type Client, type Message, type ModalSubmitInteraction } from 'discord.js';
 import type { Ferry, Panel } from '../db/store.js';
-import { FERRY_HOURS, FERRY_MAX_DAYS, FERRY_MAX_MS, FERRY_WINDOW_MS, FerryError, ferryAircraftText, ferryRoute, isFromSheet, type FerryAircraft, type FerryService, type OpenFerry } from '../services/ferry.js';
+import { FERRY_HOURS, FERRY_MAX_DAYS, FERRY_MAX_MS, FERRY_WINDOW_MS, FerryError, ferryAircraftText, ferryRoute, type FerryAircraft, type FerryService, type OpenFerry } from '../services/ferry.js';
 import { pilotPay } from '../services/pilotPay.js';
 import { trustedFshubId } from '../services/autoComplete.js';
 import { sheetNameOf } from '../services/pilotNames.js';
@@ -19,6 +21,8 @@ import { noPings } from './ui.js';
 
 /** `ferry`, `ferry cancel`, `ferry cancel EGLL-LSZH`. */
 export const FERRY_REQUEST = /^\/?ferry(?:\s+(.*))?$/is;
+/** A manager's `add ferry`. */
+export const ADD_FERRY_REQUEST = /^\/?add\s+ferry(?:\s+flight)?\s*[?!.]*$/i;
 /** How long a ferry conversation stays open. */
 const DRAFT_MS = 10 * 60_000;
 const MAX_TRIES = 3;
@@ -32,7 +36,9 @@ export const REVENUE_FIRST = '📌 **Revenue flights come first.** All revenue-g
 const MAX_OPEN_SHOWN = 15;
 
 interface Draft {
-  step: 'panel' | 'open' | 'dep' | 'arr' | 'aircraft' | 'tail';
+  step: 'panel' | 'open' | 'dep' | 'arr' | 'aircraft' | 'tail' | 'until' | 'confirm';
+  /** 'add': a manager adding a ferry flight for pilots to take (`add ferry`); otherwise a pilot asking for or taking one. */
+  mode?: 'add';
   panels: number[];
   panelId?: number;
   dep?: string;
@@ -43,6 +49,9 @@ interface Draft {
   /** The open ferry flight the pilot chose to fly (rather than asking for one of their own). */
   claim?: OpenFerry;
   choices?: FerryAircraft[];
+  /** When adding: the tail number chosen (null: any, left to the pilot), and the time it has to be landed by. */
+  tail?: string | null;
+  until?: number;
   displayName: string | null;
   expiresAt: number;
   tries: number;
@@ -53,22 +62,39 @@ const money = (n: number) => `$${n.toLocaleString('en-US')}`;
 /** `2026-12-03 18:00`: a time in UTC, as a manager is asked to write the time a ferry has to be landed by. */
 export const utcText = (t: number): string => new Date(t).toISOString().slice(0, 16).replace('T', ' ');
 
-/** The time a manager typed to land a ferry by (UTC; a date alone means the end of that day), or why it can't be used. */
+const HOUR_MS = 3_600_000;
+
+/** `48h`, `3d`, `2 days 6 hours`, `in 36 hours`: a length of time, in milliseconds. */
+function parseLength(text: string): number | null {
+  const m = /^(?:in\s+)?(\d+(?:\.\d+)?)\s*(d|days?|h|hrs?|hours?)(?:\s*(?:and\s+)?(\d+(?:\.\d+)?)\s*(h|hrs?|hours?))?$/i.exec(text.trim());
+  if (!m) return null;
+  const part = (n: string, unit: string) => Number(n) * (unit.toLowerCase().startsWith('d') ? 24 * HOUR_MS : HOUR_MS);
+  return part(m[1]!, m[2]!) + (m[3] === undefined ? 0 : part(m[3], m[4]!));
+}
+
+/**
+ * The time a manager gave to land a ferry by: a date and time in UTC (a date alone means the end of that day), or how long from now (`48h`, `3d`). Or why it
+ * can't be used. The bot can't know a manager's timezone, so it is shown back to them in their own.
+ */
 export function parseDeadline(text: string, now: number): { at: number } | { error: string } {
   const shown = truncate(text.trim(), 30).replace(/`/g, "'");
   const example = utcText(now + FERRY_WINDOW_MS);
-  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T]+(\d{1,2}):(\d{2}))?\s*(?:z|utc|gmt)?$/i.exec(text.trim());
-  if (!m) return { error: `I couldn't read \`${shown}\` as a date and time. Press **Approve** again and write it like \`${example}\`, in UTC (Zulu). Nothing was changed.` };
-  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
-  const h = m[4] === undefined ? 23 : Number(m[4]);
-  const mi = m[5] === undefined ? 59 : Number(m[5]);
-  const at = Date.UTC(y, mo - 1, d, h, mi);
-  const back = new Date(at);
-  if (h > 23 || mi > 59 || back.getUTCFullYear() !== y || back.getUTCMonth() !== mo - 1 || back.getUTCDate() !== d) {
-    return { error: `\`${shown}\` is not a real date and time. Press **Approve** again and write it like \`${example}\`, in UTC (Zulu). Nothing was changed.` };
+  const how = `Write a date and time in UTC (Zulu) like \`${example}\`, or how long from now like \`48h\` or \`3d\`.`;
+  const length = parseLength(text);
+  let at: number;
+  if (length !== null) at = Math.ceil((now + length) / 60_000) * 60_000;
+  else {
+    const m = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T]+(\d{1,2}):(\d{2}))?\s*(?:z|utc|gmt)?$/i.exec(text.trim());
+    if (!m) return { error: `I couldn't read \`${shown}\` as a time. ${how}` };
+    const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+    const h = m[4] === undefined ? 23 : Number(m[4]);
+    const mi = m[5] === undefined ? 59 : Number(m[5]);
+    at = Date.UTC(y, mo - 1, d, h, mi);
+    const back = new Date(at);
+    if (h > 23 || mi > 59 || back.getUTCFullYear() !== y || back.getUTCMonth() !== mo - 1 || back.getUTCDate() !== d) return { error: `\`${shown}\` is not a real date and time. ${how}` };
   }
-  if (at <= now) return { error: `\`${shown}\` has already passed. Press **Approve** again and give a time ahead, in UTC (Zulu). Nothing was changed.` };
-  if (at > now + FERRY_MAX_MS) return { error: `\`${shown}\` is more than ${FERRY_MAX_DAYS} days away. Press **Approve** again and give an earlier time. Nothing was changed.` };
+  if (at <= now) return { error: `\`${shown}\` has already passed. Give a time ahead.` };
+  if (at > now + FERRY_MAX_MS) return { error: `\`${shown}\` is more than ${FERRY_MAX_DAYS} days away. Give an earlier time.` };
   return { at };
 }
 const say = async (user: Message['author'], content: string) => void (await user.send({ content, allowedMentions: noPings }));
@@ -89,6 +115,69 @@ export class FerryDesk {
     if (draft && draft.expiresAt > this.now()) return true;
     this.drafts.delete(discordId);
     return false;
+  }
+
+  /**
+   * `add ferry`, from a manager: put a ferry flight on the airline's Ferry Flights tab for any pilot to take. The bot asks for the route, the aircraft and
+   * the time it has to be landed by. It takes **Approve ferry flights** for the airline (the server owner and admins always may).
+   */
+  async addCommand(ctx: BotContext, message: Message): Promise<void> {
+    const user = message.author;
+    this.drafts.delete(user.id);
+    ctx.store.deleteSession(user.id);
+    const mine: Panel[] = [];
+    let problem = false;
+    for (const panel of ctx.store.listAllPanels()) {
+      if (this.service.unavailable(panel) !== null) continue;
+      const who = await this.standing(panel, user.id);
+      if (!who || !mayDo(ctx.store, panel.guildId, who, 'ferry', panel.id)) continue;
+      try {
+        if ((await this.service.ferryTab(panel)) !== null) mine.push(panel);
+      } catch (e) {
+        problem = true;
+        ctx.log.warn(`Could not look for the Ferry Flights tab of ${panel.airlineName}`, e);
+      }
+    }
+    if (mine.length === 0) {
+      return say(user, problem ? "I couldn't read your airline's sheet just now. Try `add ferry` again in a minute." : "You can't add ferry flights for any airline here. It needs **Approve ferry flights** ticked for one of your roles (the server owner and admins can always), a **Ferry Flights** tab in the airline's sheet, and the bot writing to the sheet.");
+    }
+    const draft: Draft = { mode: 'add', step: 'dep', panels: mine.map((p) => p.id), displayName: null, expiresAt: this.now() + DRAFT_MS, tries: 0 };
+    if (mine.length > 1) {
+      draft.step = 'panel';
+      this.drafts.set(user.id, draft);
+      return say(user, `Which airline is this ferry for? Reply with the number.\n${mine.map((p, i) => `**${i + 1}.** ${plainText(p.airlineName)}`).join('\n')}\nSay \`cancel\` to stop.`);
+    }
+    draft.panelId = mine[0]!.id;
+    this.drafts.set(user.id, draft);
+    return say(user, `➕ **Add a ferry flight** for **${plainText(mine[0]!.airlineName)}**. It goes on the Ferry Flights tab as OPEN, and pilots who send \`ferry\` are offered it. What is the **departure airport**? Send its ICAO code, like \`EGLL\`. Say \`cancel\` to stop.`);
+  }
+
+  /** The time limit of the ferry being added is wanted. */
+  private async askUntil(user: Message['author'], draft: Draft, note: string | null): Promise<void> {
+    draft.step = 'until';
+    draft.tries = 0;
+    return say(user, `${note ? `⚠️ ${note}\n` : ''}By when must it be **landed**? Give a date and time in UTC (Zulu) like \`${utcText(this.now() + FERRY_WINDOW_MS)}\`, or how long from now like \`48h\` or \`3d\`. I'll show it back in your own time before I add it.`);
+  }
+
+  /** The manager said yes: write the ferry flight on the tab. */
+  private async finishAdd(ctx: BotContext, user: Message['author'], draft: Draft, panel: Panel): Promise<void> {
+    this.drafts.delete(user.id);
+    // Asked again: the task may have been taken away since the conversation began.
+    const who = await this.standing(panel, user.id);
+    if (!who || !mayDo(ctx.store, panel.guildId, who, 'ferry', panel.id)) return say(user, "You can't add ferry flights for this airline any more. Nothing was added.");
+    let added: { row: number; nm: number | null };
+    try {
+      added = await this.service.addOpen(panel, { dep: draft.dep as string, arr: draft.arr as string, aircraft: draft.aircraft as string, tail: draft.tail ?? null, until: draft.until as number });
+    } catch (e) {
+      if (e instanceof FerryError) return say(user, e.message);
+      throw e;
+    }
+    const at = Math.floor((draft.until as number) / 1000);
+    const what = plainText([draft.aircraft, draft.tail].filter(Boolean).join(' '));
+    await say(
+      user,
+      `✅ Added **${draft.dep} → ${draft.arr}** in the **${what}**${added.nm === null ? '' : `, about ${added.nm.toLocaleString('en-US')} nm`}. It is on the Ferry Flights tab with OPEN where the pilot's name goes, and its time limit in **Land By**. Pilots who send \`ferry\` are offered it until <t:${at}:F> (<t:${at}:R>), and whoever takes it must land by then. To take it back, delete its row on the sheet.`,
+    );
   }
 
   /** `ferry …` was sent. */
@@ -139,7 +228,10 @@ export class FerryDesk {
       draft.step = 'open';
       draft.open = open.slice(0, MAX_OPEN_SHOWN);
       this.drafts.set(user.id, draft);
-      const lines = draft.open.map((f, i) => `**${i + 1}.** ${f.dep} → ${f.arr}${f.aircraft || f.tail ? ` · ${plainText([f.aircraft, f.tail].filter(Boolean).join(' '))}` : ''}${f.nm === null ? '' : ` · ${Math.round(f.nm).toLocaleString('en-US')} nm`}`);
+      const lines = draft.open.map(
+        (f, i) =>
+          `**${i + 1}.** ${f.dep} → ${f.arr}${f.aircraft || f.tail ? ` · ${plainText([f.aircraft, f.tail].filter(Boolean).join(' '))}` : ''}${f.nm === null ? '' : ` · ${Math.round(f.nm).toLocaleString('en-US')} nm`} · ${f.landBy === null ? `${FERRY_HOURS} hours from when you take it` : `land by <t:${Math.floor(f.landBy / 1000)}:F>`}`,
+      );
       return say(
         user,
         [
@@ -164,16 +256,17 @@ export class FerryDesk {
     const user = message.author;
     const draft = this.drafts.get(user.id);
     if (!draft) return;
+    const adding = draft.mode === 'add';
     if (CANCEL.has(text.toLowerCase())) {
       this.drafts.delete(user.id);
-      return say(user, 'Okay, cancelled. Nothing was logged. Send `ferry` whenever you want to start again.');
+      return say(user, adding ? 'Okay, cancelled. Nothing was added. Send `add ferry` whenever you want to start again.' : 'Okay, cancelled. Nothing was logged. Send `ferry` whenever you want to start again.');
     }
     draft.expiresAt = this.now() + DRAFT_MS;
     const again = async (why: string) => {
       draft.tries++;
       if (draft.tries >= MAX_TRIES) {
         this.drafts.delete(user.id);
-        return say(user, `${why} I've closed this, and nothing was logged. Send \`ferry\` to start again.`);
+        return say(user, adding ? `${why} I've closed this, and nothing was added. Send \`add ferry\` to start again.` : `${why} I've closed this, and nothing was logged. Send \`ferry\` to start again.`);
       }
       return say(user, `${why} Try again, or say \`cancel\`.`);
     };
@@ -187,6 +280,11 @@ export class FerryDesk {
       const panelId = draft.panels[Number(word) - 1];
       const panel = panelId === undefined ? null : ctx.store.getPanel(panelId);
       if (!panel) return again('That is not one of the numbers.');
+      if (adding) {
+        draft.panelId = panel.id;
+        next('dep');
+        return say(user, 'What is the **departure airport**? Send its ICAO code, like `EGLL`.');
+      }
       return this.begin(ctx, user, draft, panel);
     }
 
@@ -239,11 +337,30 @@ export class FerryDesk {
       return this.aircraftStep(ctx, user, draft, panel, type, again);
     }
 
+    // The time limit of a ferry being added, and the manager's yes once it has been shown back to them in their own time.
+    if (draft.step === 'until' || draft.step === 'confirm') {
+      if (draft.step === 'confirm' && /^(Y|YES|OK|CONFIRM|ADD|SURE)$/.test(word)) return this.finishAdd(ctx, user, draft, panel);
+      const when = parseDeadline(text, this.now());
+      if ('error' in when) return again(when.error);
+      draft.until = when.at;
+      next('confirm');
+      const at = Math.floor(when.at / 1000);
+      return say(user, `To be landed by **<t:${at}:F>** (<t:${at}:R>), in your own time. Reply \`yes\` to add it, or send a different time.`);
+    }
+
     // The tail number, of several of the type at the airport.
     const choices = draft.choices ?? [];
     const bare = (t: string) => t.replace(/[^A-Z0-9]/g, '');
+    if (adding && word === 'ANY') {
+      draft.tail = null;
+      return this.askUntil(user, draft, null);
+    }
     const chosen = /^\d{1,2}$/.test(word) ? choices[Number(word) - 1] : choices.find((a) => bare(a.tail) === bare(word));
     if (!chosen) return again('That is not one of the aircraft listed.');
+    if (adding) {
+      draft.tail = chosen.tail;
+      return this.askUntil(user, draft, null);
+    }
     return this.finish(ctx, user, draft, panel, chosen, null);
   }
 
@@ -255,6 +372,18 @@ export class FerryDesk {
     const found = await this.service.aircraftAt(panel, type, draft.dep as string);
     if (found && !found.inFleet) return refuse(`**${plainText(panel.airlineName)}** has no ${type} (or a type that counts as one).`);
     draft.aircraft = type;
+    if (draft.mode === 'add') {
+      // A manager adding one: the aircraft may be named, or left to the pilot who takes it.
+      if (found && found.here.length > 1) {
+        draft.choices = found.here;
+        draft.step = 'tail';
+        draft.tries = 0;
+        return say(user, `There are ${found.here.length} of those at **${draft.dep}**. Which one is to be moved? Reply with the number or the tail number, or \`any\` to leave the choice to the pilot.\n${found.here.map((a, i) => `**${i + 1}.** ${a.tail} (${a.type})`).join('\n')}`);
+      }
+      const only = found?.here[0] ?? null;
+      draft.tail = only?.tail ?? null;
+      return this.askUntil(user, draft, found === null ? "I couldn't read the airline's aircraft, so I can't tell which one is at the airport." : only ? null : `Aeroconomy shows no ${type} of yours at ${draft.dep}.`);
+    }
     const named = draft.claim?.tail ?? null;
     if (named) {
       const aircraft = await this.service.aircraftNamed(panel, named);
@@ -289,10 +418,10 @@ export class FerryDesk {
         if (e instanceof FerryError) return say(user, e.message);
         throw e;
       }
-      const until = `<t:${Math.floor((ferry.deadline as number) / 1000)}:f>`;
+      const until = `<t:${Math.floor((ferry.deadline as number) / 1000)}:F>`;
       return say(
         user,
-        `✅ **${ferryRoute(ferry)}** in the **${plainText(ferryAircraftText(ferry))}** is yours: your name is on its row of the Ferry Flights tab. Fly it and land by ${until} (${FERRY_HOURS} hours from now). I'll tick it once FsHub shows it${ferry.tail ? `, flown in ${plainText(ferry.tail)}` : ''}. Send \`ferry cancel ${ferry.dep}-${ferry.arr}\` to give it back.${note ? `\n⚠️ ${note}` : ''}\n${REVENUE_FIRST}`,
+        `✅ **${ferryRoute(ferry)}** in the **${plainText(ferryAircraftText(ferry))}** is yours: your name is on its row of the Ferry Flights tab. Fly it and land by ${until}${draft.claim.landBy === null ? ` (${FERRY_HOURS} hours from now)` : ''}. I'll tick it once FsHub shows it${ferry.tail ? `, flown in ${plainText(ferry.tail)}` : ''}. Send \`ferry cancel ${ferry.dep}-${ferry.arr}\` to give it back.${note ? `\n⚠️ ${note}` : ''}\n${REVENUE_FIRST}`,
       );
     }
     try {
@@ -317,24 +446,27 @@ export class FerryDesk {
     const matches = wanted ? open.filter((f) => f.dep === wanted[0] && (wanted[1] === undefined || f.arr === wanted[1])) : open;
     if (matches.length !== 1) return say(user, `Which one? Send one of these:\n${open.map((f) => `\`ferry cancel ${f.dep}-${f.arr}\` (${f.status === 'pending' ? 'waiting for approval' : 'approved'})`).join('\n')}`);
     const ferry = matches[0]!;
-    if (!(await this.withdraw(ctx, ferry))) return say(user, 'That ferry is no longer open.');
-    return say(user, isFromSheet(ferry) ? `Gave back the ferry ${ferryRoute(ferry)}. It is OPEN on the sheet again for another pilot.` : `Cancelled your ferry ${ferryRoute(ferry)}, and taken it off the sheet.`);
+    const outcome = await this.withdraw(ctx, ferry);
+    if (!outcome) return say(user, 'That ferry is no longer open.');
+    return say(user, outcome === 'reopened' ? `Gave back the ferry ${ferryRoute(ferry)}. It is OPEN on the sheet again for another pilot.` : `Cancelled your ferry ${ferryRoute(ferry)}, and taken it off the sheet.`);
   }
 
   /**
    * Take an open ferry off the books and off the sheet. By the pilot (no `manager`): where it was still waiting, the approval message says so; where it
-   * was approved, the managers are told. By a manager: the pilot is told, and the approval message says so. False when it was no longer open.
+   * was approved, the managers are told. By a manager: the pilot is told, and the approval message says so. Says whether the row went back to OPEN (a ferry
+   * taken from an open row, with time left) or came off the sheet, and false when it was no longer open.
    */
-  async withdraw(ctx: BotContext, ferry: Ferry, manager?: { id: string; name: string }): Promise<boolean> {
-    if (!(await this.service.cancel(ferry, manager?.id))) return false;
+  async withdraw(ctx: BotContext, ferry: Ferry, manager?: { id: string; name: string }): Promise<false | 'reopened' | 'cleared'> {
+    const outcome = await this.service.cancel(ferry, manager?.id);
+    if (!outcome) return false;
     const panel = ctx.store.getPanel(ferry.panelId);
+    const back = outcome === 'reopened';
     if (manager) {
-      const where = isFromSheet(ferry) ? 'It is OPEN on the sheet again.' : 'It has been taken off the sheet.';
-      await this.settle(ferry, `🚫 **Removed** by ${plainText(manager.name)}: ${ferryRoute(ferry)}, ${plainText(ferryAircraftText(ferry))}, ${plainText(ferry.pilotName)}. ${where}`);
-      await this.dm(ferry.discordId, `🚫 Your ferry **${ferryRoute(ferry)}** (${plainText(ferryAircraftText(ferry))}) was removed by your airline's management. It is not being tracked, and ${isFromSheet(ferry) ? 'it is OPEN on the sheet again' : 'it has been taken off the sheet'}.`);
+      await this.settle(ferry, `🚫 **Removed** by ${plainText(manager.name)}: ${ferryRoute(ferry)}, ${plainText(ferryAircraftText(ferry))}, ${plainText(ferry.pilotName)}. ${back ? 'It is OPEN on the sheet again.' : 'It has been taken off the sheet.'}`);
+      await this.dm(ferry.discordId, `🚫 Your ferry **${ferryRoute(ferry)}** (${plainText(ferryAircraftText(ferry))}) was removed by your airline's management. It is not being tracked, and ${back ? 'it is OPEN on the sheet again' : 'it has been taken off the sheet'}.`);
     } else if (ferry.status === 'pending') await this.settle(ferry, `🚫 Cancelled by the pilot: ${ferryRoute(ferry)} (${plainText(ferry.pilotName)}).`);
-    else if (panel) await this.toManagers(ctx, panel, isFromSheet(ferry) ? `🚫 ${plainText(ferry.pilotName)} gave back the ferry ${ferryRoute(ferry)}: it is OPEN on the sheet again.` : `🚫 ${plainText(ferry.pilotName)} cancelled the approved ferry ${ferryRoute(ferry)}.`);
-    return true;
+    else if (panel) await this.toManagers(ctx, panel, back ? `🚫 ${plainText(ferry.pilotName)} gave back the ferry ${ferryRoute(ferry)}: it is OPEN on the sheet again.` : `🚫 ${plainText(ferry.pilotName)} cancelled the approved ferry ${ferryRoute(ferry)}.`);
+    return outcome;
   }
 
   /* ------------------------------------------------------------------ the managers */
@@ -439,7 +571,7 @@ export class FerryDesk {
     }
     if (action === 'until' && interaction.isModalSubmit()) {
       const when = parseDeadline(interaction.fields.getTextInputValue('until'), this.now());
-      if ('error' in when) return said(when.error);
+      if ('error' in when) return said(`${when.error} Press **Approve** again. Nothing was changed.`);
       let approved: Ferry | null;
       try {
         approved = this.service.approve(ferry.id, interaction.user.id, when.at);
@@ -448,10 +580,10 @@ export class FerryDesk {
         throw e;
       }
       if (!approved) return already();
-      const until = `<t:${Math.floor(when.at / 1000)}:f>`;
+      const until = `<t:${Math.floor(when.at / 1000)}:F>`;
       await this.settle(approved, `✅ **Approved** by ${plainText(by)}: ${ferryRoute(approved)}, ${plainText(ferryAircraftText(approved))}, ${plainText(approved.pilotName)}. To be landed by ${until}.`);
       const told = await this.dm(approved.discordId, `✅ Your ferry **${ferryRoute(approved)}** (${plainText(ferryAircraftText(approved))}) is approved. Fly it and land by ${until}. I'll tick it once FsHub shows it.`);
-      return said(`Approved, to be landed by ${until} (${utcText(when.at)} UTC).${told ? ' The pilot has been told.' : " ⚠️ I couldn't message the pilot: please tell them."}`);
+      return said(`Approved, to be landed by ${until}.${told ? ' The pilot has been told.' : " ⚠️ I couldn't message the pilot: please tell them."}`);
     }
     if (action !== 'deny') return said('That button is out of date.');
     const denied = await this.service.deny(ferry.id, interaction.user.id);

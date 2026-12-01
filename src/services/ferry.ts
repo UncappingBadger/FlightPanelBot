@@ -10,7 +10,7 @@ import { appNow, since } from '../util/clock.js';
 import { silentLogger, type Logger } from '../util/log.js';
 import { greatCircleNm, type AirportDirectory } from './airports.js';
 import { isUnsetPay, parseMoney } from './contributions.js';
-import { isOpenFerry, matchingRows, routeKey, type FerryRow, type FerrySheet } from './ferrySheet.js';
+import { isOpenFerry, matchingRows, OPEN_MARK, parseLandBy, routeKey, type FerryRow, type FerrySheet } from './ferrySheet.js';
 import { sameAircraft } from './flightMatch.js';
 import type { FlightFacts } from './fshubDistances.js';
 import { LOGBOOK_WAIT_MS } from './landingCheck.js';
@@ -43,11 +43,11 @@ export class FerryError extends Error {
   }
 }
 
-export type FerrySheetWriter = Pick<SheetWriteBack, 'enabledFor' | 'ferryTab' | 'addFerry' | 'clearFerry' | 'completeFerry' | 'readFerries' | 'claimFerry' | 'reopenFerry'>;
+export type FerrySheetWriter = Pick<SheetWriteBack, 'enabledFor' | 'ferryTab' | 'addFerry' | 'clearFerry' | 'completeFerry' | 'readFerries' | 'claimFerry' | 'giveBackFerry'>;
 
 /**
  * `decidedBy` of a ferry a pilot took from an OPEN row of the tab: no manager approved it, because a manager put it there. Such a ferry is given
- * back to the tab as OPEN, not taken off it, when it is dropped, removed or lapses.
+ * back to the tab as OPEN, not taken off it, when it is dropped, removed or lapses, unless the row's time limit has passed.
  */
 export const FERRY_FROM_SHEET = 'sheet';
 export const isFromSheet = (f: Pick<Ferry, 'decidedBy'>): boolean => f.decidedBy === FERRY_FROM_SHEET;
@@ -63,6 +63,8 @@ export interface OpenFerry {
   tail: string | null;
   /** The distance the row gives, in nautical miles. */
   nm: number | null;
+  /** The time it has to be landed by (the row's Land By), or null when the row gives none: then the pilot has 48 hours from taking it. */
+  landBy: number | null;
 }
 
 export interface FerryAircraft {
@@ -240,19 +242,23 @@ export class FerryService {
   }
 
   /**
-   * The ferry flights a manager has left open on the tab (OPEN where the pilot's name goes): a direct flight between two airports, not yet flown. Null
-   * when the tab can't be read just now, in which case a pilot is simply asked for a ferry of their own.
+   * The ferry flights a manager has left open on the tab (OPEN where the pilot's name goes; `add ferry` writes them): a direct flight between two airports,
+   * not yet flown, and with time left on its limit when it has one. Null when the tab can't be read just now, in which case a pilot is simply asked for a
+   * ferry of their own.
    */
   async openFerries(panel: Panel): Promise<OpenFerry[] | null> {
     try {
       const gid = await this.ferryTab(panel);
       if (gid === null) return null;
       const sheet = await this.d.writeback!.readFerries(panel, gid);
+      const now = this.now();
       return sheet.rows.filter(isOpenFerry).flatMap((r) => {
         const legs = /^([A-Z]{4})-([A-Z]{4})$/.exec(r.route);
         if (!legs || legs[1] === legs[2]) return [];
+        const landBy = parseLandBy(r.landBy);
+        if (landBy !== null && landBy <= now) return [];
         const nm = Number(r.distance.replace(/nm|[,\s]/gi, ''));
-        return [{ row: r.row, dep: legs[1] as string, arr: legs[2] as string, aircraft: r.aircraft || null, tail: r.tail || null, nm: Number.isFinite(nm) && nm > 0 ? nm : null }];
+        return [{ row: r.row, dep: legs[1] as string, arr: legs[2] as string, aircraft: r.aircraft || null, tail: r.tail || null, nm: Number.isFinite(nm) && nm > 0 ? nm : null, landBy }];
       });
     } catch (e) {
       this.log.warn(`Could not look for open ferry flights of ${panel.airlineName}: ${e instanceof Error ? e.message : String(e)}`);
@@ -261,8 +267,27 @@ export class FerryService {
   }
 
   /**
+   * A manager adds a ferry flight for any pilot to take: a row with OPEN where the pilot's name goes, the route, the aircraft, the straight-line distance and
+   * the time it has to be landed by (`until`, in the row's Land By cell, which the bot adds to the tab when it has none).
+   */
+  async addOpen(panel: Panel, entry: { dep: string; arr: string; aircraft: string; tail: string | null; until: number }): Promise<{ row: number; nm: number | null }> {
+    const now = this.now();
+    if (entry.until <= now) throw new FerryError('That time has already passed.');
+    if (entry.until > now + FERRY_MAX_MS) throw new FerryError(`That is more than ${FERRY_MAX_DAYS} days away.`);
+    const gid = await this.ferryTab(panel);
+    if (gid === null) throw new FerryError("Your airline's sheet has no **Ferry Flights** tab I can write to.");
+    const nm = await this.distance(entry.dep, entry.arr).catch(() => null);
+    try {
+      const { row } = await this.d.writeback!.addFerry(panel, gid, { pilot: OPEN_MARK, route: `${entry.dep}-${entry.arr}`, aircraft: entry.aircraft, tail: entry.tail, nm, landBy: entry.until });
+      return { row, nm };
+    } catch (e) {
+      throw new FerryError(`I couldn't write it into the sheet (${e instanceof Error ? e.message : 'something went wrong'}), so nothing was added. Please try again.`);
+    }
+  }
+
+  /**
    * A pilot takes a ferry flight a manager left open: their name goes on its row in place of OPEN, and it is theirs to fly at once (a manager put it there,
-   * so nobody is asked), for the same 48 hours as is suggested to a manager. Refused when somebody else got there first.
+   * so nobody is asked), until the time the row gives, or for 48 hours when it gives none. Refused when somebody else got there first.
    */
   async claim(panel: Panel, entry: { discordId: string; username: string; fshubId: number; pilotName: string; open: OpenFerry; aircraft: string; tail: string | null; serial: number | null }): Promise<Ferry> {
     const { open } = entry;
@@ -273,6 +298,8 @@ export class FerryService {
     const gid = await this.ferryTab(panel);
     if (gid === null) throw new FerryError("Your airline's sheet has no **Ferry Flights** tab I can write to.");
     const now = this.now();
+    const deadline = open.landBy ?? now + FERRY_WINDOW_MS;
+    if (deadline <= now) throw new FerryError("That ferry's time has already run out, so it can't be flown. Send `ferry` to see what is still open.");
     const ferry = this.d.store.createFerry({ panelId: panel.id, discordId: entry.discordId, username: entry.username, fshubId: entry.fshubId, pilotName: entry.pilotName, dep: open.dep, arr: open.arr, aircraft: entry.aircraft, tail: entry.tail, serial: entry.serial, requestedAt: now });
     let outcome: 'claimed' | 'taken' | 'gone';
     try {
@@ -285,7 +312,7 @@ export class FerryService {
       this.d.store.deleteFerry(ferry.id);
       throw new FerryError(outcome === 'taken' ? 'Somebody else has just taken that one. Send `ferry` to see what is still open.' : 'That ferry is no longer on the sheet. Send `ferry` to see what is open.');
     }
-    this.d.store.updateFerry(ferry.id, { status: 'approved', decidedAt: now, decidedBy: FERRY_FROM_SHEET, deadline: now + FERRY_WINDOW_MS }, 'pending');
+    this.d.store.updateFerry(ferry.id, { status: 'approved', decidedAt: now, decidedBy: FERRY_FROM_SHEET, deadline }, 'pending');
     return this.d.store.getFerry(ferry.id) as Ferry;
   }
 
@@ -315,19 +342,22 @@ export class FerryService {
   }
 
   /**
-   * Take an open ferry's row off the tab, or, for one taken from an OPEN row, put OPEN back where the pilot's name was. The managers are told if that
-   * can't be done.
+   * Take an open ferry's row off the tab, or, for one taken from an OPEN row, put OPEN back where the pilot's name was (the row is emptied instead once its
+   * time limit has passed). Says which it did. The managers are told if it can't be done.
    */
-  private async clearRow(ferry: Ferry): Promise<void> {
-    const panel = this.d.store.getPanel(ferry.panelId);
-    if (!panel) return;
+  private async clearRow(ferry: Ferry): Promise<'reopened' | 'cleared'> {
     const reopen = isFromSheet(ferry);
+    const panel = this.d.store.getPanel(ferry.panelId);
+    if (!panel) return 'cleared';
     let why = 'its row is not there';
     try {
       const gid = await this.ferryTab(panel);
       const writer = this.d.writeback!;
-      if (gid !== null && (await (reopen ? writer.reopenFerry(panel, gid, matchOf(ferry)) : writer.clearFerry(panel, gid, matchOf(ferry))))) return;
       if (gid === null) why = 'I could not find the tab';
+      else if (reopen) {
+        const result = await writer.giveBackFerry(panel, gid, matchOf(ferry));
+        if (result !== 'missing') return result;
+      } else if (await writer.clearFerry(panel, gid, matchOf(ferry))) return 'cleared';
     } catch (e) {
       why = e instanceof Error ? e.message : 'something went wrong';
     }
@@ -337,14 +367,17 @@ export class FerryService {
         ? `⚠️ I couldn't put ${ferry.pilotName}'s ferry ${ferryRoute(ferry)} back to OPEN on the **Ferry Flights** tab (${why}). Please check the tab.`
         : `⚠️ I couldn't remove ${ferry.pilotName}'s ferry ${ferryRoute(ferry)} from the **Ferry Flights** tab (${why}). Please check the tab.`,
     );
+    return reopen ? 'reopened' : 'cleared';
   }
 
-  /** A ferry that has not been flown is dropped: by the pilot, or (`by` is the manager's Discord ID) removed by management. False when it is no longer open. */
-  async cancel(ferry: Ferry, by?: string): Promise<boolean> {
+  /**
+   * A ferry that has not been flown is dropped: by the pilot, or (`by` is the manager's Discord ID) removed by management. Says whether its row went back to
+   * OPEN or was emptied, and false when it is no longer open.
+   */
+  async cancel(ferry: Ferry, by?: string): Promise<false | 'reopened' | 'cleared'> {
     const patch = { status: 'cancelled' as const, decidedAt: this.now(), ...(by ? { decidedBy: by } : {}) };
     const done = this.d.store.updateFerry(ferry.id, patch, 'pending') || this.d.store.updateFerry(ferry.id, patch, 'approved');
-    if (done) await this.clearRow(ferry);
-    return done;
+    return done ? this.clearRow(ferry) : false;
   }
 
   /** A manager allows a waiting ferry, to be landed by `until` (48 hours on, when none is given). Null when it is no longer waiting. */
@@ -497,8 +530,8 @@ export class FerryService {
       const read = panel.fshubConfirm && panel.fshubFlightsNote === null && panel.fshubFlightsAt !== null && panel.fshubFlightsAt > deadline + FERRY_GRACE_MS;
       if (!waiting && read && now > deadline + FERRY_GRACE_MS) {
         if (this.d.store.updateFerry(ferry.id, { status: 'expired' }, 'approved')) {
-          await this.clearRow(ferry);
-          await this.d.tell(ferry.discordId, `⌛ Your ferry ${ferryRoute(ferry)} was not flown by <t:${Math.floor(deadline / 1000)}:f>, ${isFromSheet(ferry) ? 'so you no longer have it: it is OPEN on the sheet again. Send `ferry` to see what is open.' : 'so it has been dropped and taken off the sheet. Send `ferry` to ask again.'}`).catch(() => false);
+          const outcome = await this.clearRow(ferry);
+          await this.d.tell(ferry.discordId, `⌛ Your ferry ${ferryRoute(ferry)} was not flown by <t:${Math.floor(deadline / 1000)}:F>, ${outcome === 'reopened' ? 'so you no longer have it: it is OPEN on the sheet again. Send `ferry` to see what is open.' : 'so it has been dropped and taken off the sheet. Send `ferry` to ask again.'}`).catch(() => false);
         }
       } else if ((waiting || !read) && now > deadline + GIVE_UP_MS) {
         if (this.d.store.updateFerry(ferry.id, { status: 'expired' }, 'approved')) {
@@ -524,9 +557,10 @@ export class FerryService {
     try {
       const gid = await this.ferryTab(panel);
       if (gid === null) return false;
-      // What the bot wrote when it logged the ferry may be put right now; a ferry taken from an OPEN row had nothing written but the pilot's name.
-      const logged = isFromSheet(ferry) ? undefined : { date: sheetDate(ferry.requestedAt), nm: await this.distance(ferry.dep, ferry.arr).catch(() => null) };
-      written = await this.d.writeback!.completeFerry(panel, gid, matchOf(ferry), { date: sheetDate(f.arrivedAt), nm, pay, deduction, ...(logged ? { logged } : {}) });
+      // What the bot wrote when it logged the ferry may be put right now: the day it was asked for and the straight-line distance. A ferry taken from an OPEN
+      // row has no day of the bot's, and a distance only where `add ferry` wrote it (a distance a manager typed is left as it is).
+      const logged = { date: isFromSheet(ferry) ? '' : sheetDate(ferry.requestedAt), nm: await this.distance(ferry.dep, ferry.arr).catch(() => null) };
+      written = await this.d.writeback!.completeFerry(panel, gid, matchOf(ferry), { date: sheetDate(f.arrivedAt), nm, pay, deduction, logged });
     } catch (e) {
       this.log.warn(`Could not fill in a flown ferry of ${panel.airlineName}; it is tried again: ${e instanceof Error ? e.message : String(e)}`);
       return false;

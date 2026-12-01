@@ -347,13 +347,13 @@ const releaseScreen: Screen = {
       await ask(
         c,
         i,
-        [`Remove <@${held.who}>'s ferry flight **${held.code}**?`, back ? 'It goes back to OPEN on the Ferry Flights tab, and they are told in a private message.' : 'The row comes off the Ferry Flights tab, and they are told in a private message.'],
+        [`Remove <@${held.who}>'s ferry flight **${held.code}**?`, back ? 'It goes back to OPEN on the Ferry Flights tab (or comes off it, if its time limit has passed), and they are told in a private message.' : 'The row comes off the Ferry Flights tab, and they are told in a private message.'],
         async (p) => {
           const ferry = c.ctx.store.getFerry(id);
           const desk = c.ctx.ferries;
           if (!desk || !ferry || ferry.panelId !== (c.panel as Panel).id || (ferry.status !== 'pending' && ferry.status !== 'approved')) return { content: 'That ferry flight is no longer open, so nothing was changed.' };
           const removed = await desk.withdraw(c.ctx, ferry, { id: p.user.id, name: p.user.globalName ?? p.user.username });
-          return { content: removed ? (back ? `✅ Took the pilot off the ferry flight **${held.code}**. It is OPEN on the sheet again, and the pilot has been told.` : `✅ Removed the ferry flight **${held.code}**. It is off the sheet, and the pilot has been told.`) : 'That ferry flight is no longer open, so nothing was changed.' };
+          return { content: removed ? (removed === 'reopened' ? `✅ Took the pilot off the ferry flight **${held.code}**. It is OPEN on the sheet again, and the pilot has been told.` : `✅ Removed the ferry flight **${held.code}**. It is off the sheet, and the pilot has been told.`) : 'That ferry flight is no longer open, so nothing was changed.' };
         },
         { danger: true },
       );

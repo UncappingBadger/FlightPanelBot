@@ -48,7 +48,7 @@ export const TASKS: readonly TaskDef[] = [
   task('pay-setup', 'Pay', 'Change how pay works', 'Bank account, start date, daily pay list, test payment'),
   task('safety', 'Pay', 'Change hard landing pay cuts', 'Landing limits and how much pay a hard landing costs'),
   task('reports', 'Pay', 'Receive hard landing reports', 'Sent to them by direct message', 'airline', false),
-  task('ferry', 'Pay', 'Approve ferry flights', 'Asked in their channel to approve or deny each one', 'airline', false),
+  task('ferry', 'Pay', 'Approve ferry flights', 'Asked in their channel to approve or deny each one; may add ferry flights by direct message (add ferry)', 'airline', false),
 
   task('refresh', 'Flights', 'Update the flight list now', 'Read the flights again and redraw the panel'),
   task('release', 'Flights', 'Remove a pilot from a flight', 'The pilot is told, and the flight opens again; also removes a ferry flight'),

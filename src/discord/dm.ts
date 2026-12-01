@@ -1,4 +1,4 @@
-import { FERRY_REQUEST } from './ferryUi.js';
+import { ADD_FERRY_REQUEST, FERRY_REQUEST } from './ferryUi.js';
 import {
   ActionRowBuilder,
   ButtonBuilder,
@@ -797,7 +797,10 @@ async function releaseSelected(ctx: BotContext, interaction: StringSelectMenuInt
       const ferry = ctx.store.getFerry(Number(value.slice(2)));
       if (!ferry || ferry.panelId !== panelId || ferry.discordId !== interaction.user.id) continue;
       if (ferry.status !== 'pending' && ferry.status !== 'approved') finished.add(`the ferry ${ferryRoute(ferry)}`);
-      else if (ctx.ferries && (await ctx.ferries.withdraw(ctx, ferry))) (isFromSheet(ferry) ? reopenedFerries : droppedFerries).push(`the ferry ${ferryRoute(ferry)}`);
+      else if (ctx.ferries) {
+        const outcome = await ctx.ferries.withdraw(ctx, ferry);
+        if (outcome) (outcome === 'reopened' ? reopenedFerries : droppedFerries).push(`the ferry ${ferryRoute(ferry)}`);
+      }
       continue;
     }
     if (value.startsWith('b:')) {
@@ -1217,7 +1220,13 @@ async function handleDm(ctx: BotContext, message: Message): Promise<void> {
     return;
   }
 
-  // `ferry`: log a flight outside the schedule, for a manager to approve; `ferry cancel` drops one.
+  // `add ferry`, from a manager: put a ferry flight on the tab for any pilot to take, with its time limit.
+  if (ADD_FERRY_REQUEST.test(text) && ctx.ferries) {
+    await ctx.ferries.addCommand(ctx, message);
+    return;
+  }
+
+  // `ferry`: take a ferry flight the managers left open, or log one outside the schedule for a manager to approve; `ferry cancel` drops one.
   const ferry = FERRY_REQUEST.exec(text);
   if (ferry && ctx.ferries) {
     await ctx.ferries.command(ctx, message, ferry[1] ?? '');

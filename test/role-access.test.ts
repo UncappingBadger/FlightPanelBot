@@ -513,13 +513,13 @@ describe('the task screens', () => {
     const ferry = h.store.createFerry({ panelId: pid(), discordId: PILOT, username: 'alex', fshubId: 1001, pilotName: 'Alex', dep: 'EGLL', arr: 'LSZH', aircraft: 'A320', tail: 'G-AAAA', serial: 11, requestedAt: h.clock.now });
     h.store.updateFerry(ferry.id, { status: 'approved', decidedBy: 'sheet', deadline: h.clock.now + 48 * HOUR });
     const reopened: unknown[] = [];
-    const writeback = { enabledFor: () => true, ferryTab: async () => '7', reopenFerry: async (...a: unknown[]) => (reopened.push(a), true), clearFerry: async () => assert.fail('a row a manager made is not cleared') } as unknown as FerrySheetWriter;
+    const writeback = { enabledFor: () => true, ferryTab: async () => '7', giveBackFerry: async (...a: unknown[]) => (reopened.push(a), 'reopened' as const), clearFerry: async () => assert.fail('a row a manager made is not cleared') } as unknown as FerrySheetWriter;
     const service = new FerryService({ store: h.store, writeback, airports: { coords: async () => new Map() }, aircraft: null, logbooks: null, facts: null, tell: async () => true, toManagers: async () => {}, now: () => h.clock.now });
     d.ctx.ferries = new FerryDesk(service, d.client as unknown as Client, () => h.clock.now);
     const s = await choose('release');
     assert.deepEqual(parts(s.components).find((c) => c.placeholder === 'Choose the flight').options.map((o: any) => o.label), ['Ferry EGLL → LSZH · A320 G-AAAA · alex · taken']);
     const check = await component(idOf(s, 'Choose the flight'), 'string', [`ferry|${ferry.id}`]);
-    assert.match(check.content, /It goes back to OPEN on the Ferry Flights tab, and they are told/);
+    assert.match(check.content, /It goes back to OPEN on the Ferry Flights tab \(or comes off it, if its time limit has passed\), and they are told/);
     const done = await click(check, 'Apply');
     assert.match(done.content, /Took the pilot off the ferry flight \*\*EGLL → LSZH\*\*\. It is OPEN on the sheet again, and the pilot has been told\./);
     assert.equal(reopened.length, 1);

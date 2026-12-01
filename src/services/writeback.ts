@@ -5,7 +5,7 @@ import { normalizeFlightNumber, type NumberlessRow } from '../jobs/types.js';
 import { isUnsetPay, parseMoney } from './contributions.js';
 import { colLetter, findHeader, isCancelled, isTicked, PAID_COLUMNS, parseScheduleValues, parseSheetDate, sheetRefOf, type ParsedSchedule, type SheetRef } from '../jobs/sheet.js';
 import { plainNumber } from './flightPairing.js';
-import { clearFerryCells, doneFerryCells, ferryPayKey, isFerryTab, isOpenFerry, matchingRows, newFerryCells, OPEN_MARK, readFerrySheet, routeKey, type FerryDone, type FerryMatch, type FerrySheet } from './ferrySheet.js';
+import { clearFerryCells, doneFerryCells, ferryPayKey, isFerryTab, isOpenFerry, matchingRows, newFerryCells, OPEN_MARK, parseLandBy, readFerrySheet, routeKey, type FerryDone, type FerryMatch, type FerrySheet } from './ferrySheet.js';
 import { carry, repair, targetOf } from './sheetCheck.js';
 import { DEBUG_BUILD, callerPath, dbg } from '../util/debugBuild.js';
 import { silentLogger, type Logger } from '../util/log.js';
@@ -779,7 +779,7 @@ export class SheetWriteBack {
   }
 
   /** Put a new ferry on the tab. */
-  addFerry(panel: Panel, gid: string, entry: { pilot: string; route: string; aircraft: string; tail: string | null; date?: string; nm?: number | null }): Promise<{ row: number }> {
+  addFerry(panel: Panel, gid: string, entry: { pilot: string; route: string; aircraft: string; tail: string | null; date?: string; nm?: number | null; landBy?: number }): Promise<{ row: number }> {
     this.usable(entry.pilot);
     return this.ferryWrite(panel, gid, (values, sheet) => {
       const { row, cells } = newFerryCells(values, sheet, entry);
@@ -801,11 +801,17 @@ export class SheetWriteBack {
     });
   }
 
-  /** A ferry taken from an OPEN row is given up: OPEN goes back where the pilot's name was, and nothing else on the row changes. False when no unticked row of it is there. */
-  reopenFerry(panel: Panel, gid: string, match: FerryMatch): Promise<boolean> {
-    return this.ferryWrite(panel, gid, (_values, sheet) => {
+  /**
+   * A ferry taken from an OPEN row is given up. While its time limit (the Land By cell) has not passed, or it has none, OPEN goes back where the pilot's name
+   * was and nothing else on the row changes; once it has passed the row is emptied, as there is nothing left to fly. 'missing' when no unticked row of it is there.
+   */
+  giveBackFerry(panel: Panel, gid: string, match: FerryMatch): Promise<'reopened' | 'cleared' | 'missing'> {
+    return this.ferryWrite(panel, gid, (_values, sheet): { cells: Cell[]; result: 'reopened' | 'cleared' | 'missing' } => {
       const row = matchingRows(sheet, match).filter((r) => !r.done).at(-1);
-      return { cells: row ? [{ a1: `${colLetter(sheet.cols.pilot)}${row.row}`, value: OPEN_MARK }] : [], result: row !== undefined };
+      if (!row) return { cells: [], result: 'missing' };
+      const limit = parseLandBy(row.landBy);
+      if (limit !== null && limit <= this.now()) return { cells: clearFerryCells(sheet, row), result: 'cleared' };
+      return { cells: [{ a1: `${colLetter(sheet.cols.pilot)}${row.row}`, value: OPEN_MARK }], result: 'reopened' };
     });
   }
 

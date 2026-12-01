@@ -23,6 +23,8 @@ export interface FerryColumns {
   aircraft: number;
   tail: number;
   deduction: number;
+  /** The time limit of an open ferry: when it has to be landed by. */
+  landBy: number;
 }
 
 export interface FerryRow {
@@ -39,6 +41,8 @@ export interface FerryRow {
   paid: string;
   distance: string;
   deduction: string;
+  /** What the Land By cell says (a time in UTC), or an empty string. */
+  landBy: string;
 }
 
 export interface FerrySheet {
@@ -47,6 +51,55 @@ export interface FerrySheet {
   headings: string[];
   cols: FerryColumns;
   rows: FerryRow[];
+}
+
+/** Column titles of the time limit of an open ferry. The bot adds one headed **Land By** when it writes one and the tab has none. */
+export const LAND_BY_COLUMNS = ['landby', 'timelimit', 'deadline', 'flyby', 'completeby'];
+
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/** A time in UTC written out in full, as the tab shows a time limit: `Tuesday 1st December 2026 22:00z`. */
+export function fullUtc(t: number): string {
+  const d = new Date(t);
+  const day = d.getUTCDate();
+  const suffix = day % 100 >= 11 && day % 100 <= 13 ? 'th' : (({ 1: 'st', 2: 'nd', 3: 'rd' } as Record<number, string>)[day % 10] ?? 'th');
+  const two = (n: number) => String(n).padStart(2, '0');
+  return `${WEEKDAYS[d.getUTCDay()]} ${day}${suffix} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()} ${two(d.getUTCHours())}:${two(d.getUTCMinutes())}z`;
+}
+
+/**
+ * A time limit as the Land By cell holds it, in UTC: the way the bot writes it (`Tuesday 1st December 2026 22:00z`), `2026-12-01 22:00`, or a date and time
+ * as a sheet shows them (`12/1/2026 22:00`). A date alone means the end of that day. Null when it is nothing of the kind.
+ */
+export function parseLandBy(text: string): number | null {
+  const t = text.trim();
+  if (t === '') return null;
+  const clock = String.raw`(?:(?:[ T,]+|\s+at\s+)(\d{1,2}):(\d{2})(?::\d{2}(?:\.\d+)?)?)?\s*(?:z|utc|gmt)?`;
+  const tail = (h?: string, m?: string): [number, number] => [h === undefined ? 23 : Number(h), m === undefined ? 59 : Number(m)];
+  let y: number;
+  let mo: number;
+  let d: number;
+  let at: [number, number];
+  let hit: RegExpExecArray | null;
+  if ((hit = new RegExp(String.raw`^(\d{4})-(\d{1,2})-(\d{1,2})${clock}$`, 'i').exec(t))) {
+    [y, mo, d] = [Number(hit[1]), Number(hit[2]), Number(hit[3])];
+    at = tail(hit[4], hit[5]);
+  } else if ((hit = new RegExp(String.raw`^(\d{1,2})/(\d{1,2})/(\d{2}|\d{4})${clock}$`, 'i').exec(t))) {
+    const day = parseSheetDate(`${hit[1]}/${hit[2]}/${hit[3]}`);
+    if (!day) return null;
+    [y, mo, d] = [day.y, day.m, day.d];
+    at = tail(hit[4], hit[5]);
+  } else if ((hit = new RegExp(String.raw`^(?:[a-z]+,?\s+)?(\d{1,2})(?:st|nd|rd|th)?(?:\s+of)?\s+([a-z]{3,9}),?\s+(\d{4})${clock}$`, 'i').exec(t))) {
+    const month = MONTHS.findIndex((m) => m.toLowerCase().startsWith((hit as RegExpExecArray)[2]!.toLowerCase().slice(0, 3)));
+    if (month < 0) return null;
+    [y, mo, d] = [Number(hit[3]), month + 1, Number(hit[1])];
+    at = tail(hit[4], hit[5]);
+  } else return null;
+  const ms = Date.UTC(y, mo - 1, d, at[0], at[1]);
+  const back = new Date(ms);
+  if (at[0] > 23 || at[1] > 59 || back.getUTCFullYear() !== y || back.getUTCMonth() !== mo - 1 || back.getUTCDate() !== d) return null;
+  return ms;
 }
 
 /** What a manager writes where the pilot's name goes to put a ferry flight on the tab for any pilot to take. */
@@ -76,6 +129,7 @@ export function readFerrySheet(values: string[][]): FerrySheet | null {
       aircraft: at((n) => n === 'aircraft' || n === 'aircrafttype'),
       tail: at((n) => n === 'tailnumber' || n === 'tail' || n === 'registration'),
       deduction: at((n) => DEDUCTION_COLUMNS.includes(n)),
+      landBy: at((n) => LAND_BY_COLUMNS.includes(n)),
     };
     if (cols.pilot < 0 || cols.date < 0 || cols.route < 0 || cols.done < 0) continue;
     const rows: FerryRow[] = [];
@@ -83,7 +137,7 @@ export function readFerrySheet(values: string[][]): FerrySheet | null {
       const cells = values[r] ?? [];
       const cell = (c: number) => (c >= 0 ? (cells[c] ?? '').trim() : '');
       if (!cell(cols.pilot) && !cell(cols.route)) continue;
-      rows.push({ row: r + 1, pilot: cell(cols.pilot), date: cell(cols.date), route: routeKey(cell(cols.route)), aircraft: cell(cols.aircraft).toUpperCase(), tail: cell(cols.tail).toUpperCase(), done: isTicked(cell(cols.done)), pay: cell(cols.pay), paid: cell(cols.paid), distance: cell(cols.distance), deduction: cell(cols.deduction) });
+      rows.push({ row: r + 1, pilot: cell(cols.pilot), date: cell(cols.date), route: routeKey(cell(cols.route)), aircraft: cell(cols.aircraft).toUpperCase(), tail: cell(cols.tail).toUpperCase(), done: isTicked(cell(cols.done)), pay: cell(cols.pay), paid: cell(cols.paid), distance: cell(cols.distance), deduction: cell(cols.deduction), landBy: cell(cols.landBy) });
     }
     return { header: i, headings, cols, rows };
   }
@@ -133,7 +187,7 @@ export function matchingRows(sheet: FerrySheet, match: FerryMatch): FerryRow[] {
  * The cells of a new ferry: who, the route, the aircraft, the day it was asked for and the straight-line distance, where the tab has those columns. The
  * day and the distance are put right once it is flown; its pay follows then.
  */
-export function newFerryCells(values: string[][], sheet: FerrySheet, entry: { pilot: string; route: string; aircraft: string; tail: string | null; date?: string; nm?: number | null }): { row: number; cells: Cell[] } {
+export function newFerryCells(values: string[][], sheet: FerrySheet, entry: { pilot: string; route: string; aircraft: string; tail: string | null; date?: string; nm?: number | null; landBy?: number }): { row: number; cells: Cell[] } {
   const row = freeRow(values, sheet);
   const cells: Cell[] = [];
   // A column the tab does not have yet is added after the last heading.
@@ -146,7 +200,9 @@ export function newFerryCells(values: string[][], sheet: FerrySheet, entry: { pi
   };
   const aircraft = column(sheet.cols.aircraft, 'Aircraft');
   const tail = column(sheet.cols.tail, 'Tail Number');
+  const landBy = entry.landBy === undefined ? -1 : column(sheet.cols.landBy, 'Land By');
   cells.push({ a1: `${colLetter(sheet.cols.pilot)}${row}`, value: entry.pilot });
+  if (landBy >= 0 && entry.landBy !== undefined) cells.push({ a1: `${colLetter(landBy)}${row}`, value: fullUtc(entry.landBy) });
   cells.push({ a1: `${colLetter(sheet.cols.route)}${row}`, value: routeKey(entry.route) });
   cells.push({ a1: `${colLetter(aircraft)}${row}`, value: entry.aircraft.toUpperCase() });
   if (entry.tail) cells.push({ a1: `${colLetter(tail)}${row}`, value: entry.tail.toUpperCase() });
@@ -167,6 +223,7 @@ export function clearFerryCells(sheet: FerrySheet, row: FerryRow): Cell[] {
   if (cols.date >= 0 && row.date) cells.push({ a1: `${colLetter(cols.date)}${row.row}`, value: '' });
   if (cols.distance >= 0 && row.distance) cells.push({ a1: `${colLetter(cols.distance)}${row.row}`, value: '' });
   if (cols.pay >= 0 && row.pay) cells.push({ a1: `${colLetter(cols.pay)}${row.row}`, value: '' });
+  if (cols.landBy >= 0 && row.landBy) cells.push({ a1: `${colLetter(cols.landBy)}${row.row}`, value: '' });
   return cells;
 }
 
