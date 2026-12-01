@@ -1546,8 +1546,8 @@ export class Store {
    * Change a ferry flight. With `from`, only if it is still in that state, so that two managers pressing at once cannot both decide it. False when
    * nothing was changed.
    */
-  updateFerry(id: number, patch: Partial<Pick<Ferry, 'status' | 'decidedAt' | 'decidedBy' | 'deadline' | 'messages' | 'flightId' | 'completedAt' | 'noted' | 'tail' | 'serial' | 'flownAt' | 'flownType' | 'landingRate' | 'distanceNm'>>, from?: FerryStatus): boolean {
-    const columns: Record<string, string> = { status: 'status', decidedAt: 'decided_at', decidedBy: 'decided_by', deadline: 'deadline', messages: 'messages', flightId: 'flight_id', completedAt: 'completed_at', noted: 'noted', tail: 'tail', serial: 'serial', flownAt: 'flown_at', flownType: 'flown_type', landingRate: 'landing_rate', distanceNm: 'distance_nm' };
+  updateFerry(id: number, patch: Partial<Pick<Ferry, 'status' | 'decidedAt' | 'decidedBy' | 'deadline' | 'messages' | 'flightId' | 'completedAt' | 'noted' | 'tail' | 'serial' | 'flownAt' | 'flownType' | 'landingRate' | 'distanceNm' | 'dep' | 'arr'>>, from?: FerryStatus): boolean {
+    const columns: Record<string, string> = { status: 'status', decidedAt: 'decided_at', decidedBy: 'decided_by', deadline: 'deadline', messages: 'messages', flightId: 'flight_id', completedAt: 'completed_at', noted: 'noted', tail: 'tail', serial: 'serial', flownAt: 'flown_at', flownType: 'flown_type', landingRate: 'landing_rate', distanceNm: 'distance_nm', dep: 'dep', arr: 'arr' };
     const keys = Object.keys(patch) as Array<keyof typeof patch>;
     if (keys.length === 0) return false;
     const values = keys.map((k) => (k === 'messages' ? JSON.stringify(patch[k]) : (patch[k] as string | number | null)));

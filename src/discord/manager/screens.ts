@@ -37,7 +37,7 @@ import { plainText, truncate } from '../../util/format.js';
 import { commandInteraction, type CommandReply } from '../commandRun.js';
 import { setupCommand } from '../commands/setup.js';
 import type { BotContext, ComponentHandler } from '../context.js';
-import { ferryAircraftText, ferryRoute, isFromSheet } from '../../services/ferry.js';
+import { FerryError, ferryAircraftText, ferryRoute, isFromSheet, type OpenFerry } from '../../services/ferry.js';
 import { answerOrPutBack, describeError, UserError } from '../errors.js';
 import { askTest } from '../payTestUi.js';
 import { historyText, openList, runTimeText } from '../payrollUi.js';
@@ -86,7 +86,7 @@ interface Session {
   /** What the Apply button will do, once a change has been chosen and shown. */
   pending: ((i: Pressed) => Promise<Result>) | null;
   /** What a screen remembers between presses. */
-  data: { accounts?: BankAccount[]; accountsProblem?: string; fleet?: FleetView; aircraft?: string; movingId?: number };
+  data: { accounts?: BankAccount[]; accountsProblem?: string; fleet?: FleetView; aircraft?: string; movingId?: number; ferryPick?: { value: string; open?: OpenFerry; ferryId?: number } };
 }
 
 /** Everything a screen needs. */
@@ -360,6 +360,185 @@ const releaseScreen: Screen = {
       return;
     }
     await ask(c, i, [`Remove <@${held.who}> from **${held.code}**${held.leg === null ? '' : ` (leg ${held.leg})`}?`, 'They are told in a private message, and the flight opens again.'], (p) => fullResult(c, p, 'release', { code: held.code, leg: held.leg }));
+  },
+};
+
+/* ------------------------------------------------------------------ ferry flights */
+
+interface FerryItem {
+  value: string;
+  label: string;
+  open?: OpenFerry;
+  ferryId?: number;
+}
+
+/** Every ferry flight on the airline's tab or on record for it: the open rows (OPEN), and those a pilot has asked for or taken. */
+async function ferryItems(c: Cx): Promise<{ items: FerryItem[]; unreadable: boolean }> {
+  const panel = c.panel as Panel;
+  const open = c.ctx.ferries ? await c.ctx.ferries.service.openFerries(panel, true) : null;
+  const items: FerryItem[] = [];
+  for (const o of open ?? []) {
+    const what = [o.aircraft, o.tail].filter(Boolean).join(' ');
+    items.push({ value: `open|${o.row}|${o.dep}-${o.arr}`, open: o, label: `OPEN · ${o.dep} → ${o.arr}${what ? ` · ${what}` : ''}${o.lapsed ? ' · time passed' : ''}` });
+  }
+  for (const f of c.ctx.store.listFerries(panel.id, ['pending', 'approved'])) {
+    items.push({ value: `ferry|${f.id}`, ferryId: f.id, label: `${f.username} · ${ferryRoute(f)} · ${ferryAircraftText(f)} · ${f.status === 'pending' ? 'waiting' : isFromSheet(f) ? 'taken' : 'approved'}` });
+  }
+  return { items, unreadable: open === null };
+}
+
+async function ferryHome(c: Cx, page: number): Promise<View> {
+  const desk = c.ctx.ferries;
+  const panel = c.panel as Panel;
+  if (!desk) return view(c, ['Ferry flights are not available in this copy of the bot.'], [row(closeButton(c))]);
+  const why = desk.service.unavailable(panel);
+  if (why) return view(c, [`Ferry flights are not set up for this airline: ${why}.`], [row(closeButton(c))]);
+  const { items, unreadable } = await ferryItems(c);
+  const warning = unreadable ? "⚠️ I couldn't read the Ferry Flights tab just now, so its open ferry flights are not listed." : null;
+  if (items.length === 0) return view(c, [warning, 'There are no ferry flights to manage. Send me `add ferry` in a direct message to add one.'], [row(closeButton(c))]);
+  const pages = Math.ceil(items.length / 25);
+  const at = Math.min(Math.max(0, page), pages - 1);
+  const nav = pages > 1 ? [button(c, `page:${at - 1}`, '◀', ButtonStyle.Secondary, at === 0), button(c, `page:${at + 1}`, '▶', ButtonStyle.Secondary, at >= pages - 1)] : [];
+  return view(c, ['Choose the ferry flight.', warning, pages > 1 ? `Page ${at + 1} of ${pages}` : null], [
+    row(select(c, 'pick', 'Choose the ferry flight', items.slice(at * 25, at * 25 + 25).map((x) => ({ label: x.label, value: x.value })))),
+    row(...nav, closeButton(c, 'Cancel')),
+  ]);
+}
+
+function ferryDetail(c: Cx, pick: NonNullable<Session['data']['ferryPick']>): View {
+  const f = pick.ferryId === undefined ? null : c.ctx.store.getFerry(pick.ferryId);
+  const buttons: ButtonBuilder[] = [];
+  const lines: string[] = [];
+  if (pick.open) {
+    const o = pick.open;
+    const what = [o.aircraft, o.tail].filter(Boolean).join(' ');
+    lines.push(`**OPEN** ferry flight **${o.dep} → ${o.arr}**${what ? ` in the **${plainText(what)}**` : ''}${o.nm === null ? '' : `, ${Math.round(o.nm).toLocaleString('en-US')} nm`}. Nobody has taken it.`);
+    lines.push(o.landBy === null ? 'Its row has no time limit: a pilot who takes it has 48 hours.' : `${o.lapsed ? 'Its time limit passed' : 'It has to be landed by'} <t:${Math.floor(o.landBy / 1000)}:F>.`);
+    if (!o.lapsed) buttons.push(button(c, 'assign', 'Give to a pilot', ButtonStyle.Primary));
+    buttons.push(button(c, 'route', 'Change route'));
+  } else if (f) {
+    lines.push(`**${ferryRoute(f)}** in the **${plainText(ferryAircraftText(f))}**, ${f.status === 'pending' ? 'asked for by' : 'held by'} <@${f.discordId}> (${plainText(f.pilotName)}).`);
+    lines.push(f.status === 'pending' ? 'It is waiting for a manager to approve it.' : f.deadline === null ? '' : `It has to be landed by <t:${Math.floor(f.deadline / 1000)}:F>.`);
+    if (f.status === 'approved') buttons.push(button(c, 'route', 'Change route'));
+  } else lines.push('That ferry flight is gone.');
+  if (pick.open || f) buttons.push(button(c, 'remove', 'Remove', ButtonStyle.Danger));
+  buttons.push(button(c, 'home', 'Back'));
+  if (buttons.length < 5) buttons.push(closeButton(c, 'Close'));
+  return view(c, lines, [row(...buttons)]);
+}
+
+const ferryScreen: Screen = {
+  async home(c) {
+    c.s.data.ferryPick = undefined;
+    return ferryHome(c, 0);
+  },
+  async press(c, action, i) {
+    const desk = c.ctx.ferries;
+    const panel = c.panel as Panel;
+    if (action.startsWith('page:')) return show(i, await ferryHome(c, Number(action.slice(5))));
+    if (action === 'pick' && i.isStringSelectMenu()) {
+      const item = (await ferryItems(c)).items.find((x) => x.value === i.values[0]);
+      if (!item) return show(i, await ferryHome(c, 0));
+      c.s.data.ferryPick = { value: item.value, ...(item.open ? { open: item.open } : {}), ...(item.ferryId === undefined ? {} : { ferryId: item.ferryId }) };
+      return show(i, ferryDetail(c, c.s.data.ferryPick));
+    }
+    const pick = c.s.data.ferryPick;
+    if (!desk || !pick) return show(i, await ferryHome(c, 0));
+    if (action === 'assign') {
+      const who = new LabelBuilder().setLabel('Pilot').setUserSelectMenuComponent(new UserSelectMenuBuilder().setCustomId('user'));
+      await i.showModal(modal(c, 'assign', 'Give the ferry to a pilot', who));
+      return;
+    }
+    if (action === 'route') {
+      const now = pick.open ?? (pick.ferryId === undefined ? null : c.ctx.store.getFerry(pick.ferryId));
+      if (!now) return show(i, await ferryHome(c, 0));
+      await i.showModal(modal(c, 'route', 'Change the route', textField('dep', 'Departure airport (ICAO)', { value: now.dep, max: 4 }), textField('arr', 'Destination airport (ICAO)', { value: now.arr, max: 4 })));
+      return;
+    }
+    if (action !== 'remove') return;
+    const held = pick.ferryId === undefined ? null : c.ctx.store.getFerry(pick.ferryId);
+    const what = pick.open ? `the open ferry flight **${pick.open.dep} → ${pick.open.arr}**` : held ? `<@${held.discordId}>'s ferry flight **${ferryRoute(held)}**` : 'that ferry flight';
+    await ask(
+      c,
+      i,
+      [`Remove ${what}?`, pick.open ? 'Its row on the Ferry Flights tab is emptied. Nobody has taken it, so nobody is told.' : held && isFromSheet(held) ? 'It goes back to OPEN on the Ferry Flights tab (or comes off it, if its time limit has passed), and the pilot is told in a private message.' : 'The row comes off the Ferry Flights tab, and the pilot is told in a private message.'],
+      async (p) => {
+        try {
+          if (pick.open) {
+            await desk.service.removeOpen(panel, pick.open);
+            return { content: `✅ Removed the open ferry flight **${pick.open.dep} → ${pick.open.arr}**. Its row is empty again.` };
+          }
+          const ferry = pick.ferryId === undefined ? null : c.ctx.store.getFerry(pick.ferryId);
+          if (!ferry || ferry.panelId !== panel.id || (ferry.status !== 'pending' && ferry.status !== 'approved')) return { content: 'That ferry flight is no longer open, so nothing was changed.' };
+          const removed = await desk.withdraw(c.ctx, ferry, { id: p.user.id, name: p.user.globalName ?? p.user.username });
+          if (!removed) return { content: 'That ferry flight is no longer open, so nothing was changed.' };
+          return { content: removed === 'reopened' ? `✅ Took the pilot off the ferry flight **${ferryRoute(ferry)}**. It is OPEN on the sheet again, and the pilot has been told.` : `✅ Removed the ferry flight **${ferryRoute(ferry)}**. It is off the sheet, and the pilot has been told.` };
+        } catch (e) {
+          if (e instanceof FerryError) return { content: `⚠️ ${e.message}` };
+          throw e;
+        }
+      },
+      { danger: true },
+    );
+  },
+  async submit(c, form, i) {
+    const desk = c.ctx.ferries;
+    const panel = c.panel as Panel;
+    const pick = c.s.data.ferryPick;
+    if (!desk || !pick) throw new UserError('Choose the ferry flight first.');
+    if (form === 'assign') {
+      const open = pick.open;
+      if (!open) throw new UserError('Only an open ferry flight can be given to a pilot.');
+      const user = i.fields.getSelectedUsers('user')?.first();
+      if (!user) throw new UserError('Choose the pilot.');
+      await ask(
+        c,
+        i,
+        [`Give the open ferry flight **${open.dep} → ${open.arr}** to <@${user.id}>?`, 'Their name goes on its row of the Ferry Flights tab, it is theirs at once, and they are told in a private message.'],
+        async () => {
+          try {
+            // Their server name is only used for the sheet, if the bot has no name for them yet; without it their Discord name is used.
+            const member = await Promise.resolve().then(() => c.guild.members.fetch(user.id)).catch(() => null);
+            const { ferry, told } = await desk.assignOpen(c.ctx, panel, open, user, member?.displayName ?? null);
+            return { content: `✅ **${ferryRoute(ferry)}** is now <@${user.id}>'s. ${told ? 'They have been told.' : "⚠️ I couldn't message them: please tell them."}` };
+          } catch (e) {
+            if (e instanceof FerryError) return { content: `⚠️ ${e.message}` };
+            throw e;
+          }
+        },
+      );
+      return;
+    }
+    if (form !== 'route') return;
+    const dep = textOf(i, 'dep').toUpperCase();
+    const arr = textOf(i, 'arr').toUpperCase();
+    if (!/^[A-Z]{4}$/.test(dep) || !/^[A-Z]{4}$/.test(arr)) throw new UserError('An airport code is four letters, like `EGLL`.');
+    if (dep === arr) throw new UserError('The destination has to be a different airport.');
+    const unknown = await desk.service.unknownAirports([dep, arr]);
+    if (unknown.length > 0) throw new UserError(`I don't know an airport called ${unknown.join(' or ')}.`);
+    const now = pick.open ?? (pick.ferryId === undefined ? null : c.ctx.store.getFerry(pick.ferryId));
+    if (!now) throw new UserError('That ferry flight is gone.');
+    const held = pick.open ? null : c.ctx.store.getFerry(pick.ferryId as number);
+    await ask(
+      c,
+      i,
+      [`Change the ferry flight **${now.dep} → ${now.arr}** to **${dep} → ${arr}**?`, held ? 'The row and the pilot\'s record change, and the pilot is told: they have to fly the new route.' : 'Its row on the Ferry Flights tab changes. Nobody has taken it, so nobody is told.'],
+      async () => {
+        try {
+          if (pick.open) {
+            await desk.service.changeOpenRoute(panel, pick.open, dep, arr);
+            return { content: `✅ The open ferry flight is now **${dep} → ${arr}**. Open the list again to see it.` };
+          }
+          const ferry = c.ctx.store.getFerry(pick.ferryId as number);
+          if (!ferry || ferry.panelId !== panel.id) return { content: 'That ferry flight is gone, so nothing was changed.' };
+          const { ferry: changed, told } = await desk.changeHeldRoute(c.ctx, ferry, dep, arr);
+          return { content: `✅ The ferry flight is now **${ferryRoute(changed)}**. ${told ? 'The pilot has been told.' : "⚠️ I couldn't message the pilot: please tell them."}` };
+        } catch (e) {
+          if (e instanceof FerryError) return { content: `⚠️ ${e.message}` };
+          throw e;
+        }
+      },
+    );
   },
 };
 
@@ -1013,6 +1192,7 @@ const SCREENS: Partial<Record<TaskId, Screen>> = {
   safety: safetyScreen,
   refresh: refreshScreen,
   release: releaseScreen,
+  ferry: ferryScreen,
   import: importScreen,
   sheet: sheetScreen,
   numbers: numbersScreen,

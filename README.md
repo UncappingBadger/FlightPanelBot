@@ -1267,12 +1267,19 @@ FsHub token.
 - A pilot DMs the bot `ferry` and is asked for the departure airport, the destination and the aircraft type. Where Aeroconomy shows two or more of that type at the departure airport,
   the bot asks which tail number is being moved; where it shows one, that one is taken; where it shows none, the managers are told so when they are asked. A type the airline has none of is
   refused. The pilot needs a FsHub pilot ID the bot knows, and must be able to use the panel.
-- **Ferry flights a manager adds.** A manager (anyone with **Approve ferry flights** for the airline, the server owner and admins) sends the bot `add ferry` and is asked for the departure airport, the
+- **Ferry flights a manager adds.** A manager (anyone with **Manage ferry flights** for the airline, the server owner and admins) sends the bot `add ferry` and is asked for the departure airport, the
   destination, the aircraft type (and which aircraft, when several of the type are at the departure airport; `any` leaves that to the pilot) and **the time limit**: a date and time in UTC like
   `2026-12-03 18:00`, or how long from now like `48h` or `3d` (at most 30 days). The bot shows that time back in the manager's own timezone and writes the row only when told `yes`: **OPEN** where the pilot's name goes,
   the route, the aircraft, the straight-line distance and the time limit in a **Land By** column (headed that, added to the tab when it has none) as `Tuesday 1st December 2026 22:00z`. A manager can also write such a
   row by hand, with OPEN in the Pilot cell and the route as one leg; a **Land By**, **Time Limit** or **Deadline** cell with a time in UTC (the same format, `2026-12-01 22:00` or `12/1/2026 22:00`) works the same, and a
   row with no time limit gives the pilot 48 hours from taking it. Rows whose time has passed, with a pilot's name in them, ticked as flown or of more than one leg are not offered, and the bot never deletes an untaken row.
+- **Managing ferry flights.** **Manage ferry flights** (a task in the *Flights* group of *Who can do what*; it used to be called *Approve ferry flights*) is a choice in the role's task menu as well as what
+  gets a role the approvals and `add ferry`. It lists every ferry flight on the airline's tab: the open rows (OPEN, including ones whose time limit has passed, marked as such) and the ones a pilot has asked
+  for or taken. Choosing one offers **Give to a pilot** (an open one: a pilot is picked from the server's members, their name goes on the row, it is theirs at once and they are told; they need a FsHub ID the bot
+  knows, and the row must name an aircraft type or a tail number), **Change route** (a form with the departure and destination; an open row's route changes, and for one a pilot holds the row and the bot's record
+  change and the pilot is told they have to fly the new route; the row's distance follows only where it is the bot's own estimate; not offered while a request is still waiting for approval) and **Remove**
+  (an open row is emptied; for one a pilot holds, see above: back to OPEN while there is time, emptied otherwise, and the pilot is told). Each is shown back before **Apply**, and checked again when it is applied.
+- When a pilot signs up for an open ferry, the managers are told: a message in the channel of each role with **Manage ferry flights** (pinging the role), or a direct message to the server owner when there is none.
 - A ferry on record whose row has gone from the tab (a manager deleted it, or wrote OPEN over it by hand) can never be flown, so the bot lets go of it the next time it would have blocked a pilot or an aircraft.
 - When a pilot sends `ferry`, the bot first reads the tab and lists the open ones (OPEN in any capitals) with their time limits; the pilot replies with the number of the one they want, or `new` for a ferry that isn't
   listed, which carries on as below. Taking one puts the pilot's name in place of OPEN and nothing else on the row, and it is theirs at once (a manager put it there, so nobody is asked), until its time limit. A row that
@@ -1283,7 +1290,7 @@ FsHub token.
   and are shown back in their own before anything is written.
 - Whenever a pilot reserves a ferry flight or asks for one, the bot reminds them that **all revenue-generating flights must be completed as a priority before they complete a ferry flight**.
 - The ferry goes on the tab at once, with the pilot, the route, the aircraft and tail number, **the day it was asked for and the straight-line distance** (each only where the tab has that
-  column; the distance is left blank when the bot doesn't know an airport). The people with **Approve ferry flights** (tick it for a role under *Who can do what*) are asked in that role's channel,
+  column; the distance is left blank when the bot doesn't know an airport). The people with **Manage ferry flights** (tick it for a role under *Who can do what*) are asked in that role's channel,
   with **Approve** and **Deny**. With nobody ticked, the server owner is asked by direct message. Nobody but an admin can approve their own.
 - **Denied**, the row is taken off the tab, the ferry is not tracked and the pilot is told. **Approve** opens a form for **the date and time (UTC) it has to be landed by**, with 48 hours from now filled in
   (a date alone means the end of that day; at most 30 days ahead), and the pilot is told it. A request waits until somebody answers it.

@@ -213,6 +213,18 @@ export function newFerryCells(values: string[][], sheet: FerrySheet, entry: { pi
   return { row, cells };
 }
 
+/**
+ * The cells that give a ferry's row a new route. Its distance follows only where it holds the bot's own estimate of the old route (a distance somebody
+ * typed, or none, is left as it is).
+ */
+export function routeChangeCells(sheet: FerrySheet, row: FerryRow, to: string, oldNm: number | null, newNm: number | null): Cell[] {
+  const { cols } = sheet;
+  const cells: Cell[] = [{ a1: `${colLetter(cols.route)}${row.row}`, value: routeKey(to) }];
+  const had = Number(row.distance.replace(/nm|[,\s]/gi, ''));
+  if (cols.distance >= 0 && row.distance !== '' && oldNm !== null && newNm !== null && had === Math.round(oldNm)) cells.push({ a1: `${colLetter(cols.distance)}${row.row}`, value: Math.round(newNm) });
+  return cells;
+}
+
 /** Empty a ferry's row again (its boxes are left unticked). */
 export function clearFerryCells(sheet: FerrySheet, row: FerryRow): Cell[] {
   const { cols } = sheet;

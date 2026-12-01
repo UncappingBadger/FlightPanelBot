@@ -5,7 +5,7 @@ import { normalizeFlightNumber, type NumberlessRow } from '../jobs/types.js';
 import { isUnsetPay, parseMoney } from './contributions.js';
 import { colLetter, findHeader, isCancelled, isTicked, PAID_COLUMNS, parseScheduleValues, parseSheetDate, sheetRefOf, type ParsedSchedule, type SheetRef } from '../jobs/sheet.js';
 import { plainNumber } from './flightPairing.js';
-import { clearFerryCells, doneFerryCells, ferryPayKey, isFerryTab, isOpenFerry, matchingRows, newFerryCells, OPEN_MARK, parseLandBy, readFerrySheet, routeKey, type FerryDone, type FerryMatch, type FerrySheet } from './ferrySheet.js';
+import { clearFerryCells, doneFerryCells, ferryPayKey, isFerryTab, isOpenFerry, matchingRows, newFerryCells, OPEN_MARK, parseLandBy, readFerrySheet, routeChangeCells, routeKey, type FerryDone, type FerryMatch, type FerrySheet } from './ferrySheet.js';
 import { carry, repair, targetOf } from './sheetCheck.js';
 import { DEBUG_BUILD, callerPath, dbg } from '../util/debugBuild.js';
 import { silentLogger, type Logger } from '../util/log.js';
@@ -798,6 +798,34 @@ export class SheetWriteBack {
       if (!row) return { cells: [], result: 'gone' };
       if (!isOpenFerry(row)) return { cells: [], result: 'taken' };
       return { cells: [{ a1: `${colLetter(sheet.cols.pilot)}${row.row}`, value: claim.pilot }], result: 'claimed' };
+    });
+  }
+
+  /** A manager removes an open ferry nobody has taken: its row is emptied, if it is still where it was (the same row and route) and still open. */
+  clearOpenFerry(panel: Panel, gid: string, target: { row: number; route: string }): Promise<'cleared' | 'taken' | 'gone'> {
+    return this.ferryWrite(panel, gid, (_values, sheet): { cells: Cell[]; result: 'cleared' | 'taken' | 'gone' } => {
+      const row = sheet.rows.find((r) => r.row === target.row && r.route === routeKey(target.route));
+      if (!row) return { cells: [], result: 'gone' };
+      if (!isOpenFerry(row)) return { cells: [], result: 'taken' };
+      return { cells: clearFerryCells(sheet, row), result: 'cleared' };
+    });
+  }
+
+  /** A manager gives an open ferry a new route (the row's distance follows if it is the bot's estimate), if it is still where it was and still open. */
+  changeOpenFerryRoute(panel: Panel, gid: string, target: { row: number; route: string; to: string; oldNm: number | null; newNm: number | null }): Promise<'changed' | 'taken' | 'gone'> {
+    return this.ferryWrite(panel, gid, (_values, sheet): { cells: Cell[]; result: 'changed' | 'taken' | 'gone' } => {
+      const row = sheet.rows.find((r) => r.row === target.row && r.route === routeKey(target.route));
+      if (!row) return { cells: [], result: 'gone' };
+      if (!isOpenFerry(row)) return { cells: [], result: 'taken' };
+      return { cells: routeChangeCells(sheet, row, target.to, target.oldNm, target.newNm), result: 'changed' };
+    });
+  }
+
+  /** A manager gives a pilot's ferry a new route: its unticked row is found as for the rest, and its route (and the bot's own distance estimate) changed. False when it is not there. */
+  changeFerryRoute(panel: Panel, gid: string, match: FerryMatch, to: string, oldNm: number | null, newNm: number | null): Promise<boolean> {
+    return this.ferryWrite(panel, gid, (_values, sheet) => {
+      const row = matchingRows(sheet, match).filter((r) => !r.done).at(-1);
+      return { cells: row ? routeChangeCells(sheet, row, to, oldNm, newNm) : [], result: row !== undefined };
     });
   }
 

@@ -139,7 +139,7 @@ export class FerryDesk {
       }
     }
     if (mine.length === 0) {
-      return say(user, problem ? "I couldn't read your airline's sheet just now. Try `add ferry` again in a minute." : "You can't add ferry flights for any airline here. It needs **Approve ferry flights** ticked for one of your roles (the server owner and admins can always), a **Ferry Flights** tab in the airline's sheet, and the bot writing to the sheet.");
+      return say(user, problem ? "I couldn't read your airline's sheet just now. Try `add ferry` again in a minute." : "You can't add ferry flights for any airline here. It needs **Manage ferry flights** ticked for one of your roles (the server owner and admins can always), a **Ferry Flights** tab in the airline's sheet, and the bot writing to the sheet.");
     }
     const draft: Draft = { mode: 'add', step: 'dep', panels: mine.map((p) => p.id), displayName: null, expiresAt: this.now() + DRAFT_MS, tries: 0 };
     if (mine.length > 1) {
@@ -150,6 +150,45 @@ export class FerryDesk {
     draft.panelId = mine[0]!.id;
     this.drafts.set(user.id, draft);
     return say(user, `➕ **Add a ferry flight** for **${plainText(mine[0]!.airlineName)}**. It goes on the Ferry Flights tab as OPEN, and pilots who send \`ferry\` are offered it. What is the **departure airport**? Send its ICAO code, like \`EGLL\`. Say \`cancel\` to stop.`);
+  }
+
+  /**
+   * A manager gives an open ferry (an OPEN row) to a pilot: it is theirs at once, as if they had taken it themselves, and they are told. It names the aircraft
+   * the row gives (or, with only a tail number, that aircraft's type). Refused, in words, when the pilot has no FsHub ID the bot can use, or the row names no aircraft.
+   */
+  async assignOpen(ctx: BotContext, panel: Panel, open: OpenFerry, user: { id: string; username: string; globalName: string | null }, displayName: string | null): Promise<{ ferry: Ferry; told: boolean }> {
+    const fshubId = trustedFshubId(ctx.store, user.id);
+    if (fshubId === null) throw new FerryError(`<@${user.id}> has no FsHub pilot ID I can use. They can send me \`fshub 1234\` (their own number), or you can set it with **Correct a pilot's FsHub ID**.`);
+    let pilotName = ctx.store.getPilotName(user.id);
+    if (!pilotName) {
+      pilotName = sheetNameOf(str(displayName, 40), str(user.globalName, 40), user.username);
+      ctx.store.setPilotName(user.id, pilotName, this.now());
+    }
+    const named = open.tail ? await this.service.aircraftNamed(panel, open.tail) : null;
+    const type = open.aircraft ? normalizeAircraft(open.aircraft) : (named?.type ?? null);
+    if (type === null || !TYPE.test(type)) throw new FerryError('That ferry names no aircraft type. Put the type in its row on the sheet first.');
+    let tail = open.tail;
+    let serial = named?.serial ?? null;
+    if (!tail) {
+      const found = await this.service.aircraftAt(panel, type, open.dep);
+      if (found && found.here.length === 1) {
+        tail = found.here[0]!.tail;
+        serial = found.here[0]!.serial;
+      }
+    }
+    const ferry = await this.service.claim(panel, { discordId: user.id, username: user.username, fshubId, pilotName, open, aircraft: type, tail, serial });
+    const until = `<t:${Math.floor((ferry.deadline as number) / 1000)}:F>`;
+    const told = await this.dm(user.id, `📋 A manager gave you the ferry flight **${ferryRoute(ferry)}** in the **${plainText(ferryAircraftText(ferry))}**. It is yours: your name is on its row of the Ferry Flights tab. Fly it and land by ${until}. I'll tick it once FsHub shows it. Send \`ferry cancel ${ferry.dep}-${ferry.arr}\` to give it back.\n${REVENUE_FIRST}`);
+    return { ferry, told };
+  }
+
+  /** A manager gives a pilot's ferry a new route; the pilot is told, and has to fly the new one. */
+  async changeHeldRoute(ctx: BotContext, ferry: Ferry, dep: string, arr: string): Promise<{ ferry: Ferry; told: boolean }> {
+    const before = ferryRoute(ferry);
+    const changed = await this.service.changeRoute(ferry, dep, arr);
+    const until = changed.deadline === null ? '' : ` You must land it by <t:${Math.floor(changed.deadline / 1000)}:F>.`;
+    const told = await this.dm(changed.discordId, `✏️ Your airline's management changed your ferry flight **${before}**: it is now **${ferryRoute(changed)}** in the **${plainText(ferryAircraftText(changed))}**. It is still yours.${until} Fly the new route: the old one will not count.`);
+    return { ferry: changed, told };
   }
 
   /** The time limit of the ferry being added is wanted. */
@@ -419,6 +458,8 @@ export class FerryDesk {
         throw e;
       }
       const until = `<t:${Math.floor((ferry.deadline as number) / 1000)}:F>`;
+      // The managers are told that somebody has signed up.
+      await this.toManagers(ctx, panel, `✋ **${plainText(ferry.pilotName)}** signed up for the open ferry flight **${ferryRoute(ferry)}** in the **${plainText(ferryAircraftText(ferry))}**. They must land it by ${until}.`);
       return say(
         user,
         `✅ **${ferryRoute(ferry)}** in the **${plainText(ferryAircraftText(ferry))}** is yours: your name is on its row of the Ferry Flights tab. Fly it and land by ${until}${draft.claim.landBy === null ? ` (${FERRY_HOURS} hours from now)` : ''}. I'll tick it once FsHub shows it${ferry.tail ? `, flown in ${plainText(ferry.tail)}` : ''}. Send \`ferry cancel ${ferry.dep}-${ferry.arr}\` to give it back.${note ? `\n⚠️ ${note}` : ''}\n${REVENUE_FIRST}`,
@@ -559,7 +600,7 @@ export class FerryDesk {
     if (!asksWhen) await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     const who = await this.standing(panel, interaction.user.id);
-    if (!who || !mayDo(ctx.store, panel.guildId, who, 'ferry', panel.id)) return said("You can't approve ferry flights for this airline. It needs **Approve ferry flights** for one of your roles.");
+    if (!who || !mayDo(ctx.store, panel.guildId, who, 'ferry', panel.id)) return said("You can't approve ferry flights for this airline. It needs **Manage ferry flights** for one of your roles.");
     if (ferry.discordId === interaction.user.id && !who.admin) return said("You can't approve your own ferry. Another manager has to.");
     const by = interaction.user.globalName ?? interaction.user.username;
     const already = () => said(`That ferry has already been dealt with (${ctx.store.getFerry(ferry.id)?.status ?? 'gone'}). Nothing was changed.`);

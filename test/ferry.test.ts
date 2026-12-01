@@ -849,7 +849,7 @@ describe('ferry flights among the pilot\'s flights, and released from there', ()
 
   it('shows one taken from the sheet as theirs to fly, and gives it back as OPEN', async () => {
     w.sheet.grids.get('7')![1] = ['OPEN', '', 'EGLL-LSZH', '', 'FALSE', '', 'FALSE'];
-    const mine = await w.service.claim(panelOf(w), { discordId: PILOT, username: 'alex', fshubId: 1001, pilotName: 'Alex', open: { row: 2, dep: 'EGLL', arr: 'LSZH', aircraft: 'A320', tail: null, nm: null, landBy: null }, aircraft: 'A320', tail: 'G-AAAA', serial: 11 });
+    const mine = await w.service.claim(panelOf(w), { discordId: PILOT, username: 'alex', fshubId: 1001, pilotName: 'Alex', open: { row: 2, dep: 'EGLL', arr: 'LSZH', aircraft: 'A320', tail: null, nm: null, landBy: null, lapsed: false }, aircraft: 'A320', tail: 'G-AAAA', serial: 11 });
     assert.equal(w.sheet.row(2).Pilot, 'Alex');
     await say(pilot, 'flights');
     assert.match(pilot.lastText, /\*\*Ferry\*\* · EGLL → LSZH · A320 G-AAAA\n↳ ✅ Yours to fly: land by <t:\d+:F>/);
@@ -927,7 +927,9 @@ describe('ferry flights the managers leave OPEN on the tab', () => {
     assert.deepEqual(w.sheet.row(2), { Pilot: 'Alex', Route: 'EGLL-LSZH', Aircraft: 'A320', Distance: '340' }, 'only the name changed');
     assert.match(last(f, PILOT), /is yours: your name is on its row of the Ferry Flights tab\. Fly it and land by <t:\d+:F> \(48 hours from now\)/);
     assert.ok(last(f, PILOT).includes(REVENUE_FIRST));
-    assert.equal(f.posts.length, 0, 'a manager put it there, so no approval is asked');
+    assert.equal(f.posts.length, 1, 'a manager put it there, so no approval is asked, but the managers are told');
+    assert.match(f.posts[0]!.content, /signed up for the open ferry flight/);
+    assert.doesNotMatch(f.posts[0]!.content, /to approve/);
     assert.equal(f.desk.hasDraft(PILOT), false);
   });
 
@@ -1029,7 +1031,7 @@ describe('ferry flights the managers leave OPEN on the tab', () => {
     await start();
     await say('1');
     assert.equal(ferry().decidedBy, 'sheet');
-    await assert.rejects(w.service.claim(panelOf(w), { discordId: PILOT, username: 'alex', fshubId: 1001, pilotName: 'Alex', open: { row: 3, dep: 'EGLL', arr: 'LSZH', aircraft: 'A320', tail: null, nm: null, landBy: null }, aircraft: 'A320', tail: null, serial: null }), /already have a ferry open from EGLL to LSZH/);
+    await assert.rejects(w.service.claim(panelOf(w), { discordId: PILOT, username: 'alex', fshubId: 1001, pilotName: 'Alex', open: { row: 3, dep: 'EGLL', arr: 'LSZH', aircraft: 'A320', tail: null, nm: null, landBy: null, lapsed: false }, aircraft: 'A320', tail: null, serial: null }), /already have a ferry open from EGLL to LSZH/);
   });
 });
 
@@ -1139,7 +1141,7 @@ describe('a manager adds a ferry flight with add ferry', () => {
 
   it('is for managers only, and for an airline that takes ferry flights', async () => {
     await f.desk.addCommand(f.ctx, dm(f, OTHER));
-    assert.match(last(f, OTHER), /You can't add ferry flights for any airline here\. It needs \*\*Approve ferry flights\*\*/);
+    assert.match(last(f, OTHER), /You can't add ferry flights for any airline here\. It needs \*\*Manage ferry flights\*\*/);
     await add();
     await manager('EGLL');
     await manager('LSZH');
@@ -1283,5 +1285,102 @@ describe('a tab with no Date column, and ferries whose rows were changed by hand
   it('still refuses while that other request has its row on the tab', async () => {
     await w.service.create(panelOf(w), request({ discordId: OTHER, pilotName: 'Sam', fshubId: 1002 }));
     await assert.rejects(w.service.create(panelOf(w), request({ arr: 'LFPG' })), /G-AAAA already has a ferry waiting/);
+  });
+});
+
+describe('management of ferry flights: removing, changing the route, giving to a pilot, and the notice of a sign-up', () => {
+  let w: World;
+  let f: Fakes;
+  const grid = () => w.sheet.grids.get('7')!;
+  const open = (over: Partial<Parameters<FerryService['claim']>[1]['open']> = {}) => ({ row: 2, dep: 'EGLL', arr: 'LSZH', aircraft: 'A320', tail: null, nm: null, landBy: null, lapsed: false, ...over });
+  /** An open row on the first line of the tab (Pilot, Date, Route, Distance, Flight Completed, Pilot Pay, Pilot Paid, Aircraft). */
+  const openRow = (over: { route?: string; distance?: string; aircraft?: string; pilot?: string } = {}) => {
+    if (!grid()[0]!.includes('Aircraft')) grid()[0]!.push('Aircraft');
+    grid()[1] = [over.pilot ?? 'OPEN', '', over.route ?? 'EGLL-LSZH', over.distance ?? '', 'FALSE', '', 'FALSE', over.aircraft ?? 'A320'];
+  };
+
+  beforeEach(async () => {
+    w = await world();
+    f = discord(w);
+    w.h.store.saveRoleAccess({ guildId: w.h.panel.guildId, roleId: ROLE, channelId: CHANNEL, panelIds: [w.h.panel.id], tasks: ['ferry'], now: T0 });
+    for (let i = 0; i < 4; i++) grid().push(['', '', '', '', 'FALSE', '', 'FALSE']);
+  });
+  afterEach(() => w.h.close());
+
+  it('tells the managers when a pilot signs up for an open ferry', async () => {
+    openRow();
+    await f.desk.command(f.ctx, dm(f, PILOT), '');
+    await f.desk.reply(f.ctx, dm(f, PILOT), '1');
+    assert.equal(f.posts.length, 1);
+    assert.deepEqual(f.posts[0]!.roles, [ROLE]);
+    assert.match(f.posts[0]!.content, /✋ \*\*Alex\*\* signed up for the open ferry flight \*\*EGLL → LSZH\*\* in the \*\*A320 G-AAAA\*\*\. They must land it by <t:\d+:F>\./);
+  });
+
+  it('removes an open ferry nobody has taken, and says so when a pilot has taken it or its row has gone', async () => {
+    openRow();
+    await w.service.removeOpen(panelOf(w), { row: 2, dep: 'EGLL', arr: 'LSZH' });
+    assert.deepEqual(w.sheet.row(2), {});
+    await assert.rejects(w.service.removeOpen(panelOf(w), { row: 2, dep: 'EGLL', arr: 'LSZH' }), /no longer on the tab/);
+    openRow({ pilot: 'Sam' });
+    await assert.rejects(w.service.removeOpen(panelOf(w), { row: 2, dep: 'EGLL', arr: 'LSZH' }), /A pilot has taken that one/);
+    assert.equal(w.sheet.row(2).Pilot, 'Sam', 'their row is left alone');
+  });
+
+  it('changes the route of an open ferry, and its distance only where that is the bot\'s own estimate', async () => {
+    const old = await w.service.distance('EGLL', 'LSZH');
+    const next = await w.service.distance('EGLL', 'LFPG');
+    openRow({ distance: String(old) });
+    await w.service.changeOpenRoute(panelOf(w), { row: 2, dep: 'EGLL', arr: 'LSZH' }, 'EGLL', 'LFPG');
+    assert.deepEqual([w.sheet.row(2).Route, w.sheet.row(2).Distance], ['EGLL-LFPG', String(next)]);
+    openRow({ distance: '999' });
+    await w.service.changeOpenRoute(panelOf(w), { row: 2, dep: 'EGLL', arr: 'LSZH' }, 'EGLL', 'LFPG');
+    assert.deepEqual([w.sheet.row(2).Route, w.sheet.row(2).Distance], ['EGLL-LFPG', '999']);
+    await assert.rejects(w.service.changeOpenRoute(panelOf(w), { row: 2, dep: 'EGLL', arr: 'LSZH' }, 'EGLL', 'LFPG'), /no longer on the tab/);
+    await assert.rejects(w.service.changeOpenRoute(panelOf(w), { row: 2, dep: 'EGLL', arr: 'LFPG' }, 'EGLL', 'EGLL'), /different airport/);
+  });
+
+  it('changes the route of a ferry a pilot holds: the row, the record and the flight that has to be flown, and the pilot is told', async () => {
+    openRow();
+    await f.desk.command(f.ctx, dm(f, PILOT), '');
+    await f.desk.reply(f.ctx, dm(f, PILOT), '1');
+    const mine = w.h.store.listFerries(w.h.panel.id, ['approved'])[0]!;
+    const { ferry: changed, told } = await f.desk.changeHeldRoute(f.ctx, mine, 'EGLL', 'LFPG');
+    assert.equal(told, true);
+    assert.deepEqual([changed.dep, changed.arr, changed.deadline, w.sheet.row(2).Route, w.sheet.row(2).Pilot], ['EGLL', 'LFPG', mine.deadline, 'EGLL-LFPG', 'Alex']);
+    assert.match(last(f, PILOT), /management changed your ferry flight \*\*EGLL → LSZH\*\*: it is now \*\*EGLL → LFPG\*\*[\s\S]*the old one will not count/);
+    // The new route is the one that counts.
+    w.h.clock.now += 5 * HOUR;
+    w.h.store.upsertFshubFlights(w.h.panel.id, [{ flightId: 977, pilotId: 1001, pilotName: 'Alex', dep: 'EGLL', arr: 'LFPG', departedAt: w.h.clock.now - 2 * HOUR, arrivedAt: w.h.clock.now - HOUR, aircraftIcao: 'A320', aircraftName: null, scheduleStatus: null, landingRate: -150, callsign: 'TST123' }]);
+    w.books = new Map([[977, { serial: 11, type: 'A320', registration: 'G-AAAA' }]]);
+    await w.service.run();
+    assert.equal(w.h.store.getFerry(mine.id)!.status, 'completed');
+    assert.equal(w.sheet.row(2)['Flight Completed'], 'TRUE');
+  });
+
+  it('will not change the route of a ferry still waiting for approval, or one whose row has gone', async () => {
+    const waiting = await w.service.create(panelOf(w), request());
+    await assert.rejects(w.service.changeRoute(waiting, 'EGLL', 'LFPG'), /Only a ferry that is approved or taken/);
+    w.service.approve(waiting.id, MANAGER);
+    grid()[1]![2] = 'EGLL-EGKK';
+    await assert.rejects(w.service.changeRoute(w.h.store.getFerry(waiting.id)!, 'EGLL', 'LFPG'), /row is not on the Ferry Flights tab any more/);
+    assert.equal(w.h.store.getFerry(waiting.id)!.arr, 'LSZH');
+  });
+
+  it('gives an open ferry to a pilot: their name on the row, theirs at once, and they are told', async () => {
+    openRow();
+    const { ferry, told } = await f.desk.assignOpen(f.ctx, panelOf(w), open(), { id: PILOT, username: 'alex', globalName: 'Alex' }, 'Alex');
+    assert.equal(told, true);
+    assert.deepEqual([ferry.status, ferry.decidedBy, ferry.tail, ferry.serial, ferry.deadline, w.sheet.row(2).Pilot], ['approved', 'sheet', 'G-AAAA', 11, w.h.clock.now + FERRY_WINDOW_MS, 'Alex']);
+    assert.match(last(f, PILOT), /A manager gave you the ferry flight \*\*EGLL → LSZH\*\* in the \*\*A320 G-AAAA\*\*\. It is yours[\s\S]*Fly it and land by <t:\d+:F>/);
+    assert.ok(last(f, PILOT).includes(REVENUE_FIRST));
+  });
+
+  it('will not give it to a pilot with no FsHub ID, or when the row names no aircraft, and leaves the row as it was', async () => {
+    openRow();
+    await assert.rejects(f.desk.assignOpen(f.ctx, panelOf(w), open(), { id: OTHER, username: 'sam', globalName: null }, null), /has no FsHub pilot ID I can use/);
+    openRow({ aircraft: '' });
+    await assert.rejects(f.desk.assignOpen(f.ctx, panelOf(w), open({ aircraft: null }), { id: PILOT, username: 'alex', globalName: 'Alex' }, 'Alex'), /names no aircraft type/);
+    assert.equal(w.sheet.row(2).Pilot, 'OPEN');
+    assert.deepEqual(w.h.store.listFerries(w.h.panel.id, ['pending', 'approved']), []);
   });
 });

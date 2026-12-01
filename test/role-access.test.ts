@@ -87,9 +87,9 @@ describe('who may do what', () => {
     assert.deepEqual(h.store.getRoleAccess(role.id)!.panelIds, []);
   });
 
-  it('has 22 tasks, two of which (reports and ferry approvals) are not something chosen from a menu', () => {
+  it('has 22 tasks, one of which (receiving reports) is not something chosen from a menu', () => {
     assert.equal(TASKS.length, 22);
-    assert.deepEqual(TASKS.filter((t) => !t.menu).map((t) => t.id), ['reports', 'ferry']);
+    assert.deepEqual(TASKS.filter((t) => !t.menu).map((t) => t.id), ['reports']);
   });
 });
 
@@ -198,7 +198,7 @@ describe('the settings page and the posted menu', () => {
   it('needs only a channel for the owner and admins, and gives them every task', async () => {
     const saved = await save({ roleId: null, panelIds: [], tasks: [] });
     assert.equal(saved.entry.owner, true);
-    assert.equal(optionsOf(chan()).length, 20);
+    assert.equal(optionsOf(chan()).length, 21);
     assert.match(chan().live[0]!.payload.content, /the server owner and admins · every airline/);
   });
 
@@ -524,6 +524,63 @@ describe('the task screens', () => {
     assert.match(done.content, /Took the pilot off the ferry flight \*\*EGLL → LSZH\*\*\. It is OPEN on the sheet again, and the pilot has been told\./);
     assert.equal(reopened.length, 1);
     assert.match(pilot.lastText, /removed by your airline's management[\s\S]*it is OPEN on the sheet again/);
+  });
+
+  it('manages ferry flights from the menu: lists open and held ones, removes, changes a route and gives one to a pilot', async () => {
+    tick(['ferry']);
+    const calls: string[] = [];
+    const lone = { row: 2, dep: 'EGLL', arr: 'LSZH', aircraft: 'A320', tail: null, nm: 340, landBy: h.clock.now + 24 * HOUR, lapsed: false };
+    const held = h.store.createFerry({ panelId: pid(), discordId: PILOT, username: 'alex', fshubId: 1001, pilotName: 'Alex', dep: 'EGLL', arr: 'LFPG', aircraft: 'A320', tail: 'G-AAAA', serial: 11, requestedAt: h.clock.now });
+    h.store.updateFerry(held.id, { status: 'approved', decidedBy: 'sheet', deadline: h.clock.now + 24 * HOUR });
+    const service = {
+      unavailable: () => null,
+      openFerries: async () => [lone],
+      unknownAirports: async (codes: string[]) => codes.filter((c) => c === 'ZZZZ'),
+      removeOpen: async (_p: unknown, o: { row: number }) => void calls.push(`remove ${o.row}`),
+      changeOpenRoute: async (_p: unknown, o: { row: number }, dep: string, arr: string) => void calls.push(`route ${o.row} ${dep}-${arr}`),
+    };
+    d.ctx.ferries = {
+      service,
+      assignOpen: async (_c: unknown, _p: unknown, o: { row: number }, user: { id: string }) => (calls.push(`assign ${o.row} ${user.id}`), { ferry: { dep: 'EGLL', arr: 'LSZH' }, told: true }),
+      changeHeldRoute: async (_c: unknown, fe: { id: number }, dep: string, arr: string) => (calls.push(`held ${fe.id} ${dep}-${arr}`), { ferry: { dep, arr }, told: true }),
+      withdraw: async () => (calls.push('withdraw'), 'reopened'),
+    } as never;
+
+    const s = await choose('ferry');
+    const pick = parts(s.components).find((c) => c.placeholder === 'Choose the ferry flight');
+    assert.deepEqual(pick.options.map((o: any) => o.label), ['OPEN · EGLL → LSZH · A320', 'alex · EGLL → LFPG · A320 G-AAAA · taken']);
+
+    // An open ferry: give it to a pilot, change its route, remove it.
+    const detail = await component(idOf(s, 'Choose the ferry flight'), 'string', [pick.options[0].value]);
+    assert.deepEqual(labels(detail), ['Give to a pilot', 'Change route', 'Remove', 'Back', 'Close']);
+    assert.match(detail.content, /\*\*OPEN\*\* ferry flight \*\*EGLL → LSZH\*\* in the \*\*A320\*\*, 340 nm\. Nobody has taken it\.[\s\S]*It has to be landed by <t:\d+:F>/);
+    const give = await submit(await open(detail, 'Give to a pilot'), { user: pilot });
+    assert.match(give.content, new RegExp(`Give the open ferry flight \\*\\*EGLL → LSZH\\*\\* to <@${PILOT}>\\?`));
+    assert.deepEqual(calls, [], 'nothing before Apply');
+    assert.match((await click(give, 'Apply')).content, new RegExp(`✅ \\*\\*EGLL → LSZH\\*\\* is now <@${PILOT}>'s\\. They have been told\\.`));
+    const bad = await submit(await open(detail, 'Change route'), { text: { dep: 'EGLL', arr: 'ZZZZ' } });
+    assert.match(bad.content, /I don't know an airport called ZZZZ/);
+    const same = await submit(await open(detail, 'Change route'), { text: { dep: 'EGLL', arr: 'EGLL' } });
+    assert.match(same.content, /different airport/);
+    const route = await submit(await open(detail, 'Change route'), { text: { dep: 'egll', arr: 'lfpg' } });
+    assert.match(route.content, /Change the ferry flight \*\*EGLL → LSZH\*\* to \*\*EGLL → LFPG\*\*\?[\s\S]*Nobody has taken it, so nobody is told/);
+    assert.match((await click(route, 'Apply')).content, /The open ferry flight is now \*\*EGLL → LFPG\*\*/);
+    const gone = await click(detail, 'Remove');
+    assert.match(gone.content, /Remove the open ferry flight \*\*EGLL → LSZH\*\*\?[\s\S]*Its row on the Ferry Flights tab is emptied/);
+    assert.match((await click(gone, 'Apply')).content, /Removed the open ferry flight \*\*EGLL → LSZH\*\*\. Its row is empty again/);
+    assert.deepEqual(calls, [`assign 2 ${PILOT}`, 'route 2 EGLL-LFPG', 'remove 2']);
+
+    // A ferry a pilot holds: change its route, or take the pilot off.
+    const taken = await component(idOf(await choose('ferry'), 'Choose the ferry flight'), 'string', [pick.options[1].value]);
+    assert.deepEqual(labels(taken), ['Change route', 'Remove', 'Back', 'Close']);
+    assert.match(taken.content, new RegExp(`\\*\\*EGLL → LFPG\\*\\* in the \\*\\*A320 G-AAAA\\*\\*, held by <@${PILOT}>`));
+    const held2 = await submit(await open(taken, 'Change route'), { text: { dep: 'EGLL', arr: 'EGKK' } });
+    assert.match(held2.content, /the pilot is told: they have to fly the new route/);
+    assert.match((await click(held2, 'Apply')).content, /The ferry flight is now \*\*EGLL → EGKK\*\*\. The pilot has been told/);
+    const off = await click(taken, 'Remove');
+    assert.match(off.content, /It goes back to OPEN on the Ferry Flights tab \(or comes off it, if its time limit has passed\)/);
+    assert.match((await click(off, 'Apply')).content, /It is OPEN on the sheet again, and the pilot has been told/);
+    assert.deepEqual(calls.slice(3), [`held ${held.id} EGLL-EGKK`, 'withdraw']);
   });
 
   it("corrects a pilot's FsHub ID, and tells the pilot who did it", async () => {

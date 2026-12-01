@@ -43,7 +43,7 @@ export class FerryError extends Error {
   }
 }
 
-export type FerrySheetWriter = Pick<SheetWriteBack, 'enabledFor' | 'ferryTab' | 'addFerry' | 'clearFerry' | 'completeFerry' | 'readFerries' | 'claimFerry' | 'giveBackFerry'>;
+export type FerrySheetWriter = Pick<SheetWriteBack, 'enabledFor' | 'ferryTab' | 'addFerry' | 'clearFerry' | 'completeFerry' | 'readFerries' | 'claimFerry' | 'giveBackFerry' | 'clearOpenFerry' | 'changeOpenFerryRoute' | 'changeFerryRoute'>;
 
 /**
  * `decidedBy` of a ferry a pilot took from an OPEN row of the tab: no manager approved it, because a manager put it there. Such a ferry is given
@@ -65,6 +65,8 @@ export interface OpenFerry {
   nm: number | null;
   /** The time it has to be landed by (the row's Land By), or null when the row gives none: then the pilot has 48 hours from taking it. */
   landBy: number | null;
+  /** Its time limit has passed, so it is no longer offered to pilots. */
+  lapsed: boolean;
 }
 
 export interface FerryAircraft {
@@ -246,7 +248,7 @@ export class FerryService {
    * not yet flown, and with time left on its limit when it has one. Null when the tab can't be read just now, in which case a pilot is simply asked for a
    * ferry of their own.
    */
-  async openFerries(panel: Panel): Promise<OpenFerry[] | null> {
+  async openFerries(panel: Panel, includeLapsed = false): Promise<OpenFerry[] | null> {
     try {
       const gid = await this.ferryTab(panel);
       if (gid === null) return null;
@@ -256,14 +258,64 @@ export class FerryService {
         const legs = /^([A-Z]{4})-([A-Z]{4})$/.exec(r.route);
         if (!legs || legs[1] === legs[2]) return [];
         const landBy = parseLandBy(r.landBy);
-        if (landBy !== null && landBy <= now) return [];
+        const lapsed = landBy !== null && landBy <= now;
+        if (lapsed && !includeLapsed) return [];
         const nm = Number(r.distance.replace(/nm|[,\s]/gi, ''));
-        return [{ row: r.row, dep: legs[1] as string, arr: legs[2] as string, aircraft: r.aircraft || null, tail: r.tail || null, nm: Number.isFinite(nm) && nm > 0 ? nm : null, landBy }];
+        return [{ row: r.row, dep: legs[1] as string, arr: legs[2] as string, aircraft: r.aircraft || null, tail: r.tail || null, nm: Number.isFinite(nm) && nm > 0 ? nm : null, landBy, lapsed }];
       });
     } catch (e) {
       this.log.warn(`Could not look for open ferry flights of ${panel.airlineName}: ${e instanceof Error ? e.message : String(e)}`);
       return null;
     }
+  }
+
+  /** A manager removes an open ferry nobody has taken: its row is emptied. Refused, in words, when a pilot has taken it or its row has gone. */
+  async removeOpen(panel: Panel, open: Pick<OpenFerry, 'row' | 'dep' | 'arr'>): Promise<void> {
+    const gid = await this.ferryTab(panel);
+    if (gid === null) throw new FerryError("Your airline's sheet has no **Ferry Flights** tab I can write to.");
+    let result: 'cleared' | 'taken' | 'gone';
+    try {
+      result = await this.d.writeback!.clearOpenFerry(panel, gid, { row: open.row, route: `${open.dep}-${open.arr}` });
+    } catch (e) {
+      throw new FerryError(`I couldn't change the sheet (${e instanceof Error ? e.message : 'something went wrong'}). Nothing was changed.`);
+    }
+    if (result === 'taken') throw new FerryError('A pilot has taken that one in the meantime. Open the list again.');
+    if (result === 'gone') throw new FerryError('That row is no longer on the tab. Open the list again.');
+  }
+
+  /** A manager gives an open ferry a new route. */
+  async changeOpenRoute(panel: Panel, open: Pick<OpenFerry, 'row' | 'dep' | 'arr'>, dep: string, arr: string): Promise<void> {
+    if (dep === arr) throw new FerryError('The destination has to be a different airport.');
+    const gid = await this.ferryTab(panel);
+    if (gid === null) throw new FerryError("Your airline's sheet has no **Ferry Flights** tab I can write to.");
+    const [oldNm, newNm] = await Promise.all([this.distance(open.dep, open.arr).catch(() => null), this.distance(dep, arr).catch(() => null)]);
+    let result: 'changed' | 'taken' | 'gone';
+    try {
+      result = await this.d.writeback!.changeOpenFerryRoute(panel, gid, { row: open.row, route: `${open.dep}-${open.arr}`, to: `${dep}-${arr}`, oldNm, newNm });
+    } catch (e) {
+      throw new FerryError(`I couldn't change the sheet (${e instanceof Error ? e.message : 'something went wrong'}). Nothing was changed.`);
+    }
+    if (result === 'taken') throw new FerryError('A pilot has taken that one in the meantime. Open the list again.');
+    if (result === 'gone') throw new FerryError('That row is no longer on the tab. Open the list again.');
+  }
+
+  /** A manager gives a pilot's ferry (approved, or taken from the sheet) a new route: its row and the record both change, and its time limit stays. */
+  async changeRoute(ferry: Ferry, dep: string, arr: string): Promise<Ferry> {
+    if (ferry.status !== 'approved') throw new FerryError('Only a ferry that is approved or taken can have its route changed.');
+    if (dep === arr) throw new FerryError('The destination has to be a different airport.');
+    const panel = this.d.store.getPanel(ferry.panelId);
+    const gid = panel ? await this.ferryTab(panel) : null;
+    if (!panel || gid === null) throw new FerryError("Your airline's sheet has no **Ferry Flights** tab I can write to.");
+    const [oldNm, newNm] = await Promise.all([this.distance(ferry.dep, ferry.arr).catch(() => null), this.distance(dep, arr).catch(() => null)]);
+    let changed: boolean;
+    try {
+      changed = await this.d.writeback!.changeFerryRoute(panel, gid, matchOf(ferry), `${dep}-${arr}`, oldNm, newNm);
+    } catch (e) {
+      throw new FerryError(`I couldn't change the sheet (${e instanceof Error ? e.message : 'something went wrong'}). Nothing was changed.`);
+    }
+    if (!changed) throw new FerryError("Its row is not on the Ferry Flights tab any more (somebody has changed or removed it), so nothing was changed.");
+    this.d.store.updateFerry(ferry.id, { dep, arr }, 'approved');
+    return this.d.store.getFerry(ferry.id) as Ferry;
   }
 
   /**
