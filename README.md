@@ -988,6 +988,12 @@ two airports and landing window (the end of a window may differ by up to two min
   nothing in it is ever written (not a space, a note or a formula), the sheet is read afresh just before, and a number is not written
   to a row when another row for the same flight (the same two airports on the same day) already has it. A row with no match is left
   empty. The next read then finds the numbers as the rows' own, so they are the flights' IDs by the sheet's say-so.
+- **It warns about a landing window that disagrees.** A row still to be flown or ticked, whose window is not that of Aeroconomy's flight on
+  the same route starting the same day, is reported by direct message to the people who **Receive hard landing reports** (the server owner
+  when there are none), once for each such row: the row, both windows, and the landings the bot would not count (it goes by the sheet's
+  window, give or take an hour). A published flight that another row matches exactly is that row's, a row with a number of its own is only
+  compared with that number, and a route and day Aeroconomy does not list is left alone. Nothing is changed in the sheet or on the panel
+  (`src/services/windowCheck.ts`).
 - **It goes slowly, in the background.** Aeroconomy limits how fast it can be asked, so the bot reads one page every two and a half
   seconds (a first read takes a few minutes), waits as long as a "slow down" says, and reads again every six hours. What it read is kept
   in the bot's database, so a restart does not start over. Nothing else the bot does waits for it.

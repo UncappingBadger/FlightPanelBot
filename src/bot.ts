@@ -35,6 +35,7 @@ import { FlightNumberFiller } from './services/flightNumberFill.js';
 import { AutoCompleter } from './services/autoComplete.js';
 import { DailyNote } from './services/dailyNote.js';
 import { Doris } from './services/doris.js';
+import { WindowCheck } from './services/windowCheck.js';
 import { DepartureWarnings } from './services/departureWarnings.js';
 import { JobEvents } from './services/events.js';
 import { FlightTimes } from './services/flightTime.js';
@@ -162,8 +163,10 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   let distances: DistanceFiller | null = null;
   // The same sheet's empty Flight Number cells get the flights' numbers written in, once the numbers are read (set up with the write-back, below).
   let flightNumbers: FlightNumberFiller | null = null;
+  // And a row whose landing window is not Aeroconomy's is reported to the managers (set up below, once they can be messaged).
+  let windows: WindowCheck | null = null;
   const refresher: SourceRefresher = new SourceRefresher(store, jobs, sourceSelector({ fallback: DEMO ? demoSource : null, ...(DEBUG_BUILD ? { fetchFn: localSheetFetch(debugSheets, fetch, log, feeder?.make) } : {}) }), log, appNow, (panel, list, fetched) => (distances ? distances.enrich(panel, aeroNumbers.enrich(panel, list), fetched) : aeroNumbers.enrich(panel, list)), slot, async (panel, fetched) => {
-    await Promise.all([distances?.run(panel, fetched), flightNumbers?.run(panel, fetched)]);
+    await Promise.all([distances?.run(panel, fetched), flightNumbers?.run(panel, fetched), windows?.run(panel, fetched)]);
   });
   const panels = new PanelService(store, jobs, log);
   // AeroDAQ's in-game market and fuel prices: public and read-only. It is only asked when someone uses /fuel or a server has a market board.
@@ -230,6 +233,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   const airports = new AirportDirectory(store, { logger: log, userAgent: `FlightPanelBot/${process.env.FPB_VERSION ?? 'dev'}` });
   distances = new DistanceFiller({ writeback, airports, positions: (codes) => store.getAirportCoords(codes), getPanel: (id) => store.getPanel(id), logger: log });
   flightNumbers = new FlightNumberFiller({ writeback, numbers: aeroNumbers, logger: log });
+  windows = new WindowCheck({ store, numbers: aeroNumbers, send: async (discordId, content) => (await notifier?.dm(discordId, content)) === true, managers: managersOf, logger: log });
   // FsHub's public live feed (no token): who is flying now, so a warning skips a pilot already in the air, and a flight is looked for in
   // FsHub's own record the minute its pilot lands (it is only completed when FsHub shows it flown).
   const liveFeed = new LiveFeed({ logger: log, userAgent: `FlightPanelBot/${process.env.FPB_VERSION ?? 'dev'}` });

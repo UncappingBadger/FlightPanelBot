@@ -1025,6 +1025,9 @@ export const setupCommand: Command = {
           current.sheetId !== null && ctx.writeback?.enabledFor(current)
             ? "Where the sheet has a *Flight Number* column, I also write each flight's number into its empty cells there, flights long past included, and never over anything that is already in a cell."
             : null,
+          current.sheetId !== null
+            ? "A row whose landing window differs from Aeroconomy's for the same route and day is sent, once, to the people who **Receive hard landing reports** (the server owner when there are none). The sheet is not changed."
+            : null,
           "Only Aeroconomy's public pages are read: no account or token, and nothing about anyone is sent. Switch it off with `/setup flight-numbers mode:off`.",
         ];
         await interaction.editReply({ content: lines.filter((l) => l !== null).join('\n'), allowedMentions: noPings });

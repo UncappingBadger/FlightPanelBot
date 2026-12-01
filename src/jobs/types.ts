@@ -96,6 +96,8 @@ export interface FetchedJobs {
   blankDistances?: string[];
   /** Rows that could not be read as a flight: a flight somebody holds that may be one of them is not taken for gone. */
   unreadable?: UnreadableRow[];
+  /** A schedule sheet: the row (1 = the first row) each flight's key was read from, so a message can say where to look. */
+  rowOf?: ReadonlyMap<string, number>;
 }
 
 /** Something that can list the current jobs for an airline. Polled once every 24 hours. */

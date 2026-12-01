@@ -454,6 +454,7 @@ export function parseSheetCsv(text: string, now: number): FetchedJobs {
     return {
       jobs: schedule.jobs,
       warnings: schedule.warnings,
+      rowOf: schedule.rowOf,
       ...(schedule.unreadable ? { unreadable: schedule.unreadable } : {}),
       ...(schedule.blankDistances ? { blankDistances: schedule.blankDistances } : {}),
       ...(everyRow ? { blankFlightNumbers: everyRow } : {}),
