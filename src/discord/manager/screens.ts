@@ -37,7 +37,7 @@ import { plainText, truncate } from '../../util/format.js';
 import { commandInteraction, type CommandReply } from '../commandRun.js';
 import { setupCommand } from '../commands/setup.js';
 import type { BotContext, ComponentHandler } from '../context.js';
-import { ferryAircraftText, ferryRoute } from '../../services/ferry.js';
+import { ferryAircraftText, ferryRoute, isFromSheet } from '../../services/ferry.js';
 import { answerOrPutBack, describeError, UserError } from '../errors.js';
 import { askTest } from '../payTestUi.js';
 import { historyText, openList, runTimeText } from '../payrollUi.js';
@@ -302,7 +302,7 @@ function heldFlights(c: Cx): Held[] {
   }
   // Ferry flights asked for and not yet flown.
   for (const f of c.ctx.store.listFerries((c.panel as Panel).id, ['pending', 'approved'])) {
-    out.push({ value: `ferry|${f.id}`, label: `Ferry ${ferryRoute(f)} · ${ferryAircraftText(f)} · ${f.username} · ${f.status === 'pending' ? 'waiting' : 'approved'}`, who: f.discordId, code: ferryRoute(f), leg: null, ferryId: f.id });
+    out.push({ value: `ferry|${f.id}`, label: `Ferry ${ferryRoute(f)} · ${ferryAircraftText(f)} · ${f.username} · ${f.status === 'pending' ? 'waiting' : isFromSheet(f) ? 'taken' : 'approved'}`, who: f.discordId, code: ferryRoute(f), leg: null, ferryId: f.id });
   }
   return out;
 }
@@ -343,16 +343,17 @@ const releaseScreen: Screen = {
     if (!held) return show(i, releaseView(c, 0));
     if (held.ferryId !== undefined) {
       const id = held.ferryId;
+      const back = isFromSheet(c.ctx.store.getFerry(id) ?? { decidedBy: null });
       await ask(
         c,
         i,
-        [`Remove <@${held.who}>'s ferry flight **${held.code}**?`, 'The row comes off the Ferry Flights tab, and they are told in a private message.'],
+        [`Remove <@${held.who}>'s ferry flight **${held.code}**?`, back ? 'It goes back to OPEN on the Ferry Flights tab, and they are told in a private message.' : 'The row comes off the Ferry Flights tab, and they are told in a private message.'],
         async (p) => {
           const ferry = c.ctx.store.getFerry(id);
           const desk = c.ctx.ferries;
           if (!desk || !ferry || ferry.panelId !== (c.panel as Panel).id || (ferry.status !== 'pending' && ferry.status !== 'approved')) return { content: 'That ferry flight is no longer open, so nothing was changed.' };
           const removed = await desk.withdraw(c.ctx, ferry, { id: p.user.id, name: p.user.globalName ?? p.user.username });
-          return { content: removed ? `✅ Removed the ferry flight **${held.code}**. It is off the sheet, and the pilot has been told.` : 'That ferry flight is no longer open, so nothing was changed.' };
+          return { content: removed ? (back ? `✅ Took the pilot off the ferry flight **${held.code}**. It is OPEN on the sheet again, and the pilot has been told.` : `✅ Removed the ferry flight **${held.code}**. It is off the sheet, and the pilot has been told.`) : 'That ferry flight is no longer open, so nothing was changed.' };
         },
         { danger: true },
       );

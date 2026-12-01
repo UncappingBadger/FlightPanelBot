@@ -12,7 +12,7 @@ import { RoleConsole } from '../src/discord/roleConsole.js';
 import { mayDo } from '../src/discord/roleAccess.js';
 import { FerryService, type FerrySheetWriter } from '../src/services/ferry.js';
 import { ALL_TASKS, TASKS, type TaskId } from '../src/services/roleTasks.js';
-import { CHANNEL, GUILD, makeHarness, sj, T0, type Harness } from './helpers.js';
+import { CHANNEL, GUILD, HOUR, makeHarness, sj, T0, type Harness } from './helpers.js';
 import { FakeChannel, FakeUser, makeDiscordHarness, settle, type DiscordHarness } from './discord-helpers.js';
 
 /* Everything here is made up: airlines, roles, people and channels. */
@@ -507,6 +507,23 @@ describe('the task screens', () => {
     assert.match(again.content, /Nobody holds a flight right now, and no ferry flight is waiting or approved\./);
     // Applying a second time, or from a list that was out of date, changes nothing.
     assert.match((await click(check, 'Apply')).content, /already done|expired|no longer open/);
+  });
+
+  it('puts a ferry flight a pilot took from the sheet back to OPEN, rather than clearing it, and says so', async () => {
+    const ferry = h.store.createFerry({ panelId: pid(), discordId: PILOT, username: 'alex', fshubId: 1001, pilotName: 'Alex', dep: 'EGLL', arr: 'LSZH', aircraft: 'A320', tail: 'G-AAAA', serial: 11, requestedAt: h.clock.now });
+    h.store.updateFerry(ferry.id, { status: 'approved', decidedBy: 'sheet', deadline: h.clock.now + 48 * HOUR });
+    const reopened: unknown[] = [];
+    const writeback = { enabledFor: () => true, ferryTab: async () => '7', reopenFerry: async (...a: unknown[]) => (reopened.push(a), true), clearFerry: async () => assert.fail('a row a manager made is not cleared') } as unknown as FerrySheetWriter;
+    const service = new FerryService({ store: h.store, writeback, airports: { coords: async () => new Map() }, aircraft: null, logbooks: null, facts: null, tell: async () => true, toManagers: async () => {}, now: () => h.clock.now });
+    d.ctx.ferries = new FerryDesk(service, d.client as unknown as Client, () => h.clock.now);
+    const s = await choose('release');
+    assert.deepEqual(parts(s.components).find((c) => c.placeholder === 'Choose the flight').options.map((o: any) => o.label), ['Ferry EGLL → LSZH · A320 G-AAAA · alex · taken']);
+    const check = await component(idOf(s, 'Choose the flight'), 'string', [`ferry|${ferry.id}`]);
+    assert.match(check.content, /It goes back to OPEN on the Ferry Flights tab, and they are told/);
+    const done = await click(check, 'Apply');
+    assert.match(done.content, /Took the pilot off the ferry flight \*\*EGLL → LSZH\*\*\. It is OPEN on the sheet again, and the pilot has been told\./);
+    assert.equal(reopened.length, 1);
+    assert.match(pilot.lastText, /removed by your airline's management[\s\S]*it is OPEN on the sheet again/);
   });
 
   it("corrects a pilot's FsHub ID, and tells the pilot who did it", async () => {

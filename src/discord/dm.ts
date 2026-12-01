@@ -16,7 +16,7 @@ import {
 } from 'discord.js';
 import type { DmSession, FlownFlight, Holder, JobView, Panel, SessionPurpose } from '../db/store.js';
 import { str } from '../jobs/import.js';
-import { ferryAircraftText, ferryRoute } from '../services/ferry.js';
+import { ferryAircraftText, ferryRoute, isFromSheet } from '../services/ferry.js';
 import { confirmationsFor, landingWindow } from '../services/flightMatch.js';
 import { andList, beyondDaysManyText, beyondDaysText, JobError, MAX_IDS_AT_ONCE, type FoundIds, type ReserveResult } from '../services/jobs.js';
 import { switchRemarks } from '../services/hardLanding.js';
@@ -452,7 +452,7 @@ function myFlightsMessage(ctx: BotContext, panel: Panel, userId: string): { cont
     (v) => `**${v.job.code}** · ${routeText(v.legs)}${whenText(v.job, ctx.now()) ? ` · ${whenText(v.job, ctx.now())}` : ''}\n↳ 🛟 You're the backup, if the pilot who has it can't fly it.`,
   );
   const ferryLines = ferries.map(
-    (f) => `**Ferry** · ${ferryRoute(f)} · ${ferryAircraftText(f)}\n↳ ${f.status === 'approved' && f.deadline !== null ? `✅ Approved: land by ${ts(f.deadline, 'F')} (${ts(f.deadline, 'R')}).` : '⏳ Waiting for a manager to approve it.'}`,
+    (f) => `**Ferry** · ${ferryRoute(f)} · ${ferryAircraftText(f)}\n↳ ${f.status === 'approved' && f.deadline !== null ? `✅ ${isFromSheet(f) ? 'Yours to fly' : 'Approved'}: land by ${ts(f.deadline, 'F')} (${ts(f.deadline, 'R')}).` : '⏳ Waiting for a manager to approve it.'}`,
   );
   const all = [...lines, ...backupLines, ...ferryLines];
   const kept: string[] = [];
@@ -783,6 +783,7 @@ async function releaseSelected(ctx: BotContext, interaction: StringSelectMenuInt
   const freed: string[] = [];
   const stoodDown: string[] = [];
   const droppedFerries: string[] = [];
+  const reopenedFerries: string[] = [];
   const written: Array<{ jobId: number; sourceKey: string; name: string; code: string }> = [];
   // Which flights had a backup before anything was given back (giving a flight back ends its backup's spot), and which legs went from each.
   const hadBackup = new Set<number>();
@@ -796,7 +797,7 @@ async function releaseSelected(ctx: BotContext, interaction: StringSelectMenuInt
       const ferry = ctx.store.getFerry(Number(value.slice(2)));
       if (!ferry || ferry.panelId !== panelId || ferry.discordId !== interaction.user.id) continue;
       if (ferry.status !== 'pending' && ferry.status !== 'approved') finished.add(`the ferry ${ferryRoute(ferry)}`);
-      else if (ctx.ferries && (await ctx.ferries.withdraw(ctx, ferry))) droppedFerries.push(`the ferry ${ferryRoute(ferry)}`);
+      else if (ctx.ferries && (await ctx.ferries.withdraw(ctx, ferry))) (isFromSheet(ferry) ? reopenedFerries : droppedFerries).push(`the ferry ${ferryRoute(ferry)}`);
       continue;
     }
     if (value.startsWith('b:')) {
@@ -850,6 +851,7 @@ async function releaseSelected(ctx: BotContext, interaction: StringSelectMenuInt
     freed.length > 0 ? `Released: ${freed.join(', ')}. The panel is updated and those legs are free again.${note}${spreadNote}` : '',
     stoodDown.length > 0 ? `You're no longer the backup for ${stoodDown.join(', ')}.` : '',
     droppedFerries.length > 0 ? `Dropped ${droppedFerries.join(', ')}. It is off the airline's sheet.` : '',
+    reopenedFerries.length > 0 ? `Gave back ${reopenedFerries.join(', ')}. ${reopenedFerries.length === 1 ? 'It is' : 'They are'} OPEN on the airline's sheet again.` : '',
     finished.size > 0 ? `${[...finished].join(', ')} ${finished.size === 1 ? 'has' : 'have'} already finished, so there is nothing to give back.` : '',
   ].filter(Boolean);
   await interaction.editReply({

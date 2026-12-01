@@ -6,7 +6,7 @@ import type { AeroAircraft } from '../src/aeroconomy/account.js';
 import type { BotContext } from '../src/discord/context.js';
 import { componentHandlers } from '../src/discord/commands/index.js';
 import { handleDmMessage } from '../src/discord/dm.js';
-import { FERRY_REQUEST, FerryDesk, parseDeadline, utcText } from '../src/discord/ferryUi.js';
+import { FERRY_REQUEST, FerryDesk, parseDeadline, REVENUE_FIRST, utcText } from '../src/discord/ferryUi.js';
 import type { Cell, SheetsPort } from '../src/google/sheetsApi.js';
 import type { SheetRef } from '../src/jobs/sheet.js';
 import { FERRY_WINDOW_MS, FerryError, FerryService, type FlownAboard } from '../src/services/ferry.js';
@@ -534,6 +534,7 @@ describe('the ferry direct message', () => {
   it('asks for the airports and the type, logs the ferry and asks a manager', async () => {
     await f.desk.command(f.ctx, dm(f, PILOT), '');
     assert.match(last(f, PILOT), /departure airport/);
+    assert.match(last(f, PILOT), /All revenue-generating flights must be completed as a priority before you complete a ferry flight/);
     await say('egll');
     await say('zzzz');
     assert.match(last(f, PILOT), /don't know an airport/);
@@ -542,6 +543,7 @@ describe('the ferry direct message', () => {
     const [ferry] = w.h.store.listFerries(w.h.panel.id, ['pending']);
     assert.equal(ferry!.tail, 'G-AAAA', 'the only one at the airport');
     assert.match(last(f, PILOT), /Logged: \*\*EGLL → LSZH\*\*/);
+    assert.ok(last(f, PILOT).includes(REVENUE_FIRST), 'the reminder comes with the confirmation too');
     assert.equal(f.posts.length, 1);
     assert.deepEqual(f.posts[0]!.roles, [ROLE]);
     assert.match(f.posts[0]!.content, /Ferry flight to approve[\s\S]*Aircraft:\*\* A320 G-AAAA[\s\S]*about \$2,000/);
@@ -845,6 +847,18 @@ describe('ferry flights among the pilot\'s flights, and released from there', ()
     assert.match(f.posts.at(-1)!.content, /cancelled the approved ferry EGLL → LSZH/);
   });
 
+  it('shows one taken from the sheet as theirs to fly, and gives it back as OPEN', async () => {
+    w.sheet.grids.get('7')![1] = ['OPEN', '', 'EGLL-LSZH', '', 'FALSE', '', 'FALSE'];
+    const mine = await w.service.claim(panelOf(w), { discordId: PILOT, username: 'alex', fshubId: 1001, pilotName: 'Alex', open: { row: 2, dep: 'EGLL', arr: 'LSZH', aircraft: 'A320', tail: null, nm: null }, aircraft: 'A320', tail: 'G-AAAA', serial: 11 });
+    assert.equal(w.sheet.row(2).Pilot, 'Alex');
+    await say(pilot, 'flights');
+    assert.match(pilot.lastText, /\*\*Ferry\*\* · EGLL → LSZH · A320 G-AAAA\n↳ ✅ Yours to fly: land by <t:\d+:F>/);
+    const calls = await tap(pilot, `panel:release:${pid()}`, { values: [`f:${mine.id}`], guildId: null });
+    assert.match(calls.edits[0].content, /^Gave back the ferry EGLL → LSZH\. It is OPEN on the airline's sheet again\./);
+    assert.equal(w.sheet.row(2).Pilot, 'OPEN');
+    assert.equal(w.h.store.getFerry(mine.id)!.status, 'cancelled');
+  });
+
   it("will not drop somebody else's ferry, or one that is already over", async () => {
     const ferry = await w.service.create(panelOf(w), request());
     const theirs = await tap(other, `panel:release:${pid()}`, { values: [`f:${ferry.id}`], guildId: null });
@@ -853,5 +867,168 @@ describe('ferry flights among the pilot\'s flights, and released from there', ()
     await w.service.deny(ferry.id, MANAGER);
     const over = await tap(pilot, `panel:release:${pid()}`, { values: [`f:${ferry.id}`], guildId: null });
     assert.match(over.edits[0].content, /the ferry EGLL → LSZH has already finished, so there is nothing to give back/);
+  });
+});
+
+describe('ferry flights the managers leave OPEN on the tab', () => {
+  let w: World;
+  let f: Fakes;
+  const say = (text: string) => f.desk.reply(f.ctx, dm(f, PILOT), text);
+  /** Write cells of a row of the ferry tab, by heading (row 2 is the first below the headings). */
+  const put = (row: number, cells: Record<string, string>) => {
+    const grid = w.sheet.grids.get('7')!;
+    for (const [heading, value] of Object.entries(cells)) {
+      let at = grid[0]!.indexOf(heading);
+      if (at < 0) at = grid[0]!.push(heading) - 1;
+      grid[row - 1]![at] = value;
+    }
+  };
+  const ferry = () => w.h.store.listFerries(w.h.panel.id, ['pending', 'approved'])[0]!;
+  const start = async () => f.desk.command(f.ctx, dm(f, PILOT), '');
+
+  beforeEach(async () => {
+    w = await world();
+    f = discord(w);
+    w.h.store.saveRoleAccess({ guildId: w.h.panel.guildId, roleId: ROLE, channelId: CHANNEL, panelIds: [w.h.panel.id], tasks: ['ferry'], now: T0 });
+    // A tab has more empty rows below its first few, as the airline's does.
+    for (let i = 0; i < 4; i++) w.sheet.grids.get('7')!.push(['', '', '', '', 'FALSE', '', 'FALSE']);
+    put(2, { Pilot: 'OPEN', Route: 'EGLL-LSZH', Aircraft: 'A320', Distance: '340' });
+    put(3, { Pilot: 'open', Route: 'LFPG → EGLL', Aircraft: 'B738' });
+    put(4, { Pilot: 'Sam', Route: 'EGLL-LFPG', Aircraft: 'A320' });
+    put(5, { Pilot: 'OPEN', Route: 'EGLL-LSZH-LFPG', Aircraft: 'A320' });
+    put(6, { Pilot: 'OPEN', Route: 'LSZH-EGLL', 'Flight Completed': 'TRUE' });
+  });
+  afterEach(() => w.h.close());
+
+  it('lists the open ones, and only those, when the pilot sends ferry, with the reminder about revenue flights', async () => {
+    await start();
+    const said = last(f, PILOT);
+    assert.match(said, /Ferry flights\*\* for \*\*Test Air\*\*/);
+    assert.ok(said.includes(REVENUE_FIRST));
+    assert.match(said, /\*\*1\.\*\* EGLL → LSZH · A320 · 340 nm\n\*\*2\.\*\* LFPG → EGLL · B738\n/, 'a name, a route of several legs and a flown row are not offered');
+    assert.doesNotMatch(said, /\*\*3\./);
+    assert.match(said, /Reply with the number of the one you want to fly, or say `new`/);
+    assert.equal(f.desk.hasDraft(PILOT), true);
+  });
+
+  it('goes straight to the usual questions when nothing is open, with the reminder', async () => {
+    put(2, { Pilot: 'Alex' });
+    put(3, { Pilot: 'Kim' });
+    await start();
+    assert.match(last(f, PILOT), /departure airport/);
+    assert.ok(last(f, PILOT).includes(REVENUE_FIRST));
+  });
+
+  it('puts the pilot on the open row at once, with 48 hours to fly it, and asks nobody', async () => {
+    await start();
+    await say('1');
+    const taken = ferry();
+    assert.deepEqual([taken.status, taken.decidedBy, taken.dep, taken.arr, taken.aircraft, taken.tail, taken.serial, taken.deadline], ['approved', 'sheet', 'EGLL', 'LSZH', 'A320', 'G-AAAA', 11, w.h.clock.now + FERRY_WINDOW_MS]);
+    assert.deepEqual(w.sheet.row(2), { Pilot: 'Alex', Route: 'EGLL-LSZH', Aircraft: 'A320', Distance: '340' }, 'only the name changed');
+    assert.match(last(f, PILOT), /is yours: your name is on its row of the Ferry Flights tab\. Fly it and land by <t:\d+:f> \(48 hours from now\)/);
+    assert.ok(last(f, PILOT).includes(REVENUE_FIRST));
+    assert.equal(f.posts.length, 0, 'a manager put it there, so no approval is asked');
+    assert.equal(f.desk.hasDraft(PILOT), false);
+  });
+
+  it('asks which tail number when two of the type are at the airport, and uses a tail the row names without asking', async () => {
+    w.fleet = [aircraft(11, 'G-AAAA', 'A320', 'EGLL'), aircraft(14, 'G-DDDD', 'A320', 'EGLL'), aircraft(12, 'G-BBBB', 'A320', 'LFPG')];
+    await start();
+    await say('1');
+    assert.match(last(f, PILOT), /There are 2 of those at \*\*EGLL\*\*/);
+    await say('2');
+    assert.equal(ferry().tail, 'G-DDDD');
+    assert.equal(w.sheet.row(2).Pilot, 'Alex');
+    await f.desk.command(f.ctx, dm(f, PILOT), 'cancel');
+    put(2, { 'Tail Number': 'G-BBBB' });
+    await start();
+    await say('1');
+    assert.deepEqual([ferry().tail, ferry().serial], ['G-BBBB', 12], 'the row says which aircraft, wherever it is');
+  });
+
+  it('asks for the type when the row does not give one, and refuses a type the airline has none of', async () => {
+    put(2, { Aircraft: '' });
+    await start();
+    await say('1');
+    assert.match(last(f, PILOT), /EGLL → LSZH\*\*\. Which \*\*aircraft type\*\*/);
+    await say('c172');
+    assert.match(last(f, PILOT), /has no C172/);
+    await say('a320');
+    assert.equal(ferry().aircraft, 'A320');
+    put(3, { Aircraft: 'C172' });
+    await f.desk.command(f.ctx, dm(f, PILOT), 'cancel');
+    put(2, { Pilot: 'Sam' });
+    await start();
+    await say('1');
+    assert.match(last(f, PILOT), /has no C172[\s\S]*I can't give you that ferry/);
+    assert.equal(f.desk.hasDraft(PILOT), false);
+    assert.equal(w.sheet.row(3).Pilot, 'open', 'and the row is left as it was');
+  });
+
+  it('goes on to the usual questions, and a manager is asked, when the pilot wants one that is not listed', async () => {
+    await start();
+    await say('new');
+    assert.match(last(f, PILOT), /a ferry that isn't on the sheet\. What is the \*\*departure airport/);
+    for (const t of ['EGLL', 'LFPG', 'A320']) await say(t);
+    assert.equal(w.h.store.listFerries(w.h.panel.id, ['pending']).length, 1);
+    assert.equal(f.posts.length, 1);
+    assert.equal(w.sheet.row(2).Pilot, 'OPEN', 'the open rows are left alone');
+    assert.equal(w.sheet.row(7).Pilot, 'Alex', 'a row of its own');
+  });
+
+  it('refuses a number that is not listed, and an open ferry somebody else has just taken', async () => {
+    await start();
+    await say('7');
+    assert.match(last(f, PILOT), /not one of the numbers/);
+    put(2, { Pilot: 'Sam' });
+    await say('1');
+    assert.match(last(f, PILOT), /Somebody else has just taken that one/);
+    assert.deepEqual(w.h.store.listFerries(w.h.panel.id, ['pending', 'approved']), []);
+    assert.equal(w.sheet.row(2).Pilot, 'Sam', 'their name stays');
+  });
+
+  it('puts OPEN back when the pilot gives it back, and the managers are told', async () => {
+    await start();
+    await say('1');
+    await f.desk.command(f.ctx, dm(f, PILOT), 'cancel');
+    assert.match(last(f, PILOT), /Gave back the ferry EGLL → LSZH\. It is OPEN on the sheet again for another pilot\./);
+    assert.deepEqual(w.sheet.row(2), { Pilot: 'OPEN', Route: 'EGLL-LSZH', Aircraft: 'A320', Distance: '340' });
+    assert.match(f.posts.at(-1)!.content, /gave back the ferry EGLL → LSZH: it is OPEN on the sheet again/);
+    await start();
+    assert.match(last(f, PILOT), /\*\*1\.\*\* EGLL → LSZH/, 'and it is on offer again');
+  });
+
+  it('puts OPEN back when a manager removes it, and when it lapses unflown', async () => {
+    await start();
+    await say('1');
+    assert.equal(await f.desk.withdraw(f.ctx, ferry(), { id: MANAGER, name: 'Sam' }), true);
+    assert.equal(w.sheet.row(2).Pilot, 'OPEN');
+    assert.match(last(f, PILOT), /removed by your airline's management[\s\S]*it is OPEN on the sheet again/);
+    await start();
+    await say('1');
+    w.h.clock.now += FERRY_WINDOW_MS + 2 * HOUR;
+    w.h.store.updatePanel(w.h.panel.id, { fshubFlightsAt: w.h.clock.now, fshubFlightsNote: null });
+    await w.service.run();
+    assert.equal(w.sheet.row(2).Pilot, 'OPEN');
+    assert.match(w.told.at(-1)!.text, /so you no longer have it: it is OPEN on the sheet again/);
+  });
+
+  it('ticks and pays it once flown, leaving the distance the manager wrote', async () => {
+    await start();
+    await say('1');
+    w.h.clock.now += 5 * HOUR;
+    flown(w);
+    w.books = inBook(11, 'G-AAAA');
+    await w.service.run();
+    assert.equal(w.h.store.listFerries(w.h.panel.id, ['completed']).length, 1);
+    const row = w.sheet.row(2);
+    assert.deepEqual([row.Pilot, row.Distance, row['Flight Completed'], row['Pilot Pay'], row.Date], ['Alex', '340', 'TRUE', '2000', '11/11/2026']);
+  });
+
+  it('cannot be taken twice by one pilot on the same route', async () => {
+    await start();
+    await say('1');
+    assert.equal(ferry().decidedBy, 'sheet');
+    await assert.rejects(w.service.claim(panelOf(w), { discordId: PILOT, username: 'alex', fshubId: 1001, pilotName: 'Alex', open: { row: 3, dep: 'EGLL', arr: 'LSZH', aircraft: 'A320', tail: null, nm: null }, aircraft: 'A320', tail: null, serial: null }), /already have a ferry open from EGLL to LSZH/);
   });
 });

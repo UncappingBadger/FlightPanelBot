@@ -4,7 +4,7 @@
  */
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, ModalBuilder, PermissionFlagsBits, TextInputBuilder, TextInputStyle, type ButtonInteraction, type Client, type Message, type ModalSubmitInteraction } from 'discord.js';
 import type { Ferry, Panel } from '../db/store.js';
-import { FERRY_HOURS, FERRY_MAX_DAYS, FERRY_MAX_MS, FERRY_WINDOW_MS, FerryError, ferryAircraftText, ferryRoute, type FerryAircraft, type FerryService } from '../services/ferry.js';
+import { FERRY_HOURS, FERRY_MAX_DAYS, FERRY_MAX_MS, FERRY_WINDOW_MS, FerryError, ferryAircraftText, ferryRoute, isFromSheet, type FerryAircraft, type FerryService, type OpenFerry } from '../services/ferry.js';
 import { pilotPay } from '../services/pilotPay.js';
 import { trustedFshubId } from '../services/autoComplete.js';
 import { sheetNameOf } from '../services/pilotNames.js';
@@ -26,13 +26,22 @@ const CANCEL = new Set(['cancel', 'stop', 'quit', 'never mind', 'nevermind']);
 const ICAO = /^[A-Z]{4}$/;
 const TYPE = /^[A-Z][A-Z0-9]{1,3}$/;
 
+/** Said to a pilot who reserves a ferry flight or asks for one. */
+export const REVENUE_FIRST = '📌 **Revenue flights come first.** All revenue-generating flights must be completed as a priority before you complete a ferry flight.';
+/** The most open ferry flights listed in one message. */
+const MAX_OPEN_SHOWN = 15;
+
 interface Draft {
-  step: 'panel' | 'dep' | 'arr' | 'aircraft' | 'tail';
+  step: 'panel' | 'open' | 'dep' | 'arr' | 'aircraft' | 'tail';
   panels: number[];
   panelId?: number;
   dep?: string;
   arr?: string;
   aircraft?: string;
+  /** The ferry flights a manager left open on the tab, as they were listed. */
+  open?: OpenFerry[];
+  /** The open ferry flight the pilot chose to fly (rather than asking for one of their own). */
+  claim?: OpenFerry;
   choices?: FerryAircraft[];
   displayName: string | null;
   expiresAt: number;
@@ -114,9 +123,40 @@ export class FerryDesk {
       this.drafts.set(user.id, draft);
       return say(user, `Which airline is this ferry for? Reply with the number.\n${mine.map((m, i) => `**${i + 1}.** ${plainText(m.panel.airlineName)}`).join('\n')}\nSay \`cancel\` to stop.`);
     }
-    draft.panelId = mine[0]!.panel.id;
+    return this.begin(ctx, user, draft, mine[0]!.panel);
+  }
+
+  /**
+   * The airline is known: look at its Ferry Flights tab for ferry flights a manager left open (OPEN where the pilot's name goes), and offer them. If there
+   * are none (or the tab can't be read), the pilot is asked for a ferry of their own.
+   */
+  private async begin(ctx: BotContext, user: Message['author'], draft: Draft, panel: Panel): Promise<void> {
+    draft.panelId = panel.id;
+    draft.tries = 0;
+    const name = plainText(panel.airlineName);
+    const open = await this.service.openFerries(panel);
+    if (open && open.length > 0) {
+      draft.step = 'open';
+      draft.open = open.slice(0, MAX_OPEN_SHOWN);
+      this.drafts.set(user.id, draft);
+      const lines = draft.open.map((f, i) => `**${i + 1}.** ${f.dep} → ${f.arr}${f.aircraft || f.tail ? ` · ${plainText([f.aircraft, f.tail].filter(Boolean).join(' '))}` : ''}${f.nm === null ? '' : ` · ${Math.round(f.nm).toLocaleString('en-US')} nm`}`);
+      return say(
+        user,
+        [
+          `✈️ **Ferry flights** for **${name}**`,
+          REVENUE_FIRST,
+          '',
+          "These are open on the airline's sheet:",
+          ...lines,
+          ...(open.length > draft.open.length ? [`…and ${open.length - draft.open.length} more on the sheet.`] : []),
+          '',
+          "Reply with the number of the one you want to fly, or say `new` to ask for a ferry that isn't listed. Say `cancel` to stop.",
+        ].join('\n'),
+      );
+    }
+    draft.step = 'dep';
     this.drafts.set(user.id, draft);
-    return say(user, `✈️ **Ferry flight** for **${plainText(mine[0]!.panel.airlineName)}**. What is the **departure airport**? Send its ICAO code, like \`EGLL\`. Say \`cancel\` to stop.`);
+    return say(user, `✈️ **Ferry flight** for **${name}**. ${REVENUE_FIRST}\nWhat is the **departure airport**? Send its ICAO code, like \`EGLL\`. Say \`cancel\` to stop.`);
   }
 
   /** A message while the conversation is open. */
@@ -147,15 +187,36 @@ export class FerryDesk {
       const panelId = draft.panels[Number(word) - 1];
       const panel = panelId === undefined ? null : ctx.store.getPanel(panelId);
       if (!panel) return again('That is not one of the numbers.');
-      draft.panelId = panel.id;
-      next('dep');
-      return say(user, 'What is the **departure airport**? Send its ICAO code, like `EGLL`.');
+      return this.begin(ctx, user, draft, panel);
     }
 
     const panel = ctx.store.getPanel(draft.panelId as number);
     if (!panel) {
       this.drafts.delete(user.id);
       return say(user, 'That airline is no longer set up here. Nothing was logged.');
+    }
+
+    if (draft.step === 'open') {
+      if (/^(NEW|OTHER|ANOTHER|NONE|DIFFERENT)$/.test(word)) {
+        draft.open = undefined;
+        next('dep');
+        return say(user, "Okay, a ferry that isn't on the sheet. What is the **departure airport**? Send its ICAO code, like `EGLL`.");
+      }
+      const pick = draft.open?.[Number(word) - 1];
+      if (!pick) return again('That is not one of the numbers.');
+      draft.claim = pick;
+      draft.dep = pick.dep;
+      draft.arr = pick.arr;
+      const type = pick.aircraft ? normalizeAircraft(pick.aircraft) : null;
+      if (type === null || !TYPE.test(type)) {
+        // The row names no aircraft type (or one that can't be read): the pilot says which.
+        next('aircraft');
+        return say(user, `**${pick.dep} → ${pick.arr}**. Which **aircraft type** is it? Like \`A320\`, \`A20N\` or \`B738\`.`);
+      }
+      return this.aircraftStep(ctx, user, draft, panel, type, async (why) => {
+        this.drafts.delete(user.id);
+        return say(user, `${why} I can't give you that ferry. Tell your managers, or send \`ferry\` for another.`);
+      });
     }
 
     if (draft.step === 'dep' || draft.step === 'arr') {
@@ -175,17 +236,7 @@ export class FerryDesk {
     if (draft.step === 'aircraft') {
       const type = normalizeAircraft(word);
       if (type === null || !TYPE.test(type)) return again('Send the aircraft type code, like `A320`, `A20N` or `B738`.');
-      const found = await this.service.aircraftAt(panel, type, draft.dep as string);
-      if (found && !found.inFleet) return again(`**${plainText(panel.airlineName)}** has no ${type} (or a type that counts as one).`);
-      draft.aircraft = type;
-      if (found && found.here.length > 1) {
-        draft.choices = found.here;
-        next('tail');
-        return say(user, `There are ${found.here.length} of those at **${draft.dep}**. Which one are you moving? Reply with the number or the tail number.\n${found.here.map((a, i) => `**${i + 1}.** ${a.tail} (${a.type})`).join('\n')}`);
-      }
-      const only = found?.here[0] ?? null;
-      const note = found === null ? "I couldn't read the airline's aircraft, so check which one this is." : only ? null : `Aeroconomy shows no ${type} of yours at ${draft.dep}.`;
-      return this.finish(ctx, user, draft, panel, only, note);
+      return this.aircraftStep(ctx, user, draft, panel, type, again);
     }
 
     // The tail number, of several of the type at the airport.
@@ -196,7 +247,31 @@ export class FerryDesk {
     return this.finish(ctx, user, draft, panel, chosen, null);
   }
 
-  private async finish(ctx: BotContext, user: Message['author'], draft: Draft, panel: Panel, aircraft: FerryAircraft | null, note: string | null): Promise<void> {
+  /**
+   * The aircraft type is known (typed, or on an open row): find which of the airline's aircraft is meant, asking for the tail number when several of the
+   * type are at the departure airport. A row that names its tail number settles it. `refuse` says what to do when the airline has none of the type.
+   */
+  private async aircraftStep(ctx: BotContext, user: Message['author'], draft: Draft, panel: Panel, type: string, refuse: (why: string) => Promise<void>): Promise<void> {
+    const found = await this.service.aircraftAt(panel, type, draft.dep as string);
+    if (found && !found.inFleet) return refuse(`**${plainText(panel.airlineName)}** has no ${type} (or a type that counts as one).`);
+    draft.aircraft = type;
+    const named = draft.claim?.tail ?? null;
+    if (named) {
+      const aircraft = await this.service.aircraftNamed(panel, named);
+      return this.finish(ctx, user, draft, panel, aircraft ?? { serial: null, tail: named }, aircraft ? null : `I couldn't match ${named} to one of the airline's aircraft, so check it is the right one.`);
+    }
+    if (found && found.here.length > 1) {
+      draft.choices = found.here;
+      draft.step = 'tail';
+      draft.tries = 0;
+      return say(user, `There are ${found.here.length} of those at **${draft.dep}**. Which one are you moving? Reply with the number or the tail number.\n${found.here.map((a, i) => `**${i + 1}.** ${a.tail} (${a.type})`).join('\n')}`);
+    }
+    const only = found?.here[0] ?? null;
+    const note = found === null ? "I couldn't read the airline's aircraft, so check which one this is." : only ? null : `Aeroconomy shows no ${type} of yours at ${draft.dep}.`;
+    return this.finish(ctx, user, draft, panel, only, note);
+  }
+
+  private async finish(ctx: BotContext, user: Message['author'], draft: Draft, panel: Panel, aircraft: { tail: string; serial: number | null } | null, note: string | null): Promise<void> {
     this.drafts.delete(user.id);
     const fshubId = trustedFshubId(ctx.store, user.id);
     if (fshubId === null) return say(user, 'I no longer have a FsHub pilot ID I can use for you. Send `fshub 1234`, then `ferry` again.');
@@ -206,6 +281,20 @@ export class FerryDesk {
       ctx.store.setPilotName(user.id, pilotName, this.now());
     }
     let ferry: Ferry;
+    if (draft.claim) {
+      // A ferry a manager left open on the sheet: it is theirs at once, because a manager put it there.
+      try {
+        ferry = await this.service.claim(panel, { discordId: user.id, username: user.username, fshubId, pilotName, open: draft.claim, aircraft: draft.aircraft as string, tail: aircraft?.tail ?? null, serial: aircraft?.serial ?? null });
+      } catch (e) {
+        if (e instanceof FerryError) return say(user, e.message);
+        throw e;
+      }
+      const until = `<t:${Math.floor((ferry.deadline as number) / 1000)}:f>`;
+      return say(
+        user,
+        `✅ **${ferryRoute(ferry)}** in the **${plainText(ferryAircraftText(ferry))}** is yours: your name is on its row of the Ferry Flights tab. Fly it and land by ${until} (${FERRY_HOURS} hours from now). I'll tick it once FsHub shows it${ferry.tail ? `, flown in ${plainText(ferry.tail)}` : ''}. Send \`ferry cancel ${ferry.dep}-${ferry.arr}\` to give it back.${note ? `\n⚠️ ${note}` : ''}\n${REVENUE_FIRST}`,
+      );
+    }
     try {
       ferry = await this.service.create(panel, { discordId: user.id, username: user.username, fshubId, pilotName, dep: draft.dep as string, arr: draft.arr as string, aircraft: draft.aircraft as string, tail: aircraft?.tail ?? null, serial: aircraft?.serial ?? null });
     } catch (e) {
@@ -216,7 +305,7 @@ export class FerryDesk {
     const asked = await this.askApproval(ctx, panel, ferry, nm, note);
     await say(
       user,
-      `Logged: **${ferryRoute(ferry)}** in the **${plainText(ferryAircraftText(ferry))}**${nm === null ? '' : `, about ${nm.toLocaleString('en-US')} nm`}. It is on the Ferry Flights tab as **${plainText(ferry.pilotName)}**.\n${asked ? 'A manager has been asked to approve it, and I will tell you what they decide.' : "⚠️ I couldn't reach anyone to approve it: please tell your airline's managers."} Once approved, the manager sets the date and time you have to land by${ferry.tail ? `, and it has to be flown in ${plainText(ferry.tail)}` : ''}. Send \`ferry cancel ${ferry.dep}-${ferry.arr}\` to drop it.`,
+      `Logged: **${ferryRoute(ferry)}** in the **${plainText(ferryAircraftText(ferry))}**${nm === null ? '' : `, about ${nm.toLocaleString('en-US')} nm`}. It is on the Ferry Flights tab as **${plainText(ferry.pilotName)}**.\n${asked ? 'A manager has been asked to approve it, and I will tell you what they decide.' : "⚠️ I couldn't reach anyone to approve it: please tell your airline's managers."} Once approved, the manager sets the date and time you have to land by${ferry.tail ? `, and it has to be flown in ${plainText(ferry.tail)}` : ''}. Send \`ferry cancel ${ferry.dep}-${ferry.arr}\` to drop it.\n${REVENUE_FIRST}`,
     );
   }
 
@@ -229,7 +318,7 @@ export class FerryDesk {
     if (matches.length !== 1) return say(user, `Which one? Send one of these:\n${open.map((f) => `\`ferry cancel ${f.dep}-${f.arr}\` (${f.status === 'pending' ? 'waiting for approval' : 'approved'})`).join('\n')}`);
     const ferry = matches[0]!;
     if (!(await this.withdraw(ctx, ferry))) return say(user, 'That ferry is no longer open.');
-    return say(user, `Cancelled your ferry ${ferryRoute(ferry)}, and taken it off the sheet.`);
+    return say(user, isFromSheet(ferry) ? `Gave back the ferry ${ferryRoute(ferry)}. It is OPEN on the sheet again for another pilot.` : `Cancelled your ferry ${ferryRoute(ferry)}, and taken it off the sheet.`);
   }
 
   /**
@@ -240,10 +329,11 @@ export class FerryDesk {
     if (!(await this.service.cancel(ferry, manager?.id))) return false;
     const panel = ctx.store.getPanel(ferry.panelId);
     if (manager) {
-      await this.settle(ferry, `🚫 **Removed** by ${plainText(manager.name)}: ${ferryRoute(ferry)}, ${plainText(ferryAircraftText(ferry))}, ${plainText(ferry.pilotName)}. It has been taken off the sheet.`);
-      await this.dm(ferry.discordId, `🚫 Your ferry **${ferryRoute(ferry)}** (${plainText(ferryAircraftText(ferry))}) was removed by your airline's management. It is not being tracked, and it has been taken off the sheet.`);
+      const where = isFromSheet(ferry) ? 'It is OPEN on the sheet again.' : 'It has been taken off the sheet.';
+      await this.settle(ferry, `🚫 **Removed** by ${plainText(manager.name)}: ${ferryRoute(ferry)}, ${plainText(ferryAircraftText(ferry))}, ${plainText(ferry.pilotName)}. ${where}`);
+      await this.dm(ferry.discordId, `🚫 Your ferry **${ferryRoute(ferry)}** (${plainText(ferryAircraftText(ferry))}) was removed by your airline's management. It is not being tracked, and ${isFromSheet(ferry) ? 'it is OPEN on the sheet again' : 'it has been taken off the sheet'}.`);
     } else if (ferry.status === 'pending') await this.settle(ferry, `🚫 Cancelled by the pilot: ${ferryRoute(ferry)} (${plainText(ferry.pilotName)}).`);
-    else if (panel) await this.toManagers(ctx, panel, `🚫 ${plainText(ferry.pilotName)} cancelled the approved ferry ${ferryRoute(ferry)}.`);
+    else if (panel) await this.toManagers(ctx, panel, isFromSheet(ferry) ? `🚫 ${plainText(ferry.pilotName)} gave back the ferry ${ferryRoute(ferry)}: it is OPEN on the sheet again.` : `🚫 ${plainText(ferry.pilotName)} cancelled the approved ferry ${ferryRoute(ferry)}.`);
     return true;
   }
 

@@ -5,7 +5,7 @@ import { normalizeFlightNumber, type NumberlessRow } from '../jobs/types.js';
 import { isUnsetPay, parseMoney } from './contributions.js';
 import { colLetter, findHeader, isCancelled, isTicked, PAID_COLUMNS, parseScheduleValues, parseSheetDate, sheetRefOf, type ParsedSchedule, type SheetRef } from '../jobs/sheet.js';
 import { plainNumber } from './flightPairing.js';
-import { clearFerryCells, doneFerryCells, ferryPayKey, isFerryTab, matchingRows, newFerryCells, readFerrySheet, routeKey, type FerryDone, type FerryMatch, type FerrySheet } from './ferrySheet.js';
+import { clearFerryCells, doneFerryCells, ferryPayKey, isFerryTab, isOpenFerry, matchingRows, newFerryCells, OPEN_MARK, readFerrySheet, routeKey, type FerryDone, type FerryMatch, type FerrySheet } from './ferrySheet.js';
 import { carry, repair, targetOf } from './sheetCheck.js';
 import { DEBUG_BUILD, callerPath, dbg } from '../util/debugBuild.js';
 import { silentLogger, type Logger } from '../util/log.js';
@@ -784,6 +784,28 @@ export class SheetWriteBack {
     return this.ferryWrite(panel, gid, (values, sheet) => {
       const { row, cells } = newFerryCells(values, sheet, entry);
       return { cells, result: { row } };
+    });
+  }
+
+  /**
+   * A pilot takes an OPEN row: their name goes in place of OPEN, if the row is still where it was (the same row number and route) and still open.
+   * Read afresh first, so of two pilots taking it at once only one gets it. Nothing else on the row is touched.
+   */
+  claimFerry(panel: Panel, gid: string, claim: { row: number; route: string; pilot: string }): Promise<'claimed' | 'taken' | 'gone'> {
+    this.usable(claim.pilot);
+    return this.ferryWrite(panel, gid, (_values, sheet): { cells: Cell[]; result: 'claimed' | 'taken' | 'gone' } => {
+      const row = sheet.rows.find((r) => r.row === claim.row && r.route === routeKey(claim.route));
+      if (!row) return { cells: [], result: 'gone' };
+      if (!isOpenFerry(row)) return { cells: [], result: 'taken' };
+      return { cells: [{ a1: `${colLetter(sheet.cols.pilot)}${row.row}`, value: claim.pilot }], result: 'claimed' };
+    });
+  }
+
+  /** A ferry taken from an OPEN row is given up: OPEN goes back where the pilot's name was, and nothing else on the row changes. False when no unticked row of it is there. */
+  reopenFerry(panel: Panel, gid: string, match: FerryMatch): Promise<boolean> {
+    return this.ferryWrite(panel, gid, (_values, sheet) => {
+      const row = matchingRows(sheet, match).filter((r) => !r.done).at(-1);
+      return { cells: row ? [{ a1: `${colLetter(sheet.cols.pilot)}${row.row}`, value: OPEN_MARK }] : [], result: row !== undefined };
     });
   }
 

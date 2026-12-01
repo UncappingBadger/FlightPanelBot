@@ -49,6 +49,11 @@ export interface FerrySheet {
   rows: FerryRow[];
 }
 
+/** What a manager writes where the pilot's name goes to put a ferry flight on the tab for any pilot to take. */
+export const OPEN_MARK = 'OPEN';
+/** A row a manager has left open for a pilot to take: OPEN for the pilot, and not ticked as flown. */
+export const isOpenFerry = (r: Pick<FerryRow, 'pilot' | 'done'>): boolean => !r.done && r.pilot.trim().toUpperCase() === OPEN_MARK;
+
 /** `EGLL → LSZH` and `egll-lszh` as `EGLL-LSZH`. */
 export function routeKey(text: string): string {
   const legs = parseLegChain(text.trim());

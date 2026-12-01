@@ -1267,6 +1267,13 @@ FsHub token.
 - A pilot DMs the bot `ferry` and is asked for the departure airport, the destination and the aircraft type. Where Aeroconomy shows two or more of that type at the departure airport,
   the bot asks which tail number is being moved; where it shows one, that one is taken; where it shows none, the managers are told so when they are asked. A type the airline has none of is
   refused. The pilot needs a FsHub pilot ID the bot knows, and must be able to use the panel.
+- **Ferry flights a manager left open.** A manager can add one to the tab by hand: **OPEN** where the pilot's name goes, and the route (one leg, like `EGLL-LSZH`), with the aircraft type, the
+  tail number and the distance if wanted. When a pilot sends `ferry`, the bot first reads the tab and lists the open ones (OPEN in any capitals, not yet ticked); the pilot replies with the number of the
+  one they want, or `new` for a ferry that isn't listed, which carries on as below. Taking one puts the pilot's name in place of OPEN and nothing else on the row, and it is theirs at once
+  (a manager put it there, so nobody is asked), for 48 hours from then. A row that names no aircraft type asks for it; a row that names a tail number settles which aircraft; otherwise the tail number is
+  asked for as below. If somebody else got there first the pilot is told. Given back (`ferry cancel`, the `flights` drop-down, or removal by management) or lapsed unflown, **OPEN goes back where the
+  name was**, and the bot changes nothing else on the row; once flown it fills the **Date** and **Distance** cells only if they are empty, and the tick and the pay as usual.
+- Whenever a pilot reserves a ferry flight or asks for one, the bot reminds them that **all revenue-generating flights must be completed as a priority before they complete a ferry flight**.
 - The ferry goes on the tab at once, with the pilot, the route, the aircraft and tail number, **the day it was asked for and the straight-line distance** (each only where the tab has that
   column; the distance is left blank when the bot doesn't know an airport). The people with **Approve ferry flights** (tick it for a role under *Who can do what*) are asked in that role's channel,
   with **Approve** and **Deny**. With nobody ticked, the server owner is asked by direct message. Nobody but an admin can approve their own.
