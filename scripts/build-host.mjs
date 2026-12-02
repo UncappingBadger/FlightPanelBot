@@ -1,25 +1,26 @@
-// Builds release/FlightPanelBot.exe: the Windows tray app that hosts the bot.
+// Builds release/FlightPanelBot-<version>.zip: the Windows tray app that hosts the bot.
 //
-//   npm run build:host                     bundles the bot, embeds this machine's Node.js, compiles the launcher
-//   npm run build:host -- --node <node.exe> use a different Node.js binary
-//   npm run build:host -- --out <folder>    write the result somewhere other than release/ (the old exe may be running)
-//   npm run build:host -- --debug           a DIAGNOSTIC build for chasing a problem on someone else's machine: writes release-debug/FlightPanelBot-DEBUG.exe,
+//   npm run build:host                     bundles the bot, copies this machine's Node.js, compiles the launcher, zips the folder
+//   npm run build:host -- --node <node.exe> use a different Node.js binary (it must be signed, as the official downloads are)
+//   npm run build:host -- --out <folder>    write the result somewhere other than release/ (the old one may be running)
+//   npm run build:host -- --debug           a DIAGNOSTIC build for chasing a problem on someone else's machine: writes release-debug/FlightPanelBot-DEBUG-<version>.zip,
 //                                           which logs everything to its own bot-debug.log. Not part of the release cycle; never published.
 //   npm run build:host -- --test            a TEST build: a diagnostic build whose clock runs fast (default 288 times: a day in five minutes, an hour in twelve and a half
 //                                           seconds) so the daily and hourly checks can be watched, that reads made-up schedules from local files (Google is never
-//                                           asked) and keeps its own data folder. Writes release-test/FlightPanelBot-TEST.exe. --scale <n> changes the speed.
+//                                           asked) and keeps its own data folder. Writes release-test/FlightPanelBot-TEST-<version>.zip. --scale <n> changes the speed.
 //
-// The result is ONE exe. It carries the bot and a Node.js runtime inside it, unpacks them on first run, and
-// needs nothing installed on the host's computer. Everything is built with tools already in this repo plus
-// the C# compiler that ships with Windows.
+// The result is a FOLDER (and a zip of it): a small launcher, runtime\node.exe (the official Node.js, byte for byte, with its signature),
+// app\bot.mjs (the bot) and the manual. Nothing needs installing, and nothing is packed inside the launcher or unpacked when it runs.
+// (Earlier versions were one exe with a compressed Node.js inside that it unpacked and ran: antivirus programs took that for a dropper.)
+// Everything is built with tools already in this repo plus the C# compiler and tar that ship with Windows.
 
 import { build } from 'esbuild';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { crc32, gzipSync, deflateSync } from 'node:zlib';
+import { crc32, deflateSync } from 'node:zlib';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -31,9 +32,11 @@ const argValue = (name) => {
   return i >= 0 ? args[i + 1] : undefined;
 };
 const nodeExe = resolve(argValue('--node') ?? process.execPath);
-// A running FlightPanelBot.exe is locked by Windows, so --out lets a new build go somewhere else meanwhile.
+// The files of a running bot are locked by Windows, so --out lets a new build go somewhere else meanwhile.
 const outDir = resolve(argValue('--out') ?? join(root, test ? 'release-test' : debug ? 'release-debug' : 'release'));
-const EXE_NAME = test ? 'FlightPanelBot-TEST.exe' : debug ? 'FlightPanelBot-DEBUG.exe' : 'FlightPanelBot.exe';
+// The folder the zip holds, and the program inside it.
+const APP_DIR = test ? 'FlightPanelBot-TEST' : debug ? 'FlightPanelBot-DEBUG' : 'FlightPanelBot';
+const EXE_NAME = `${APP_DIR}.exe`;
 // How many times faster than real time a test build's clock runs: 288 makes a day last five minutes.
 const scale = Number(argValue('--scale') ?? process.env.FPB_TIME_SCALE ?? 288);
 if (test && !(scale >= 2 && scale <= 100_000)) throw new Error('--scale must be a number from 2 to 100000 (288 makes a day last five minutes).');
@@ -209,23 +212,42 @@ writeFileSync(join(work, 'tray.png'), pngs.find((p) => p.size === 32).data);
   writeFileSync(join(work, 'icon.ico'), Buffer.concat([header, entries, ...pngs.map((p) => p.data)]));
 }
 
-/* ------------------------------------------------------------------ 3. compress what goes inside the exe */
+/* ------------------------------------------------------------------ 3. lay out the program's folder */
 
-step(`Compressing the Node.js runtime (${mb(statSync(nodeExe).size)}) and the bot`);
+step(`Laying out the program's folder with the Node.js runtime (${mb(statSync(nodeExe).size)}) and the bot`);
 const nodeBytes = readFileSync(nodeExe);
-writeFileSync(join(work, 'node.exe.gz'), gzipSync(nodeBytes, { level: 9 }));
-writeFileSync(join(work, 'bot.mjs.gz'), gzipSync(botMjs, { level: 9 }));
-console.log(`  node.exe.gz ${mb(statSync(join(work, 'node.exe.gz')).size)}, bot.mjs.gz ${mb(statSync(join(work, 'bot.mjs.gz')).size)}`);
+// The runtime is shipped as it came from its publisher: an unsigned one would be one more unknown program in the download.
+const signature = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-AuthenticodeSignature -LiteralPath '${nodeExe.replaceAll("'", "''")}').Status`], { encoding: 'utf8' }).stdout.trim();
+if (signature !== 'Valid') throw new Error(`${nodeExe} does not have a valid signature (${signature || 'could not be read'}). Use an official Node.js download (--node <node.exe>).`);
+
+const appDir = join(outDir, APP_DIR);
+// A bot running from the folder must be left alone: deleting would take whatever Windows lets go of, its own bot.mjs among it. Windows lets
+// the folder be renamed under a running program, but not that program's file be opened for writing.
+for (const running of [join(appDir, 'runtime', 'node.exe'), join(appDir, EXE_NAME)]) {
+  if (!existsSync(running)) continue;
+  try {
+    closeSync(openSync(running, 'r+'));
+  } catch {
+    throw new Error(`${running} is in use: a bot is running from that folder. Quit it, or build elsewhere with --out.`);
+  }
+}
+rmSync(appDir, { recursive: true, force: true });
+mkdirSync(join(appDir, 'runtime'), { recursive: true });
+mkdirSync(join(appDir, 'app'), { recursive: true });
+copyFileSync(nodeExe, join(appDir, 'runtime', 'node.exe'));
+copyFileSync(join(work, 'bot.mjs'), join(appDir, 'app', 'bot.mjs'));
 
 const nodeVersion = spawnSync(nodeExe, ['--version'], { encoding: 'utf8' }).stdout.trim();
 const buildId = createHash('sha1').update(botMjs).update(nodeVersion).update(String(nodeBytes.length)).digest('hex').slice(0, 12);
+// The launcher refuses to start a bot it did not come with, so that an update copied over only in part is noticed.
+const botSha256 = createHash('sha256').update(botMjs).digest('hex');
 const version = test ? `${pkg.version}-test` : debug ? `${pkg.version}-debug` : pkg.version;
 // Windows wants four numbers: 0.3.3 becomes 0.3.3.0, and a hotfix (0.3.3.1) is used as it is.
 const assemblyVersion = /^\d+\.\d+\.\d+\.\d+$/.test(pkg.version) ? pkg.version : `${pkg.version}.0`;
 
-// The user manual (a PDF) is carried inside the exe and opened from the tray menu. It is written outside this repository
-// (from the online manual), so it is looked for: --manual <file>, else next to the new exe, else in release/. With none
-// found the exe is built without it and its menu has no manual entry.
+// The user manual (a PDF) goes in the folder beside the program and is opened from the tray menu. It is written outside this
+// repository (from the online manual), so it is looked for: --manual <file>, else in the output folder, else in release/. With none
+// found the program is built without it and its menu has no manual entry.
 const MANUAL_NAME = 'FlightPanelBot-Server-Owner-Manual.pdf';
 // A diagnostic build goes to someone who already has the manual, so it is left out.
 const manualPdf = debug ? undefined : [argValue('--manual'), join(outDir, MANUAL_NAME), join(root, 'release', MANUAL_NAME)].filter(Boolean).map((p) => resolve(p)).find(existsSync);
@@ -238,7 +260,7 @@ if (manualPdf) {
 
 writeFileSync(
   join(work, 'BuildInfo.cs'),
-  `namespace FlightPanelBot { internal static class BuildInfo { public const string Version = "${version}"; public const string BuildId = "${buildId}"; public const bool Debug = ${debug}; public const bool Test = ${test}; } }\n`,
+  `namespace FlightPanelBot { internal static class BuildInfo { public const string Version = "${version}"; public const string BuildId = "${buildId}"; public const bool Debug = ${debug}; public const bool Test = ${test}; public const string BotSha256 = "${botSha256}"; } }\n`,
 );
 writeFileSync(
   join(work, 'AssemblyInfo.cs'),
@@ -258,9 +280,7 @@ writeFileSync(
 step('Compiling the launcher with the C# compiler that comes with Windows');
 const csc = join(process.env.windir ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
 if (!existsSync(csc)) throw new Error(`The C# compiler was not found at ${csc}`);
-mkdirSync(outDir, { recursive: true });
-const exe = join(outDir, EXE_NAME);
-rmSync(exe, { force: true });
+const exe = join(appDir, EXE_NAME);
 const compile = spawnSync(
   csc,
   [
@@ -273,10 +293,7 @@ const compile = spawnSync(
     '/reference:System.Windows.Forms.dll',
     '/reference:System.Drawing.dll',
     '/reference:System.Web.Extensions.dll',
-    `/resource:${join(work, 'node.exe.gz')},node.exe.gz`,
-    `/resource:${join(work, 'bot.mjs.gz')},bot.mjs.gz`,
     `/resource:${join(work, 'tray.png')},tray.png`,
-    ...(manualPdf ? [`/resource:${manualPdf},manual.pdf`] : []),
     join(root, 'host', 'launcher', 'Launcher.cs'),
     join(work, 'BuildInfo.cs'),
     join(work, 'AssemblyInfo.cs'),
@@ -289,7 +306,7 @@ if (compile.status !== 0) throw new Error('The launcher did not compile.');
 
 /* ------------------------------------------------------------------ 5. notices and checksum */
 
-step('Writing the licence notices and checksum');
+step('Writing the notices, zipping the folder and writing the checksum');
 const debugReadme = (v) => `Flight Panel Bot ${v}  -  DIAGNOSTIC BUILD (not a release)
 
 This is a special build of the bot made only to find out what is going wrong. It does the same job as the normal
@@ -310,7 +327,7 @@ how the bot treats a Distance cell formatted as a date, for example   { "B5": { 
 What to do:
  1. Right-click the Flight Panel Bot icon near the clock and choose Quit, so the normal bot is not running.
     (Only one copy can run at a time.)
- 2. Double-click FlightPanelBot-DEBUG.exe. It uses your existing settings, so the bot comes back by itself.
+ 2. Extract the whole zip (right-click it, Extract All), then double-click FlightPanelBot-DEBUG.exe in the folder. It uses your existing settings, so the bot comes back by itself.
     Its icon's tooltip says "Flight Panel Bot DEBUG".
  3. Use the bot for about an hour as you normally would, and also try the things you have had trouble with
     (for example /setup refresh, and /setup refresh-roles with a member who has the role). Write down roughly
@@ -347,7 +364,7 @@ NOTHING HERE TOUCHES YOUR REAL BOT.
  * FsHub, Aeroconomy accounts, Twitch and the daily note are switched off, whatever the settings say.
 
 What to do:
- 1. Double-click FlightPanelBot-TEST.exe. Its setup page opens (port 47812): give it the token of a TEST Discord bot, add it to a
+ 1. Extract the whole zip, then double-click FlightPanelBot-TEST.exe in the folder. Its setup page opens (port 47812): give it the token of a TEST Discord bot, add it to a
     test server, then in that server run   /setup panel-add   and pick a channel. The panel is given the made-up sheet by itself
     (or run  /setup sheet link:https://docs.google.com/spreadsheets/d/FpbTestSheet00000000000000000001/edit ).
  2. Watch the log (the icon's menu has "Open the log", or in PowerShell):
@@ -368,25 +385,28 @@ if (!nodeLicense) throw new Error("Node.js's licence text is missing (host/licen
 const legal = existsSync(join(work, 'bot.mjs.LEGAL.txt')) ? readFileSync(join(work, 'bot.mjs.LEGAL.txt'), 'utf8') : '';
 const thirdParty = existsSync(join(root, 'THIRD_PARTY_NOTICES.md')) ? readFileSync(join(root, 'THIRD_PARTY_NOTICES.md'), 'utf8') : '';
 writeFileSync(
-  join(outDir, 'THIRD_PARTY_NOTICES.txt'),
+  join(appDir, 'THIRD_PARTY_NOTICES.txt'),
   [
     'Flight Panel Bot includes the following open-source software.',
     '',
     thirdParty,
     '',
     '======================================================================',
-    `Node.js ${nodeVersion} (the runtime inside FlightPanelBot.exe)`,
+    `Node.js ${nodeVersion} (runtime\\node.exe in this folder)`,
     '======================================================================',
     nodeLicense ? readFileSync(nodeLicense, 'utf8') : 'Node.js is released under the MIT licence: https://github.com/nodejs/node/blob/main/LICENSE',
     '',
     legal ? '======================================================================\nLicence notices embedded in bundled packages\n======================================================================\n' + legal : '',
   ].join('\n'),
 );
-copyFileSync(join(root, 'LICENSE'), join(outDir, 'LICENSE.txt'));
-// The same manual, as a file beside the exe (for the GitHub Release page), whichever folder it was found in.
-if (manualPdf && resolve(manualPdf) !== resolve(join(outDir, MANUAL_NAME))) copyFileSync(manualPdf, join(outDir, MANUAL_NAME));
+copyFileSync(join(root, 'LICENSE'), join(appDir, 'LICENSE.txt'));
+// The manual goes in the folder, and beside the zip as a file of its own (for the GitHub Release page).
+if (manualPdf) {
+  copyFileSync(manualPdf, join(appDir, MANUAL_NAME));
+  if (resolve(manualPdf) !== resolve(join(outDir, MANUAL_NAME))) copyFileSync(manualPdf, join(outDir, MANUAL_NAME));
+}
 writeFileSync(
-  join(outDir, 'README.txt'),
+  join(appDir, 'README.txt'),
   test
     ? testReadme(version, scale)
     : debug
@@ -396,8 +416,10 @@ By UncappingBadger. Unofficial: not affiliated with FsHub, Aeroconomy, AeroDAQ, 
 
 Runs your virtual airline's flight panel in your own Discord server, from your own Windows PC.
 
-1. Double-click FlightPanelBot.exe. Windows may say it "protected your PC" because the program is not
-   signed: press "More info", then "Run anyway".
+1. Extract the whole download (right-click the zip, "Extract All") to somewhere it can stay, such as
+   C:\\FlightPanelBot. Then double-click FlightPanelBot.exe in the FlightPanelBot folder. Keep it where it is,
+   beside its "runtime" and "app" folders; for a shortcut elsewhere, right-click it and choose Send to, Desktop.
+   Windows may say it "protected your PC" because the program is not signed: press "More info", then "Run anyway".
 2. A small icon appears near the clock (look under the ^ arrow if you don't see it). Drag it onto the taskbar
    to keep it visible. Your web browser opens the setup page.
 3. Follow the page: create your own Discord bot, paste its token, then press "Add the bot to a server".
@@ -414,9 +436,13 @@ button at the top right of the settings page. It cannot be undone.
 
 Updates: once a day the program asks GitHub whether a newer version has been released. If there is one, the
 icon pops up a notice (once), its menu shows "A new version is available", and the setup page links to the
-release page. Nothing is downloaded for you: download the new FlightPanelBot.exe from that page, quit this
-one from the icon, and run the new one. Your settings and data carry over. The check can be switched off on
-the setup page, and only sends the program's name and version to github.com.
+release page. Nothing is downloaded for you: download the new zip from that page, quit this one from the icon,
+extract the new one to the same place as the first (replacing the files) or somewhere new, and run it. Your settings and data carry over, and
+"Start with Windows" follows whichever copy you ran last. The check can be switched off on the setup page, and
+only sends the program's name and version to github.com.
+
+Coming from a version before 0.4.6, which was a single FlightPanelBot.exe: quit it, extract this zip, run the new
+one, then delete the old exe. The folder %LOCALAPPDATA%\\FlightPanelBot, where it unpacked itself, can be deleted.
 
 The bot also uses AeroDAQ (aerodaq.com, an in-game market, not real money) for /fuel and the optional market
 board, but only when someone uses them. When someone DMs the bot "metar <airport>", it asks VATSIM's public METAR
@@ -427,18 +453,29 @@ of the settings page.
 To let other people help run it, choose what each Discord role may do under "Who can do what" on the settings
 page. The /setup and /payroll commands of earlier versions are gone.
 
-The server owner's manual is inside the program: right-click the icon and choose User manual. The same PDF is
-FlightPanelBot-Server-Owner-Manual.pdf (when it is in this folder).
+The server owner's manual is FlightPanelBot-Server-Owner-Manual.pdf in this folder (when it is here); right-click
+the icon and choose User manual to open it.
+
+What is in this folder: FlightPanelBot.exe starts the bot and shows the icon; runtime\\node.exe is Node.js as its
+publisher (the OpenJS Foundation) signs it; app\\bot.mjs is the bot itself.
 
 Licences: see LICENSE.txt and THIRD_PARTY_NOTICES.txt.
-Checksum: compare FlightPanelBot.exe.sha256 with the file's SHA-256 if you want to be sure it is unaltered.
+Checksum: compare the .sha256 file that comes with the zip with the zip's SHA-256 to be sure it is unaltered.
 `,
 );
-const sha = createHash('sha256').update(readFileSync(exe)).digest('hex');
-writeFileSync(join(outDir, `${EXE_NAME}.sha256`), `${sha}  ${EXE_NAME}\n`);
+const zipName = `${APP_DIR}-${pkg.version}.zip`;
+const zip = join(outDir, zipName);
+rmSync(zip, { force: true });
+// Windows' own tar (not one that happens to be earlier on the PATH): -a picks the zip format from the file's name.
+const tar = join(process.env.windir ?? 'C:\\Windows', 'System32', 'tar.exe');
+const zipped = spawnSync(tar, ['-a', '-c', '-f', zip, '-C', outDir, APP_DIR], { encoding: 'utf8' });
+if (zipped.status !== 0) throw new Error(`The folder could not be zipped: ${zipped.stderr || zipped.error?.message || zipped.status}`);
+const sha = createHash('sha256').update(readFileSync(zip)).digest('hex');
+writeFileSync(join(outDir, `${zipName}.sha256`), `${sha}  ${zipName}\n`);
 rmSync(work, { recursive: true, force: true });
 
-console.log(`\nBuilt ${exe}`);
-console.log(`  size    ${mb(statSync(exe).size)}`);
-console.log(`  version ${version} (build ${buildId}, Node.js ${nodeVersion})`);
-console.log(`  sha256  ${sha}`);
+console.log(`\nBuilt ${zip}`);
+console.log(`  size     ${mb(statSync(zip).size)}`);
+console.log(`  folder   ${appDir} (${EXE_NAME} ${mb(statSync(exe).size)})`);
+console.log(`  version  ${version} (build ${buildId}, Node.js ${nodeVersion})`);
+console.log(`  sha256   ${sha}`);

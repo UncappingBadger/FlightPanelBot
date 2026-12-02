@@ -1,7 +1,8 @@
 // Flight Panel Bot: the Windows tray launcher.
 //
-// One small program that (1) unpacks the bundled Node runtime and the bot on first run, (2) starts the
-// bot with no window, (3) shows a tray icon with its status, and (4) opens the bot's local setup page.
+// One small program that (1) starts the bot, with no window, using the Node.js shipped beside it, (2) shows a
+// tray icon with its status, and (3) opens the bot's local setup page. Nothing is packed inside it or unpacked
+// when it runs: it comes in a folder with runtime\node.exe (the official, signed Node.js) and app\bot.mjs.
 // Written for the C# 5 compiler that ships with Windows, so it needs nothing installed.
 
 using System;
@@ -10,7 +11,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
-using System.IO.Compression;
 using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -43,11 +43,8 @@ namespace FlightPanelBot
         /// <summary>The name shown in the tray tooltip; a diagnostic build says so, so nobody mistakes it for a release.</summary>
         public static string Title { get { return BuildInfo.Test ? "Flight Panel Bot TEST" : BuildInfo.Debug ? "Flight Panel Bot DEBUG" : "Flight Panel Bot"; } }
         public static string LauncherLog { get { return Path.Combine(LogsDir, "launcher.log"); } }
-        public static string RuntimeRoot
-        {
-            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FlightPanelBot", "runtime"); }
-        }
-        public static string RuntimeDir { get { return Path.Combine(RuntimeRoot, BuildInfo.BuildId); } }
+        /// <summary>The folder this program is in; the bot and its Node.js are in folders beside it.</summary>
+        public static string Install { get { return Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location); } }
     }
 
     internal static class Log
@@ -164,160 +161,60 @@ namespace FlightPanelBot
         }
     }
 
-    /// <summary>Unpacks the bundled Node runtime and bot, once per build.</summary>
+    /// <summary>
+    /// The bot and the Node.js that runs it: files shipped beside this program, used where they are. Nothing is unpacked or copied.
+    /// </summary>
     internal static class Runtime
     {
-        public static string NodeExe { get { return Path.Combine(Paths.RuntimeDir, "node.exe"); } }
-        public static string BotScript { get { return Path.Combine(Paths.RuntimeDir, "bot.mjs"); } }
+        public static string NodeExe { get { return Path.Combine(Path.Combine(Paths.Install, "runtime"), "node.exe"); } }
+        public static string BotScript { get { return Path.Combine(Path.Combine(Paths.Install, "app"), "bot.mjs"); } }
 
-        private static readonly object Gate = new object();
+        /// <summary>Why the bot can't be started from this folder, or null when all is there and belongs together.</summary>
+        public static string Problem()
+        {
+            if (!File.Exists(NodeExe) || !File.Exists(BotScript))
+            {
+                return "Some of the program's files are missing from this folder:\n" + Paths.Install +
+                    "\n\n" + Path.GetFileName(Assembly.GetExecutingAssembly().Location) + " has to stay beside its \"runtime\" and \"app\" folders. " +
+                    "If you opened it from inside the zip file, right-click the zip, choose \"Extract All\", and run it from the folder that makes.";
+            }
+            // An update that copied only some of the files over leaves a program and a bot that do not belong together.
+            if (!string.Equals(Sha256(BotScript), BuildInfo.BotSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                return "The files in this folder are not all from the same version of Flight Panel Bot:\n" + Paths.Install +
+                    "\n\nQuit the bot, then extract the whole of the newest zip, either to the same place as before (replacing the files) or somewhere new, and run it again. Your settings and data are kept elsewhere and are not affected.";
+            }
+            return null;
+        }
 
+        /// <summary>Throws, saying why, unless the bot can be started.</summary>
         public static void Ensure()
         {
-            lock (Gate) Unpack();
+            string problem = Problem();
+            if (problem != null) throw new InvalidOperationException(problem);
         }
 
-        private static void Unpack()
+        private static string Sha256(string file)
         {
-            string dir = Paths.RuntimeDir;
-            string marker = Path.Combine(dir, ".complete");
-            if (File.Exists(NodeExe) && File.Exists(BotScript) && File.Exists(marker)) return;
-
-            Log.Write("Unpacking the runtime to " + dir);
-            string tmp = dir + ".tmp" + Process.GetCurrentProcess().Id;
-            if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
-            Directory.CreateDirectory(tmp);
-            Extract("node.exe.gz", Path.Combine(tmp, "node.exe"));
-            Extract("bot.mjs.gz", Path.Combine(tmp, "bot.mjs"));
-            File.WriteAllText(Path.Combine(tmp, ".complete"), BuildInfo.BuildId);
-            if (Directory.Exists(dir) && !InUse(dir)) Directory.Delete(dir, true);
-            if (Directory.Exists(dir))
-            {
-                // Another copy of this same build is running from it: put back what is missing and touch nothing it is using.
-                foreach (string name in new string[] { "node.exe", "bot.mjs", ".complete" })
-                {
-                    string target = Path.Combine(dir, name);
-                    if (!File.Exists(target)) File.Move(Path.Combine(tmp, name), target);
-                }
-                try { Directory.Delete(tmp, true); } catch (Exception) { }
-            }
-            else
-            {
-                Directory.CreateDirectory(Paths.RuntimeRoot);
-                Directory.Move(tmp, dir);
-            }
-
-            // Tidy up runtimes left by older builds. One a bot is running from is left whole: deleting whatever Windows allows would
-            // take the bot's own file from under it and leave it unable to restart.
-            try
-            {
-                foreach (string other in Directory.GetDirectories(Paths.RuntimeRoot))
-                {
-                    if (string.Equals(Path.GetFileName(other), BuildInfo.BuildId, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (InUse(other)) continue;
-                    try { Directory.Delete(other, true); } catch (Exception) { }
-                }
-            }
-            catch (Exception) { }
-        }
-
-        /// <summary>Is a bot running from this folder? Windows does not let a running program's file be opened for writing.</summary>
-        private static bool InUse(string dir)
-        {
-            string node = Path.Combine(dir, "node.exe");
-            if (!File.Exists(node)) return false;
-            try
-            {
-                using (new FileStream(node, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
-                return false;
-            }
-            catch (IOException) { return true; }
-            catch (UnauthorizedAccessException) { return true; }
-        }
-
-        private static void Extract(string resource, string target)
-        {
-            using (Stream raw = Assembly.GetExecutingAssembly().GetManifestResourceStream(resource))
-            {
-                if (raw == null) throw new InvalidOperationException("This program is missing its bundled file " + resource + ".");
-                using (GZipStream gz = new GZipStream(raw, CompressionMode.Decompress))
-                using (FileStream outFile = new FileStream(target, FileMode.Create, FileAccess.Write))
-                {
-                    byte[] buffer = new byte[1 << 16];
-                    int n;
-                    while ((n = gz.Read(buffer, 0, buffer.Length)) > 0) outFile.Write(buffer, 0, n);
-                }
-            }
+            using (SHA256 sha = SHA256.Create())
+            using (FileStream stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+                return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
         }
     }
 
-    /// <summary>The user manual (a PDF) carried inside this program, opened from the tray menu.</summary>
+    /// <summary>The user manual (a PDF) shipped beside this program, opened from the tray menu.</summary>
     internal static class Manual
     {
-        private const string Resource = "manual.pdf";
-        private const string FileName = "Flight Panel Bot - User Manual.pdf";
+        private static string FilePath { get { return Path.Combine(Paths.Install, "FlightPanelBot-Server-Owner-Manual.pdf"); } }
 
-        /// <summary>False for a build made without a manual next to it; the menu then has no manual entry.</summary>
-        public static bool Available
-        {
-            get { return Assembly.GetExecutingAssembly().GetManifestResourceInfo(Resource) != null; }
-        }
+        /// <summary>False where there is no manual beside the program; the menu then has no manual entry.</summary>
+        public static bool Available { get { return File.Exists(FilePath); } }
 
-        /// <summary>Where the PDF is unpacked to: a cache beside the runtime, safe to delete.</summary>
-        public static string Folder
-        {
-            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FlightPanelBot", "manual"); }
-        }
-
-        /// <summary>Writes the manual into the folder (unless that exact file is already there) and returns its path, or null if this build has none.</summary>
-        public static string Prepare(string folder)
-        {
-            byte[] bytes;
-            using (Stream raw = Assembly.GetExecutingAssembly().GetManifestResourceStream(Resource))
-            {
-                if (raw == null) return null;
-                using (MemoryStream ms = new MemoryStream())
-                {
-                    raw.CopyTo(ms);
-                    bytes = ms.ToArray();
-                }
-            }
-            Directory.CreateDirectory(folder);
-            string path = Path.Combine(folder, FileName);
-            try
-            {
-                if (File.Exists(path) && SameBytes(File.ReadAllBytes(path), bytes)) return path;
-                File.WriteAllBytes(path, bytes);
-            }
-            catch (IOException)
-            {
-                // The viewer still has an older copy open and locked: open that one rather than nothing.
-                if (!File.Exists(path)) throw;
-            }
-            return path;
-        }
-
-        /// <summary>Unpack the manual and open it in the PC's PDF viewer. False if it could not be shown.</summary>
+        /// <summary>Open the manual in the PC's PDF viewer. False if it is not there.</summary>
         public static bool Open()
         {
-            try
-            {
-                string path = Prepare(Folder);
-                if (path == null) return false;
-                Shell.Open(path);
-                return true;
-            }
-            catch (Exception e)
-            {
-                Log.Write("Could not open the manual: " + e.Message);
-                return false;
-            }
-        }
-
-        private static bool SameBytes(byte[] a, byte[] b)
-        {
-            if (a.Length != b.Length) return false;
-            for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+            if (!Available) return false;
+            Shell.Open(FilePath);
             return true;
         }
     }
@@ -339,10 +236,8 @@ namespace FlightPanelBot
 
         public void Start()
         {
-            // The unpacked files can go missing while this program is open (an older copy's tidy-up, a disk cleaner), so they are
-            // put back before every start, not only the first. If that fails, the start below fails the way it always has.
-            try { Runtime.Ensure(); }
-            catch (Exception e) { Log.Write("Could not unpack the program's files: " + e.Message); }
+            // Looked at before every start, not only the first: the files can be moved or partly replaced while this program is open.
+            Runtime.Ensure();
             stopping = false;
             GaveUp = false;
             try { File.Delete(Paths.Status); } catch (Exception) { }
@@ -396,7 +291,13 @@ namespace FlightPanelBot
             {
                 Thread.Sleep(3000);
                 if (stopping) return;
-                try { Start(); } catch (Exception ex) { Log.Write("Could not restart the bot: " + ex.Message); }
+                try { Start(); }
+                catch (Exception ex)
+                {
+                    Log.Write("Could not restart the bot: " + ex.Message);
+                    GaveUp = true;
+                    if (Exited != null) Exited("gaveup");
+                }
             });
         }
 
@@ -553,6 +454,7 @@ namespace FlightPanelBot
                 tray.Visible = false;
                 return;
             }
+            KeepStartupHere();
             SystemEventsHook();
             timer.Start();
             Application.Run();
@@ -761,6 +663,28 @@ namespace FlightPanelBot
             catch (Exception) { return false; }
         }
 
+        /// <summary>
+        /// "Start with Windows" starts whichever copy was run last: the program is a folder, and a new version may be put somewhere new.
+        /// Only an entry that is already there is changed, and never by a test or debug build or one pointed at another folder.
+        /// </summary>
+        private static void KeepStartupHere()
+        {
+            if (BuildInfo.Test || BuildInfo.Debug || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("FPB_HOME"))) return;
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey, true))
+                {
+                    if (k == null) return;
+                    string at = k.GetValue(RunValue) as string;
+                    string here = "\"" + Application.ExecutablePath + "\"";
+                    if (at == null || string.Equals(at, here, StringComparison.OrdinalIgnoreCase)) return;
+                    k.SetValue(RunValue, here);
+                    Log.Write("Start with Windows now starts this copy: " + Application.ExecutablePath);
+                }
+            }
+            catch (Exception e) { Log.Write("Could not update start-with-Windows: " + e.Message); }
+        }
+
         private void ToggleStartup()
         {
             try
@@ -851,7 +775,7 @@ namespace FlightPanelBot
         }
 
         /// <summary>
-        /// A headless check for the build: unpack, start the bot, wait for its setup page, ask it for its
+        /// A headless check for the build: check the files beside it, start the bot, wait for its setup page, ask it for its
         /// state, ask it to quit, and write what happened to a file. No window, no tray icon.
         /// </summary>
         private static int SelfTest(string outFile)
@@ -862,10 +786,12 @@ namespace FlightPanelBot
             BotStatus status = null;
             try
             {
-                Runtime.Ensure();
-                report.AppendLine("runtime=" + Paths.RuntimeDir);
+                report.AppendLine("folder=" + Paths.Install);
                 report.AppendLine("node_exists=" + File.Exists(Runtime.NodeExe));
                 report.AppendLine("bot_exists=" + File.Exists(Runtime.BotScript));
+                report.AppendLine("manual_exists=" + Manual.Available);
+                Runtime.Ensure();
+                report.AppendLine("files_ok=True");
                 bot.Start();
                 for (int i = 0; i < 160 && (status == null || status.Port == 0); i++) { Thread.Sleep(250); status = BotStatus.Read(); }
                 if (status == null || status.Port == 0) throw new Exception("The bot never published its status.");

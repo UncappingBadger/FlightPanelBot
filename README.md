@@ -270,10 +270,12 @@ including the 24-hourly refresh, works unchanged.
 
 ## Run it as a Windows app (for hosts)
 
-Every server runs **its own copy** of the bot, on a computer of its own. `release/FlightPanelBot.exe` is one
-file that carries the bot and the Node.js it needs, so the host installs nothing:
+Every server runs **its own copy** of the bot, on a computer of its own. The download is a zip
+(`FlightPanelBot-<version>.zip`) holding a folder with the program, the bot and the Node.js it needs, so the host installs nothing:
 
-1. Double-click it. (Windows may warn that the program is unsigned: **More info**, then **Run anyway**.)
+1. Extract the whole zip (right-click it, **Extract All**) to somewhere it can stay, and double-click `FlightPanelBot.exe` in the
+   `FlightPanelBot` folder, where it must stay beside the `runtime` and `app` folders. (Windows may warn that the program is unsigned:
+   **More info**, then **Run anyway**.)
 2. A tray icon appears near the clock and the setup page opens in the browser. The host creates **their own
    Discord bot** (a bot token belongs to one bot, so tokens are never shared), pastes its token, and presses
    **Add the bot to a server**. The bot gives itself its slash commands (`/help`, `/commands`, `/fuel`, `/eta`, `/hideunavailable`) in each server it joins. The airline itself is set up on the settings page, in its tabs, and the host chooses who else may do what under **Who can do what**. There is no `.env` file and no script to run. (A FsHub token can be added on the same page,
@@ -299,23 +301,30 @@ for what its owner pasted it in for. Paste a token again in the FsHub section if
 **New versions.** Once a day (and on the setup page's **Check for updates** button) the app asks GitHub's public
 "latest release" page for this project whether a newer version exists. If so, the tray shows a pop-up once, the
 menu gets **A new version is available: vX** (opens the release page), and the setup page shows a banner. It
-never downloads or installs anything: the host downloads the new `FlightPanelBot.exe` from the release page,
-quits the old one from the tray and runs the new one; settings and data carry over. The check sends only an
+never downloads or installs anything: the host downloads the new zip from the release page, quits the old one from
+the tray, extracts the new one to the same place as the first (replacing the files) or somewhere new, and runs it; settings and data carry over, and
+**Start with Windows**, if it is on, starts whichever copy was run last. The check sends only an
 ordinary HTTPS request naming the app and its version (`FlightPanelBot/0.2.0`) and can be switched off on the
 setup page. A new release is published by creating a GitHub release on the project's repository
 (`UncappingBadger/FlightPanelBot`, set in `src/host/updates.ts`) with a tag such as `v0.2.0` and the
-exe attached; the tag must be higher than the version in `package.json`.
+zip attached; the tag must be higher than the version in `package.json`.
 
-**Build it:** `npm run build:host` bundles the bot with esbuild, compresses the bundle and this machine's Node.js,
-and compiles a small C# tray launcher (using the compiler that ships with Windows) with both embedded. Output is
-`release/FlightPanelBot.exe` plus its licence notices and a checksum. The user manual (a PDF made from the online
-manual, so not kept in this repository) is embedded too and opens from the tray menu: the build takes it from
-`--manual <file>`, else from `FlightPanelBot-Server-Owner-Manual.pdf` beside the new exe or in `release/`, and builds
-without the menu entry if there is none. The exe is **not code-signed**, which is
+**What is in the zip:** `FlightPanelBot.exe`, a small tray launcher; `runtime\node.exe`, the official Node.js, byte for byte, with its
+publisher's signature; `app\bot.mjs`, the bot; the manual and the licence notices. Nothing is packed inside the launcher and nothing is
+unpacked or copied when it runs. Before 0.4.6 the whole thing was one exe with a compressed Node.js inside that it unpacked into
+`%LOCALAPPDATA%\FlightPanelBot` and ran, which antivirus programs repeatedly took for a dropper. The launcher refuses to start, and says
+why, when a file is missing or `bot.mjs` is not the one it was built with (an update copied over only in part).
+
+**Build it:** `npm run build:host` bundles the bot with esbuild, copies this machine's Node.js (which must carry a valid signature),
+compiles the C# launcher (using the compiler that ships with Windows) and zips the folder (with the `tar` that ships with Windows).
+Output is `release/FlightPanelBot/`, `release/FlightPanelBot-<version>.zip` and its checksum. The user manual (a PDF made from the online
+manual, so not kept in this repository) goes in the folder and opens from the tray menu: the build takes it from
+`--manual <file>`, else from `FlightPanelBot-Server-Owner-Manual.pdf` in the output folder or in `release/`, and builds
+without the menu entry if there is none. The launcher is **not code-signed**, which is
 why Windows shows a warning; signing needs a certificate. `FPB_HOME` moves the data folder, and `FPB_NO_BROWSER=1`
 stops the tray program opening the browser (used by tests).
 
-**Diagnostic build:** `npm run build:host -- --debug` makes `release-debug/FlightPanelBot-DEBUG.exe` for chasing a problem on a real
+**Diagnostic build:** `npm run build:host -- --debug` makes `release-debug/FlightPanelBot-DEBUG-<version>.zip` for chasing a problem on a real
 install. It is not part of the release cycle and is never published. It logs everything it decides to its own `bot-debug.log`
 (the `[dbg]` lines, for example why the airport list was or was not read and what the Distance fill found), and **it never writes
 to Google and never uses the Google key**, and it reads a linked sheet every two minutes instead of once an hour so the Distance fill can be watched: the schedule is copied once from the sheet's public link into a local file in
@@ -1417,8 +1426,11 @@ can't be updated, so the two never disagree. Names are written as plain text, ne
 
 **Every write is checked.** After writing, the bot reads the tab again. Google offers no way to write a cell only if its row has not
 moved, so a row added or removed in that moment could put a value on the flight next to it: the bot then gives that cell back what it
-had and writes on the right row, waiting a moment and checking again if the sheet is still being edited. Where it can't make the sheet
-certain (it never stops changing, or a row arrived already filled in), the airline's managers are told which part to look at.
+had and writes on the right row, waiting a moment and checking again if the sheet is still being edited. A sheet that is being worked on
+can read oddly for a moment, so the bot looks again before it changes anything, and a row that only reads differently (while it and the
+rows around it still have their routes and dates) has not moved. Only the tab being written to is read. Where the bot can't make the sheet
+certain (it never stops changing, or a row arrived already filled in), the airline's managers are told which part to look at. The log says
+which cells read differently, by address and heading, never what they hold.
 
 **A change that does not take is tried again.** If Google can't be reached, or the write can't be made certain, the person is told the bot
 will try again in 5 minutes. That covers reserving, giving back, backup and standing down, a new `name`, **Complete**, and an admin
@@ -1528,7 +1540,7 @@ Aeroconomy job feed would be a new class in `src/jobs` with one `fetch` method.
 
 For watching the bot's timers fire and its speed, there are two tools, neither part of a release:
 
-- **`npm run build:host -- --test`** writes `release-test/FlightPanelBot-TEST.exe` (a diagnostic build: `--scale <n>` sets the speed, **288** by default, which makes a day last five minutes and an hour twelve and a half seconds). Its clock runs fast, so the midnight list of flights without a pilot, flights leaving the panel a day after they were flown, the hourly slot and the schedule reads all happen every few minutes or seconds; every log line shows the real time and `[clock …]`, the time the bot believes it is. It **never contacts Google, FsHub, Aeroconomy accounts or Twitch**: whatever sheet link the **Google Sheet** tab is given, the flights are made up (an invented airline and pilots, kept in a local file), and they keep changing (new days appear, pilots sign up, flown flights are ticked, a few are cancelled; `src/testbuild/testSheet.ts`). It keeps its own data folder (`%APPDATA%\FlightPanelBot-TEST`) and its setup page is on port **47812**, so it never touches the real bot's settings or database; give it a Discord bot of its own, since two programs signed in as one bot would both answer every button. The log has `[clock]` (a new day begins), `[fired]` (a step did something), `[test]` (what the made-up sheet changed), `[perf]` (once a minute: how late the bot's one thread is for everything else, memory, the size of the database, how often and how long each scheduled step ran) and `Slow:` lines (`src/testbuild/perfMonitor.ts`).
+- **`npm run build:host -- --test`** writes `release-test/FlightPanelBot-TEST-<version>.zip` (a diagnostic build: `--scale <n>` sets the speed, **288** by default, which makes a day last five minutes and an hour twelve and a half seconds). Its clock runs fast, so the midnight list of flights without a pilot, flights leaving the panel a day after they were flown, the hourly slot and the schedule reads all happen every few minutes or seconds; every log line shows the real time and `[clock …]`, the time the bot believes it is. It **never contacts Google, FsHub, Aeroconomy accounts or Twitch**: whatever sheet link the **Google Sheet** tab is given, the flights are made up (an invented airline and pilots, kept in a local file), and they keep changing (new days appear, pilots sign up, flown flights are ticked, a few are cancelled; `src/testbuild/testSheet.ts`). It keeps its own data folder (`%APPDATA%\FlightPanelBot-TEST`) and its setup page is on port **47812**, so it never touches the real bot's settings or database; give it a Discord bot of its own, since two programs signed in as one bot would both answer every button. The log has `[clock]` (a new day begins), `[fired]` (a step did something), `[test]` (what the made-up sheet changed), `[perf]` (once a minute: how late the bot's one thread is for everything else, memory, the size of the database, how often and how long each scheduled step ran) and `Slow:` lines (`src/testbuild/perfMonitor.ts`).
 - **`npx tsx test/soak/soak.ts [minutes] [scale]`** runs the bot's real services (scheduler, sheet reads and writes, panel redraws, the midnight list, FsHub completion) on the same fast clock against a pretend Discord, Google and FsHub that answer after a believable delay, with invented pilots who reserve, give back and fly flights, and prints a summary: how long a pilot waits from pressing Reserve to being told, the calls made to each outside service, the thread delay, memory and every `Slow:` line. Nothing leaves the computer.
 
 ## Licence

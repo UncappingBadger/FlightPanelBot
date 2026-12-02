@@ -1,14 +1,23 @@
 import type { Cell } from '../google/sheetsApi.js';
-import { findFlightNumberColumn, findHeader } from '../jobs/sheet.js';
+import { colLetter, findFlightNumberColumn, findHeader } from '../jobs/sheet.js';
 
 /**
  * Google offers no way to write a cell only if its row is still where it was. So after a write the tab is read again, and this works out what
  * happened: whether the cells hold what was written, and whether somebody added, removed or moved rows in the moment between the bot reading the
  * tab and writing to it. A write that landed on another flight's row is undone there and made again where the flight is now.
+ *
+ * A row that merely reads differently has not moved: a cell of it edited, or a formula showing something else for a while. It is taken to be where
+ * it was when the flight it was is nowhere else, and it and the rows around it still have their routes and days (`stayed`).
  */
 
 /** The columns that say who holds a flight: used as well, where they are not being written, to tell two rows of the same flight apart. */
 const NAME_HEADERS = ['pilot', 'backuppilot'];
+
+/** The columns that rows are kept in order by. Rows added, taken out or moved shift these; a flight number or an aircraft is changed where it stands. */
+const PLACE_HEADERS = ['route', 'date'];
+
+/** How many rows each side of a row must still have their routes and days for it to be taken to be where it was. */
+const NEARBY = 3;
 
 export interface Target {
   /** The sheet's own row number (1 is the first). */
@@ -72,6 +81,15 @@ export function rowMap(before: string[][], after: string[][], written: ReadonlyS
   let tail = 0;
   while (tail < b.length - head && tail < a.length - head && b[b.length - 1 - tail] === a[a.length - 1 - tail]) tail++;
 
+  const place = (header?.names ?? []).flatMap((n, i) => (!written.has(i) && PLACE_HEADERS.includes(n) ? [i] : []));
+  const routeColumn = header?.names.indexOf('route') ?? -1;
+  /** Whether the row at `i` is still where it was: it has a route, and it and the rows around it have the routes and days they had. */
+  const stayed = (from: string[][], to: string[][], i: number): boolean => {
+    if (routeColumn < 0 || written.has(routeColumn) || (from[i]?.[routeColumn] ?? '').trim() === '') return false;
+    for (let j = Math.max(0, i - NEARBY); j <= i + NEARBY; j++) if (sign(from[j], place) !== sign(to[j], place)) return false;
+    return true;
+  };
+
   const mapper = (from: string[][], to: string[][], fromSigns: string[], toSigns: string[]) => (row: number): number | null => {
     const i = row - 1;
     if (i < head) return row;
@@ -79,13 +97,16 @@ export function rowMap(before: string[][], after: string[][], written: ReadonlyS
     // A row only edited where it stands: the same flight, with the rows around it where they were.
     if (fromSigns.length === toSigns.length && sign(from[i], flight) === sign(to[i], flight) && head >= i && tail >= fromSigns.length - i - 1) return row;
     // Otherwise the one row that reads the same, by flight and holder, or failing that by flight alone.
+    let several = false;
     for (const cols of [full, flight]) {
       const wanted = sign(from[i], cols);
       const found: number[] = [];
       for (let j = head; j < to.length - tail; j++) if (sign(to[j], cols) === wanted) found.push(j);
       if (found.length === 1) return (found[0] as number) + 1;
+      several ||= found.length > 1;
     }
-    return null;
+    // No row reads as this one did: its own details read differently now. That alone does not move it.
+    return !several && stayed(from, to, i) ? row : null;
   };
   return { to: mapper(before, after, b, a), from: mapper(after, before, a, b) };
 }
@@ -147,6 +168,45 @@ export function repair(before: string[][], after: string[][], targets: Target[],
     }
   }
   return { cells, expect, lost, unsure };
+}
+
+/** Whether a check found nothing to do and nothing to ask about. */
+export const isRight = (r: Repair): boolean => r.cells.length === 0 && r.lost === null && r.unsure.length === 0;
+
+/** How many cells a line of the log names before it stops. */
+const NAMED_IN_LOG = 8;
+
+/**
+ * How two readings of a tab differ, for the log: which cells on the rows written to (by address and column heading), whether the cells written show
+ * what was written, and how much changed elsewhere. It never says what a cell holds: those are people's names.
+ */
+export function differences(before: string[][], after: string[][], targets: Target[]): string {
+  const headings = findHeader(before)?.cells ?? [];
+  const written = new Set(targets.map((t) => `${t.row}:${t.col}`));
+  const rows = [...new Set(targets.map((t) => t.row))].sort((a, b) => a - b);
+  const changed = rows.flatMap((row) => {
+    const was = before[row - 1] ?? [];
+    const now = after[row - 1] ?? [];
+    return Array.from({ length: Math.max(was.length, now.length) }, (_, col) => col)
+      .filter((col) => !written.has(`${row}:${col}`) && (was[col] ?? '').trim() !== (now[col] ?? '').trim())
+      .map((col) => {
+        const heading = (headings[col] ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
+        return `${colLetter(col)}${row}${heading ? ` (${heading})` : ''}`;
+      });
+  });
+  const unshown = targets.filter((t) => !cellShows(at(after, t.row, t.col), t.value)).map((t) => t.a1);
+  const list = (cells: string[]) => `${cells.slice(0, NAMED_IN_LOG).join(', ')}${cells.length > NAMED_IN_LOG ? ` and ${cells.length - NAMED_IN_LOG} more` : ''}`;
+  const onWritten = new Set(rows);
+  let elsewhere = 0;
+  for (let i = 0; i < Math.max(before.length, after.length); i++) {
+    if (!onWritten.has(i + 1) && (before[i] ?? []).join('\u0001') !== (after[i] ?? []).join('\u0001')) elsewhere++;
+  }
+  return [
+    changed.length > 0 ? `read differently on the rows written to: ${list(changed)}` : 'nothing else on the rows written to reads differently',
+    ...(unshown.length > 0 ? [`not showing what was written: ${list(unshown)}`] : []),
+    `${elsewhere} other row${elsewhere === 1 ? '' : 's'} differ`,
+    `${before.length} rows before and ${after.length} after`,
+  ].join('; ');
 }
 
 /**

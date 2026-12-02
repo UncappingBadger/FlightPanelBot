@@ -2,7 +2,7 @@
 
 This bot is built on the open-source packages below, each used under its own licence. They are installed from npm, not copied into this repository; each package's full licence text ships in its folder under `node_modules`.
 
-The Windows app (`FlightPanelBot.exe`, built with `npm run build:host`) bundles these packages into its bot file and carries the **Node.js** runtime (MIT licence, <https://github.com/nodejs/node/blob/main/LICENSE>). The build writes a `THIRD_PARTY_NOTICES.txt` beside the exe that adds Node.js's licence text and the licence headers found in the bundled code, so that file travels with the program.
+The Windows app (built with `npm run build:host`) bundles these packages into its bot file (`app\bot.mjs`) and comes with the **Node.js** runtime (`runtime\node.exe`; MIT licence, <https://github.com/nodejs/node/blob/main/LICENSE>). The build writes a `THIRD_PARTY_NOTICES.txt` into the program's folder that adds Node.js's licence text and the licence headers found in the bundled code, so that file travels with the program.
 
 Regenerate this list after changing dependencies with `npm ls --omit=dev --all`.
 

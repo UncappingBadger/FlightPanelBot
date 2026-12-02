@@ -415,6 +415,111 @@ describe('writing to the sheet', () => {
     });
   });
 
+  describe('when the written row only reads differently, with no row moved', () => {
+    let told: string[][];
+    let lines: string[];
+    const say = (msg: string) => void lines.push(msg);
+    const logger = { debug: say, info: say, warn: say, error: say };
+    const writer = (settleMs: number) => {
+      const w = new SheetWriteBack(new SheetsApi(tokenProvider(account, g.fetchFn, () => h.clock.now), g.fetchFn), account.email, { now: () => h.clock.now, settleMs, logger });
+      w.onUnsure = (_panel, places) => void told.push(places);
+      return w;
+    };
+    beforeEach(() => {
+      told = [];
+      lines = [];
+    });
+
+    /** The tab as the sheet gives it back after the write: `odd` shows on its first read-back, and for `lasting` ms from then (0: that once). */
+    const oddly = (odd: (v: string[][]) => void, lasting = 0) => {
+      g.beforeNextWrite = () => {
+        g.beforeNextRead = () => {
+          const real = g.values.map((r) => [...r]);
+          odd(g.values);
+          const back = () => {
+            g.values[0] = real[0]!;
+            for (let i = 1; i < real.length; i++) g.values[i] = g.values[i]!.map((c, j) => (j === 4 || j === 7 ? c : real[i]![j]!));
+          };
+          // The reading under way sees the odd tab: it is put back as soon as that has been taken, or later.
+          if (lasting === 0) queueMicrotask(back);
+          else setTimeout(back, lasting);
+        };
+      };
+    };
+
+    for (const [what, col] of [['landing window', 3], ['aircraft', 6]] as const) {
+      it(`keeps the name when the row's ${what} is changed where it stands`, async () => {
+        g.beforeNextWrite = () => {
+          g.values[2]![col] = 'Loading...';
+        };
+        await writer(0).claim(panel(), K.open, 'Alex');
+        assert.equal(g.cell('E3'), 'Alex');
+        assert.equal(g.writes.length, 1, 'nothing was taken off or written again');
+        assert.deepEqual(told, []);
+      });
+    }
+
+    it('keeps the tick and the name of a flight completed while its row reads differently', async () => {
+      g.beforeNextWrite = () => {
+        g.values[2]![3] = 'Loading...';
+      };
+      await writer(0).complete(panel(), K.open, 'Alex');
+      assert.equal(g.cell('H3'), 'TRUE');
+      assert.equal(g.cell('E3'), 'Alex');
+      assert.equal(g.writes.length, 1);
+      assert.deepEqual(told, []);
+    });
+
+    it('looks again before touching anything when even the route reads oddly for a moment', async () => {
+      oddly((v) => {
+        v[2]![0] = 'Loading...';
+      });
+      await writer(0).claim(panel(), K.open, 'Alex');
+      assert.equal(g.cell('E3'), 'Alex');
+      assert.equal(g.writes.length, 1);
+      assert.deepEqual(told, []);
+      assert.ok(lines.some((l) => l.includes('read oddly for a moment after I wrote E3') && l.includes('A3 (Route)')), lines.join('\n'));
+    });
+
+    it('gives a row it cannot place longer than one look', async () => {
+      oddly((v) => {
+        for (let i = 2; i < v.length; i++) v[i]![1] = 'Loading...';
+      }, 90);
+      await writer(50).claim(panel(), K.open, 'Alex');
+      assert.equal(g.cell('E3'), 'Alex');
+      assert.equal(g.writes.length, 1, 'it was never taken off');
+      assert.deepEqual(told, []);
+    });
+
+    it('still takes the name back, and asks for a look, when another flight has been put on that row', async () => {
+      g.beforeNextWrite = () => {
+        g.values[2] = flightRow('EGLL-EGBB', '11/12/2026');
+      };
+      await assert.rejects(writer(0).claim(panel(), K.open, 'Alex'), (e: unknown) => e instanceof WriteBackError && e.code === 'NOT_APPLIED');
+      assert.equal(g.cell('E3'), '', 'the other flight is left without the name');
+      assert.equal(told.length, 1);
+    });
+
+    it('is not fooled by the next flight of the same route and day moving up into the place of one that has gone', async () => {
+      g.values.splice(3, 0, flightRow('EGLL-EGCC', '11/12/2026', '', false, 'A320', '1200-2359z')); // a second one of that route and day, below it
+      g.beforeNextWrite = () => g.values.splice(2, 1);
+      await assert.rejects(writer(0).claim(panel(), K.open, 'Alex'), (e: unknown) => e instanceof WriteBackError && e.code === 'NOT_APPLIED');
+      assert.equal(g.values.filter((r) => r[4] === 'Alex').length, 0, 'the other flight is not given the name');
+      assert.equal(told.length, 1);
+    });
+
+    it('says in the log which cells read differently, and never what they hold', async () => {
+      g.beforeNextWrite = () => {
+        g.values[2] = flightRow('EGLL-EGBB', '11/12/2026', 'Morgan');
+      };
+      await assert.rejects(writer(0).claim(panel(), K.open, 'Alex'));
+      const warned = lines.find((l) => l.includes('changed while I was writing'))!;
+      assert.match(warned, /A3 \(Route\)/);
+      assert.match(warned, /8 rows before and 8 after/);
+      assert.doesNotMatch(lines.join('\n'), /Morgan|Taylor|Alex|EGBB/);
+    });
+  });
+
   describe('putting a pilot against a flight', () => {
     it('writes the name into that flight\'s Pilot cell and nowhere else', async () => {
       const before = JSON.stringify(g.values);

@@ -6,7 +6,7 @@ import { isUnsetPay, parseMoney } from './contributions.js';
 import { colLetter, findHeader, isCancelled, isTicked, PAID_COLUMNS, parseScheduleValues, parseSheetDate, sheetRefOf, type ParsedSchedule, type SheetRef } from '../jobs/sheet.js';
 import { plainNumber } from './flightPairing.js';
 import { clearFerryCells, doneFerryCells, ferryPayKey, isFerryTab, isOpenFerry, matchingRows, newFerryCells, OPEN_MARK, parseLandBy, readFerrySheet, routeChangeCells, routeKey, type FerryDone, type FerryMatch, type FerrySheet } from './ferrySheet.js';
-import { carry, repair, targetOf } from './sheetCheck.js';
+import { carry, differences, isRight, repair, targetOf } from './sheetCheck.js';
 import { DEBUG_BUILD, callerPath, dbg } from '../util/debugBuild.js';
 import { silentLogger, type Logger } from '../util/log.js';
 import { appNow, realMs } from '../util/clock.js';
@@ -1020,8 +1020,9 @@ export class SheetWriteBack {
 
   /**
    * Write cells, then read the tab again to see that the sheet says what was meant (see `repair`): a row added or taken out between the read and
-   * the write would have put a value on another flight. What is wrong is put right, and looked at again. `before` is the tab as read just before;
-   * `stored` the same with formulas as they are stored, where a cell put back might hold one.
+   * the write would have put a value on another flight. Before anything is done about it the tab is read again after a wait, longer and more often
+   * where the row can't be placed at all: a sheet that is being worked on can read oddly for a moment. What is still wrong is put right, and looked
+   * at again. `before` is the tab as read just before; `stored` the same with formulas as they are stored, where a cell put back might hold one.
    */
   private async checkedUpdate(panel: Panel, ref: SheetRef, title: string, before: string[][], cells: Cell[], stored: string[][] = before): Promise<void> {
     let snapshot = before;
@@ -1045,21 +1046,45 @@ export class SheetWriteBack {
         for (const c of writing) touched.add(targetOf(c).row);
         await this.api.update(ref, title, writing);
         let after = await this.readBack(ref);
-        const fix = repair(snapshot, after, writing.map(targetOf), held);
-        troubled ||= fix.cells.length > 0 || fix.lost !== null;
-        if (fix.cells.length > 0) {
-          // Something is wrong. Wait a moment for whoever is editing, then carry what is to be done to wherever those rows are by now.
-          await new Promise<void>((r) => setTimeout(r, this.settleMs * Math.min(round + 1, 3)));
-          const later = await this.readBack(ref);
-          const carried = carry(fix.cells, after, later);
-          fix.cells = carried.cells;
-          fix.lost ??= carried.lost;
-          after = later;
+        const targets = writing.map(targetOf);
+        const fix = repair(snapshot, after, targets, held);
+        const written = writing.map((c) => c.a1).join(', ');
+        /** What read differently, said in the log with whatever is said about it. */
+        let seen = '';
+        if (fix.cells.length > 0 || fix.lost !== null) {
+          // Something looks wrong. Wait a moment (for whoever is editing, or for the sheet to finish working itself out) and look again before
+          // touching anything. A row that can't be placed at all is given longer: undoing the write on a passing oddity would be the damage.
+          seen = differences(snapshot, after, targets);
+          const wasTroubled: boolean = troubled;
+          troubled = true;
+          const waits = [Math.min(round + 1, 3), ...(fix.lost === null ? [] : [3, 6])];
+          let later = after;
+          let passed = false;
+          for (let look = 0; look < waits.length && !passed; look++) {
+            await new Promise<void>((r) => setTimeout(r, this.settleMs * (waits[look] as number)));
+            later = await this.readBack(ref);
+            passed = isRight(repair(snapshot, later, targets, held));
+          }
+          if (passed) {
+            this.log.info(`The airline's sheet read oddly for a moment after I wrote ${written}; read again, it is as it should be (at first: ${seen})`);
+            troubled = wasTroubled;
+            snapshot = later;
+            held = later;
+            writing = [];
+            continue;
+          }
+          // Something is wrong: carry what is to be done to wherever those rows are by now.
+          if (fix.cells.length > 0) {
+            const carried = carry(fix.cells, after, later);
+            fix.cells = carried.cells;
+            fix.lost ??= carried.lost;
+            after = later;
+          }
         }
         for (const cell of fix.unsure) unsure.add(cell);
         lost ??= fix.lost;
         if (fix.cells.length > 0 || fix.lost) {
-          this.log.warn(`The airline's sheet changed while I was writing ${writing.map((c) => c.a1).join(', ')} to it${fix.cells.length > 0 ? `; putting right ${fix.cells.map((c) => c.a1).join(', ')}` : ''}${fix.lost ? ` (${fix.lost})` : ''}`);
+          this.log.warn(`The airline's sheet changed while I was writing ${written} to it${fix.cells.length > 0 ? `; putting right ${fix.cells.map((c) => c.a1).join(', ')}` : ''}${fix.lost ? ` (${fix.lost})` : ''} [${seen}]`);
         }
         snapshot = after;
         held = after;

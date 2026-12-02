@@ -387,7 +387,7 @@ export function renderPage(version: string): string {
     if (linkOk) {
       banner.className = 'status update';
       $('update-title').textContent = 'A new version is available: ' + u.latest;
-      $('update-text').textContent = 'You are running v' + u.current + '. Download the new one, quit this app from the tray icon, and run the new file; your settings and data carry over.';
+      $('update-text').textContent = 'You are running v' + u.current + '. Download the new zip, quit this app from the tray icon, extract the zip to the same place as the first one (replacing the files) or somewhere new, and run FlightPanelBot.exe; your settings and data carry over.';
       $('update-link').href = u.url;
     } else banner.className = 'status update hidden';
     var line;
