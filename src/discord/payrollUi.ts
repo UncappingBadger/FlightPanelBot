@@ -14,12 +14,13 @@ import {
   type ModalSubmitInteraction,
   type StringSelectMenuInteraction,
 } from 'discord.js';
-import type { Panel, PayrollSettings } from '../db/store.js';
+import type { Panel, PayrollSettings, Store } from '../db/store.js';
 import { NOT_CONNECTED_TEXT } from '../services/payGateway.js';
 import { amendLine, dollarsText, FLAG_TEXT, summarise, type PayDraft, type PayLine } from '../services/payroll.js';
 import { rolesFor } from './roleAccess.js';
 import { PayrollError, type PayOutcome, type TickOutcome } from '../services/payrollService.js';
 import { plainText, truncate, ts } from '../util/format.js';
+import type { Logger } from '../util/log.js';
 import type { BotContext, ComponentHandler } from './context.js';
 import { answerOrPutBack, UserError } from './errors.js';
 import { mayConfirm } from './profitUi.js';
@@ -490,42 +491,45 @@ export class PayrollDaily {
     }
   }
 
-  /** Post to every menu channel that pays this airline, or else tell the server's owner. True if anybody was told. */
-  private async tell(panel: Panel, text: string): Promise<boolean> {
-    const { ctx } = this;
-    const channels = new Map<string, string[]>();
-    for (const a of ctx.store.listRoleAccess(panel.guildId)) {
-      if (!a.channelId || !a.tasks.includes('pay') || !a.panelIds.includes(panel.id)) continue;
-      const roles = channels.get(a.channelId) ?? [];
-      if (a.roleId !== null) roles.push(a.roleId);
-      channels.set(a.channelId, roles);
-    }
-    let told = false;
-    const paying = rolesFor(ctx.store, panel.guildId, 'pay', panel.id);
-    for (const [channelId, roles] of channels) {
-      // The owner's own channel is not posted to as well when a role is already being told, unless it shares their channel.
-      if (roles.length === 0 && paying.length > 0 && [...channels.values()].some((r) => r.length > 0)) continue;
-      try {
-        const channel = (await this.client.channels.fetch(channelId)) as { send(p: unknown): Promise<unknown> } | null;
-        if (!channel) continue;
-        const ownerId = roles.length === 0 ? (await this.client.guilds.fetch(panel.guildId)).ownerId : null;
-        const ping = roles.length > 0 ? roles.map((r) => `<@&${r}>`).join(' ') : `<@${ownerId}>`;
-        await channel.send({ content: `${ping} ${text}`, allowedMentions: roles.length > 0 ? { parse: [], roles } : { parse: [], users: [ownerId as string] } });
-        told = true;
-      } catch (e) {
-        ctx.log.warn(`Could not post the pay notice for ${panel.airlineName}`, e);
-      }
-    }
-    if (told) return true;
+  private tell(panel: Panel, text: string): Promise<boolean> {
+    return tellPayers(this.ctx.store, this.client, this.ctx.log, panel, text);
+  }
+}
+
+/** Post to every menu channel that pays this airline, or else tell the server's owner. True if anybody was told. */
+export async function tellPayers(store: Store, client: NoticeClient, log: Logger, panel: Panel, text: string): Promise<boolean> {
+  const channels = new Map<string, string[]>();
+  for (const a of store.listRoleAccess(panel.guildId)) {
+    if (!a.channelId || !a.tasks.includes('pay') || !a.panelIds.includes(panel.id)) continue;
+    const roles = channels.get(a.channelId) ?? [];
+    if (a.roleId !== null) roles.push(a.roleId);
+    channels.set(a.channelId, roles);
+  }
+  let told = false;
+  const paying = rolesFor(store, panel.guildId, 'pay', panel.id);
+  for (const [channelId, roles] of channels) {
+    // The owner's own channel is not posted to as well when a role is already being told, unless it shares their channel.
+    if (roles.length === 0 && paying.length > 0 && [...channels.values()].some((r) => r.length > 0)) continue;
     try {
-      const guild = await this.client.guilds.fetch(panel.guildId);
-      const user = await this.client.users.fetch(guild.ownerId);
-      await user.send({ content: text.replace('from the menu', 'from your task menu (set one up on the settings page, under Who can do what)'), allowedMentions: noPings });
-      return true;
+      const channel = (await client.channels.fetch(channelId)) as { send(p: unknown): Promise<unknown> } | null;
+      if (!channel) continue;
+      const ownerId = roles.length === 0 ? (await client.guilds.fetch(panel.guildId)).ownerId : null;
+      const ping = roles.length > 0 ? roles.map((r) => `<@&${r}>`).join(' ') : `<@${ownerId}>`;
+      await channel.send({ content: `${ping} ${text}`, allowedMentions: roles.length > 0 ? { parse: [], roles } : { parse: [], users: [ownerId as string] } });
+      told = true;
     } catch (e) {
-      ctx.log.warn(`The pay notice for ${panel.airlineName} could not be delivered`, e);
-      return false;
+      log.warn(`Could not post the pay notice for ${panel.airlineName}`, e);
     }
+  }
+  if (told) return true;
+  try {
+    const guild = await client.guilds.fetch(panel.guildId);
+    const user = await client.users.fetch(guild.ownerId);
+    await user.send({ content: text.replace('from the menu', 'from your task menu (set one up on the settings page, under Who can do what)'), allowedMentions: noPings });
+    return true;
+  } catch (e) {
+    log.warn(`The pay notice for ${panel.airlineName} could not be delivered`, e);
+    return false;
   }
 }
 

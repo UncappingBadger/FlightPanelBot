@@ -123,11 +123,22 @@ export interface Repair {
 }
 
 /**
+ * A tab is read without the empty rows at its end, so a row written just past the end is counted in as the empty row it was. Without this the
+ * new row looks like one that has moved, and the write is "put back".
+ */
+const reaching = (values: string[][], row: number): string[][] => (values.length >= row ? values : [...values, ...Array.from({ length: row - values.length }, (): string[] => [])]);
+const lastRow = (rows: number[]): number => rows.reduce((a, b) => Math.max(a, b), 0);
+
+/**
  * What it takes to make the sheet say what was meant: `before` is the tab as read just before writing `targets` (by the row numbers it had then),
  * `after` the tab as read just afterwards. Only a cell that still holds what the bot put there is put back, and only a cell that still holds what
  * it held before is written again, so nothing somebody has typed since is touched.
  */
 export function repair(before: string[][], after: string[][], targets: Target[], stored: string[][] = before): Repair {
+  const last = lastRow(targets.map((t) => t.row));
+  before = reaching(before, last);
+  after = reaching(after, last);
+  stored = reaching(stored, last);
   const map = rowMap(before, after, new Set(targets.map((t) => t.col)));
   const cells: Cell[] = [];
   const expect: Target[] = [];
@@ -214,6 +225,9 @@ export function differences(before: string[][], after: string[][], targets: Targ
  * any more, or that holds something else by now, is left out and said to be lost.
  */
 export function carry(cells: Cell[], then: string[][], now: string[][]): { cells: Cell[]; lost: string | null } {
+  const last = lastRow(cells.map((c) => targetOf(c).row));
+  then = reaching(then, last);
+  now = reaching(now, last);
   const map = rowMap(then, now, new Set(cells.map((c) => targetOf(c).col)));
   let lost: string | null = null;
   const out = cells.flatMap((c) => {

@@ -163,15 +163,22 @@ const NAME_COLUMNS = ['pilot', 'pilotname', 'name', 'fullname', 'member'];
 const ID_COLUMNS = ['fshubid', 'fshub', 'fshubpilotid', 'fshubuserid', 'fshubnumber', 'pilotid'];
 const ACCOUNT_COLUMNS = ['bankacct', 'bankaccount', 'bankaccountnumber', 'bankacctnumber', 'bankacctno', 'bankaccountno', 'account', 'accountnumber', 'acctnumber', 'acct'];
 
+/** Where the Pilot Info tab keeps its three columns: the row of the titles (0 is the first row) and the column of each (0 is column A). */
+export interface PilotInfoColumns {
+  header: number;
+  name: number;
+  fshubId: number;
+  account: number;
+}
+
 /**
- * Read the tab that lists the pilots: a name, a FsHub ID and a bank account for each. The columns are found by their titles (`Bank Acct`,
- * `FSHUB ID`, and some other ways of writing them); a tab that lacks one is refused, with the titles it does have so the admin can see why.
+ * Find the Pilot Info tab's columns by their titles (`Bank Acct`, `FSHUB ID`, and some other ways of writing them), looking in the first ten
+ * rows. When no row has all three, `seen` is the titles of the first row that has any, so the admin can be shown what is there.
  */
-export function readPilotInfo(csv: string): PilotInfoRead {
-  const rows = parseCsv(csv, { keepBlankRows: true });
+export function findPilotInfoColumns(rows: string[][]): { columns: PilotInfoColumns; seen: string[] } | { columns: null; seen: string[] } {
   let seen: string[] = [];
   for (let i = 0; i < Math.min(rows.length, 10); i++) {
-    const titles = (rows[i] as string[]).map((c) => c.trim());
+    const titles = (rows[i] ?? []).map((c) => c.trim());
     const names = titles.map(canon);
     if (titles.every((t) => t === '')) continue;
     if (seen.length === 0) seen = titles.filter(Boolean);
@@ -179,24 +186,34 @@ export function readPilotInfo(csv: string): PilotInfoRead {
       const at = names.findIndex((n) => exact.includes(n));
       return at >= 0 ? at : loose ? names.findIndex(loose) : -1;
     };
-    const iAccount = find(ACCOUNT_COLUMNS, (n) => n.includes('bank') && (n.includes('acct') || n.includes('account')));
-    const iName = find(NAME_COLUMNS);
-    const iId = find(ID_COLUMNS, (n) => n.includes('fshub'));
-    if (iAccount < 0 || iName < 0 || iId < 0) continue;
-    const out: PilotInfoRow[] = [];
-    for (let r = i + 1; r < rows.length; r++) {
-      const cells = rows[r] as string[];
-      const name = (cells[iName] ?? '').trim();
-      if (!name) continue;
-      out.push({ row: r + 1, name, fshubId: parsePilotId(cells[iId] ?? ''), account: cleanAccount(cells[iAccount] ?? '') });
-    }
-    return { ok: true, rows: out };
+    const account = find(ACCOUNT_COLUMNS, (n) => n.includes('bank') && (n.includes('acct') || n.includes('account')));
+    const name = find(NAME_COLUMNS);
+    const fshubId = find(ID_COLUMNS, (n) => n.includes('fshub'));
+    if (account < 0 || name < 0 || fshubId < 0) continue;
+    return { columns: { header: i, name, fshubId, account }, seen };
   }
-  return {
-    ok: false,
-    reason: "I couldn't find a name, a FsHub ID and a bank account column (titled something like `Pilot`, `FSHUB ID` and `Bank Acct`) in that tab.",
-    headers: seen,
-  };
+  return { columns: null, seen };
+}
+
+/** What the bot says about a tab that lacks one of the three columns. */
+export const NO_PILOT_INFO_COLUMNS = "I couldn't find a name, a FsHub ID and a bank account column (titled something like `Pilot`, `FSHUB ID` and `Bank Acct`) in that tab.";
+
+/**
+ * Read the tab that lists the pilots: a name, a FsHub ID and a bank account for each. A tab that lacks one of those columns is refused, with
+ * the titles it does have so the admin can see why.
+ */
+export function readPilotInfo(csv: string): PilotInfoRead {
+  const rows = parseCsv(csv, { keepBlankRows: true }) as string[][];
+  const { columns, seen } = findPilotInfoColumns(rows);
+  if (!columns) return { ok: false, reason: NO_PILOT_INFO_COLUMNS, headers: seen };
+  const out: PilotInfoRow[] = [];
+  for (let r = columns.header + 1; r < rows.length; r++) {
+    const cells = rows[r] as string[];
+    const name = (cells[columns.name] ?? '').trim();
+    if (!name) continue;
+    out.push({ row: r + 1, name, fshubId: parsePilotId(cells[columns.fshubId] ?? ''), account: cleanAccount(cells[columns.account] ?? '') });
+  }
+  return { ok: true, rows: out };
 }
 
 /* ------------------------------------------------------------------ names */

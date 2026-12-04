@@ -35,8 +35,8 @@ By UncappingBadger. Unofficial: not affiliated with, endorsed by, or sponsored b
    PILOTS: 1 EGLL → EGCC — @alice · FsHub #4821
            2 EGCC → EGPH — open
    ```
-2. Press **Reserve**. The bot DMs you. The first time it asks for your **FsHub pilot ID** (see below); after
-   that it goes straight to: *"Reply with the flight ID shown on the panel."* **Or skip the button**: DM the bot the flight ID
+2. Press **Reserve**. The first time, this opens [**My details**](#my-details-fshub-id-name-and-pay-account) so you can give your **FsHub pilot ID** and
+   name; save it and the bot DMs you. After that it DMs you straight away: *"Reply with the flight ID shown on the panel."* **Or skip the button**: DM the bot the flight ID
    yourself (see [Reserving straight from a DM](#reserving-straight-from-a-dm)).
 3. Reply with the ID (`DMO-004`, `dmo4` and `4` all work; where your airline's schedule gives flights their own
    numbers, such as `SKY123`, that number is the ID: see [Flight numbers](#flight-numbers)).
@@ -92,6 +92,42 @@ By UncappingBadger. Unofficial: not affiliated with, endorsed by, or sponsored b
    The list is read from the commands themselves, so it cannot fall behind them; a long one comes as several messages, and in a
    server it is shown only to you. `help` works in a DM too.
 
+### My details: FsHub ID, name and pay account
+
+**My details** (on the row of buttons under the panel, beside **List view**) is the one place a pilot sets themselves up. It also opens by itself the first
+time someone without a FsHub pilot ID presses **Reserve** or **Backup pilot**, and the bot carries on with the flight once it is saved. It is one small form,
+**Your pilot details**:
+
+- **FsHub pilot ID or profile link** (needed),
+- **Your name, as the schedule should show it** (needed),
+- **Pay account** (the account the airline pays you into, like `9954-0000123`; leave it empty to keep the one on file).
+
+**An ID the bot does not have for you yet is looked up on FsHub and you are asked whether it is you** (*"FsHub says pilot 1234 is Alex Smith. Is that you?"*,
+with a link to the profile). Nothing is saved until you press **Yes, that's me**; **No, fix it** opens the form again as you filled it in. An ID FsHub has
+never heard of is refused and you are asked to double-check it. Where FsHub can't be asked, you are asked to check the number yourself and confirm it.
+
+After saving you get a private card of what is on file: FsHub ID and FsHub name, name, pay account, whether payment messages are on, and whether it reached the
+sheet. **Edit details** opens the form again; **Turn on payment messages** sets up [`/banking`](#payment-messages-banking) with the token typed into a private
+box instead of into a DM. Where the panel limits who may reserve to a role, the same role is needed here.
+
+**The ID is asked for once.** Once you have confirmed it, nothing asks for it again. If you gave it but did not answer *"Is that you?"*, the bot remembers it
+(for 30 days) and wherever it would otherwise ask for the ID (**Reserve**, **Backup pilot**, a DM, **Complete**, `ferry`) it only asks whether that one is
+yours. Answering **No** forgets it, and you can give the right one. If something else on the form was wrong, the form opens again with what you typed.
+A DM conversation that was waiting for the ID moves on to the flight when you save it with **My details** instead.
+
+**What goes into the sheet.** With [write-back](#writing-to-the-sheet) on, the bot writes your **name, FsHub ID and pay account** on the **Pilot Info** tab (the
+tab linked in the pay settings, otherwise a tab called *Pilot Info* in the schedule's own sheet; it needs a name, a FsHub ID and a bank account column). It
+writes only those three columns, on your own row, or on a new row below the last one. Your row is the one the bot saved before, otherwise the one with your
+FsHub ID, otherwise the one with your name. The payment-messages token is **never** written to the sheet.
+
+- **It never takes over a row that may be somebody else's**: another member already uses that name or ID with the bot, the row with your name has a different
+  FsHub ID, or the name or ID is on more than one row. Nothing is written, and a manager is asked to put it in by hand.
+- **A change of pay account applies at once, and the people who pay are told** who changed it, what it is now and what it was (the same people who get the pay
+  notices: the task menu channels with **Pay pilots**, otherwise the server owner). A row that was matched by name alone, because it had no FsHub ID, is
+  pointed out for them to check. The next pay list also flags a payment going into a different account from last time.
+- An account a manager has since typed into the sheet is not overwritten by a form that merely sends the old one back; change the box to replace it.
+- With no tab to write to, the FsHub ID and name are still kept with the bot, and the card says that the account was **not** saved.
+
 ### A flight number flown on more than one day
 
 When the same flight number is flown on several days, each of those flights carries its day (`SKY216-21NOV`, `SKY216-22NOV`), so
@@ -141,7 +177,7 @@ pressed the button and replied with it:
   messages and get the usual pointer, and the short forms (`dmo4`, `4`) need the word: `reserve 4`.
 - **The word on its own** (`reserve`, `book a flight`, `backup`) opens the conversation and asks for the flight, as the button does.
   If you can use more than one airline there, the bot asks you to send the ID with it.
-- **The first time**, the bot asks for your FsHub pilot ID before anything else, as the button does, and then carries out what you
+- **The first time**, the bot asks for your FsHub pilot ID in the DM before anything else (you confirm it is yours), and then carries out what you
   sent (it keeps your message for the ten minutes the conversation stays open) rather than asking for the flight again.
 - **The bot looks for the flight on the panels of the servers you are in**, and asks Discord about you before reserving, because a
   DM, unlike a button on a panel, proves nothing about who sent it. You must be a **member of that server**, hold **the role the
@@ -171,7 +207,7 @@ the first eight matches and asks you to narrow it down if there are more.
 
 **Backup pilot.** **Backup pilot** (under the panel) lets you put yourself down as the backup for a flight that is already
 taken, so there is someone ready if the pilot who has it can't fly it. It works the way **Reserve** does: the bot sends you
-a DM asking for the ID of the flight (the first time it asks for your FsHub pilot ID too), and you reply with it. **Or skip the button and DM `backup DMO-004`** (see [Reserving straight from a DM](#reserving-straight-from-a-dm)). A flight
+a DM asking for the ID of the flight (the first time, [**My details**](#my-details-fshub-id-name-and-pay-account) opens first), and you reply with it. **Or skip the button and DM `backup DMO-004`** (see [Reserving straight from a DM](#reserving-straight-from-a-dm)). A flight
 needs every leg taken (until then you can simply reserve the free legs), you can't back up a flight you're flying, and each
 flight has one backup; if the flight you name can't be backed up, the bot says why and you can send a different ID. The
 panel shows the backup's name on the flight (*BACKUP*). If the pilot gives the flight back, an
@@ -203,21 +239,22 @@ a *Profit Made* column.
 If a flight is removed, cancelled by the airline, its route changes, or an admin frees it, the people affected get a DM.
 
 **Your FsHub pilot ID.** So an airline's managers can match a Discord account to the right pilot on their FsHub
-roster, even when the names differ, the bot asks for your FsHub pilot ID the first time you press **Reserve**. It
-is the number in your profile address (`fshub.io/pilot/`**`1234`**`/overview`); you can reply with the number or paste
-the link. It is remembered, shown as `FsHub #1234` next to your name on every flight you hold (and on completed
-flights), and not asked for again. Change it any time by DMing the bot `fshub <your ID>`; the panels redraw
-with the new number. It is not written to the Google Sheet.
+roster, even when the names differ, the bot needs your FsHub pilot ID before your first flight. It
+is the number in your profile address (`fshub.io/pilot/`**`1234`**`/overview`); you can give the number or paste
+the link. It is asked for in [**My details**](#my-details-fshub-id-name-and-pay-account) (or in the DM, if you start there), and **you confirm it before
+it is saved**. It is then remembered, shown as `FsHub #1234` next to your name on every flight you hold (and on completed
+flights), and not asked for again. Change it any time with **My details**, or by DMing the bot `fshub <your ID>` and answering `yes`; the panels redraw
+with the new number. With write-back on it is also written on the sheet's Pilot Info tab.
 
 Two things change if the person running the bot has connected it to FsHub (see [FsHub](#fshub-optional)):
 
-- The bot **checks the ID with FsHub** and tells you whose profile it is (*"I've saved your FsHub pilot ID as
-  **1234** (Alex Smith on FsHub)"*), so a typo is caught straight away. An ID FsHub has never heard of is not
-  accepted. The name is then shown beside the number: `FsHub #1234 (Alex Smith)`.
+- The bot **looks the ID up on FsHub** and asks whether that profile is yours (*"FsHub says pilot 1234 is Alex Smith.
+  Is that you?"*), so a typo is caught before anything is saved. An ID FsHub has never heard of is not
+  accepted, and you are asked to double-check it. The name is then shown beside the number: `FsHub #1234 (Alex Smith)`.
 - If your airline's FsHub roster lists your Discord account, the bot already knows who you are and **never asks**.
 
-Without that connection the bot never contacts FsHub: the ID is exactly what the pilot typed, and managers compare
-it with their roster.
+Without that connection the bot never contacts FsHub: you are asked to check the number yourself and confirm it, the ID is exactly what the pilot typed, and
+managers compare it with their roster.
 
 **Completed flights are shown.** A flight completed with the **Complete** button, or whose *Flight Completed* box
 is ticked in a linked Google Sheet, leaves the open list and appears in the panel of **✅ completed flights** below
@@ -675,13 +712,14 @@ written out in the channel.
 
 ### Payment messages: `/banking`
 
-**DM the bot `/banking`** and it messages you, in that DM, whenever money goes **into or out of** the Aeroconomy bank accounts you choose: your own, and any
+**DM the bot `/banking`** (or press **Turn on payment messages** on your [My details](#my-details-fshub-id-name-and-pay-account) card) and it messages you, in a DM, whenever money goes **into or out of** the Aeroconomy bank accounts you choose: your own, and any
 business accounts you have. It only ever **reads**. It cannot pay, move or change anything.
 
 - **It needs your own API token**, because Aeroconomy's banking API asks for one on every request (its documentation does not say where to get one; FsHub and
   Aeroconomy are one system, and the **FsHub personal access token** from `fshub.io/settings/integrations` is accepted). The bot explains this in the DM
-  and tells you to make a new token just for this, so you can delete it at any time without touching anything else. **You send it to the bot in that DM.**
-  Aeroconomy's documentation lists no scopes, so treat the token like a password; the bot says that too, and tells you to delete your message with it.
+  and tells you to make a new token just for this, so you can delete it at any time without touching anything else. **You send it to the bot in that DM**,
+  or, from the My details card, type it into a private box, which leaves no message behind.
+  Aeroconomy's documentation lists no scopes, so treat the token like a password; the bot says that too, and, for a token sent in the DM, tells you to delete your message with it.
 - **Then it asks which accounts to watch**, as a list to pick from (it asks Aeroconomy which accounts the token can see, and labels each as personal or business).
   Only payments **from then on** are told: it notes the newest payment of each account and never sends your history.
 - **`/banking` again** shows what is watched, lets you pick a different set of accounts (a kept one keeps its place, a new one starts from now) and has a
@@ -1220,7 +1258,7 @@ is set up (a person who runs the bot and wants none of it can set the environmen
   manager of the airline's business, which is what lets it pay from the airline's account. Without a token the bot says paying isn't connected, and sends nothing.
 - The airline's schedule sheet with a **Pilot Pay** column, as for the **Profit and pay** tab (see *Profit and loss from Aeroconomy*), and a **Pilot Info** tab in the same sheet that lists each
   pilot: a name, a **FSHUB ID** and a **Bank Acct** column (the titles can be written a few ways; if the tab has none the bot says which titles it did find). An account looks like
-  `2002-0001234`.
+  `2002-0001234`. With write-back on, pilots can fill in their own row with [**My details**](#my-details-fshub-id-name-and-pay-account).
 - **Change how pay works** in the task menu: choose the account the pay comes from (the bot lists the accounts the token can see), give the link of the Pilot Info tab, and
   switch the daily list on. The link must be the Pilot Info tab's own (it ends with `#gid=` and a number). Switching it on starts paying from that day: earlier flights are
   never put on a list unless you give an earlier first day.
@@ -1420,9 +1458,12 @@ the **Distance (NM)** of a flight, if the sheet has that column (see [The Distan
 [Profit and loss from Aeroconomy](#profit-and-loss-from-aeroconomy-optional)), and the *blank* cells of the **Flight Number** column when
 the **Flight numbers** tab is on (see [Flight numbers from Aeroconomy](#flight-numbers-from-aeroconomy)). One more case changes the **Pilot** cell of a
 flight that already has a pilot: when the flight's backup flew it instead, the cell takes the backup's name, but only if it still holds the name the bot
-wrote for the pilot. It never changes any other cell that has anything in it. It refuses rather than overwrite if the
+wrote for the pilot. On the schedule it never changes any other cell that has anything in it. It refuses rather than overwrite if the
 sheet already names someone else or shows the flight finished, and a *completion* is never recorded if the sheet
 can't be updated, so the two never disagree. Names are written as plain text, never as formulas.
+
+It also writes a pilot's own name, FsHub ID and bank account on the **Pilot Info** tab when they save [**My details**](#my-details-fshub-id-name-and-pay-account)
+(and keeps the name and ID there up to date after `name`, `fshub` or a manager's correction). Those are the only cells of that tab it touches.
 
 **Every write is checked.** After writing, the bot reads the tab again. Google offers no way to write a cell only if its row has not
 moved, so a row added or removed in that moment could put a value on the flight next to it: the bot then gives that cell back what it
@@ -1498,6 +1539,8 @@ per reservation the Discord user ID and username, plus any pilot name a linked G
 that person goes by in airline sheets, and per reservation the name it wrote. It holds a Google service account
 key only as a file path in `.env`; the key file itself stays wherever you put it. It also keeps, per Discord user,
 the FsHub pilot ID that person typed or that their airline's FsHub roster lists, with the name FsHub has for it
+(with write-back on it also keeps, per panel, what it last saved on the Pilot Info tab for a pilot: their row, name, FsHub ID and pay account; what is typed
+into **My details**, and an ID given and not yet confirmed, are held for up to 30 days, or until saved)
 (shown beside their name on flights they hold), per Discord user their own settings (whether `/hideunavailable` is on, and
 which of the three optional private messages they have switched off with `notifications`, and which hard landings they have been sent a remark or a safety notice about), and per server the channel and message of an AeroDAQ market
 board if one is switched on, per panel whether landing safety pay is on (the moment it was turned on, and what percentage of the minimum pay a pilot loses after a Tier 1 landing and after a Tier 2 landing) and whether the deductions are written in the sheet, which hard landings it has told a pilot and the managers about, and which flights it left unfilled; each panel's share of the profit and minimum pay; the callsign filed for each of the last week's FsHub flights, and whether each hard landing it checked was taken for the airline's, the pilot's own or one for a manager to look at (30 days); each ferry flight logged with `ferry` (who, the route, aircraft and tail number, who approved or denied it and when, the FsHub flight that flew it with its landing time, aircraft type, landing rate and distance; kept until the panel is removed); and the channel, messages and chosen airports of a weather board if one is. For each pilot who asked for `/banking`: which accounts they chose (name and number) and the number of the newest payment already told, with their sealed token (the key is in `banking.key` beside the database); for each flight someone asked to be told about with `/monitor`: who, the flight number and how far it has got. For each person who asked for a list of a panel in their DMs it keeps their Discord ID, the DM channel and the IDs of the list's messages (until they press Stop updates, or the panel is removed). It also remembers, in memory only, each pilot's Discord picture address for a few hours. If a panel is linked to a FsHub roster, the airline's FsHub flights of the last week
@@ -1518,7 +1561,7 @@ the Sheets API only if write-back is set up); `aerodaq.com` (only for `/fuel` or
 `api.github.com` (the Windows app's daily update check, which can be switched off); and `fshub.io`, **only if
 the host saved a FsHub token** (to check a typed pilot ID and to read a linked airline's roster and recent flights; read-only, the
 token travels in a request header to `fshub.io` and to `aeroconomy.com`, which accepts it, and nowhere else). It
-never sends names, IDs or other personal data to anyone: the only thing asked of FsHub about a person is the
+never sends names, IDs or other personal data to anyone else (what it writes goes into the airline's own sheet): the only thing asked of FsHub about a person is the
 pilot ID they typed. **Only if the host connected a Twitch account and chose a channel** (*Twitch chat*), it also contacts `id.twitch.tv`, `api.twitch.tv` and `eventsub.wss.twitch.tv`: the sign-in, the channel's chat as it arrives (read to see whether a message is for the bot, and not kept) and the bot's own replies; the Twitch sign-in is a file of its own beside the settings, and is deleted by *Disconnect*. (The green OPEN stamp on a card is a picture kept inside the bot and attached to the panel's
 messages; it is drawn by `scripts/make-stamp.mjs`. A pilot's picture is Discord's own, asked of Discord.)
 

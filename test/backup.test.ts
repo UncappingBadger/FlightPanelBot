@@ -5,7 +5,7 @@ import { openCard } from '../src/discord/ui.js';
 import { JobError } from '../src/services/jobs.js';
 import { CHANNEL, HOUR, T0, USER_A, USER_B, USER_C, makeHarness, sj, type Harness } from './helpers.js';
 import { handleDmMessage } from '../src/discord/dm.js';
-import { FakeUser, fakeComponent, fakeDm, makeDiscordHarness, messageText, settle, type DiscordHarness } from './discord-helpers.js';
+import { FakeUser, fakeComponent, fakeDm, fakeModal, makeDiscordHarness, messageText, settle, type DiscordHarness } from './discord-helpers.js';
 
 const DAY = 24 * HOUR;
 
@@ -374,15 +374,18 @@ describe('the Backup pilot button and the DM that asks for the flight', () => {
     assert.deepEqual(card.fields!.map((f) => f.name), ['COMPLETE BY', 'PILOT', 'BACKUP']);
   });
 
-  it('asks for the FsHub pilot ID first from someone who has not given it, then for the flight', async () => {
+  it('opens the My details form first for someone with no FsHub pilot ID, then asks for the flight', async () => {
     const dave = d.client.user(new FakeUser('444444444444444444', 'dave'));
     const calls = await press(dave, `panel:backup:${pid()}`);
-    assert.match(calls.edits[0].content, /Reply there with your FsHub pilot ID, then the ID of the flight you want to stand by for\./);
-    assert.match(dave.lastText, /^\*\*Stand by as backup for Test Air\.\*\* First, what is your FsHub pilot ID\?/);
-    assert.equal(session(dave)?.step, 'await_pilot');
+    assert.equal(calls.modals[0].toJSON().custom_id, `pilot:form:${pid()}:backup`);
+    assert.equal(dave.dms.length, 0);
+    assert.equal(session(dave), null);
 
-    await say(dave, '4321');
-    assert.match(dave.lastText, /^Thanks, I've saved your FsHub pilot ID as .*4321.*\./);
+    const form = fakeModal(dave, `pilot:form:${pid()}:backup`, { fshub: '4321', name: 'Dave', account: '' });
+    await componentHandlers.find((x) => x.prefix === 'pilot')!.handle(d.ctx, form.i);
+    assert.match(form.calls.edits[0].content, /Is that your FsHub ID\?/);
+    const yes = await press(dave, `pilot:formyes:${pid()}:backup`);
+    assert.match(yes.edits[0].content, /I've sent you a DM\. Reply there with the ID of the flight you want to stand by for\./);
     assert.match(dave.lastText, /\*\*Stand by as backup for Test Air\.\*\*\nReply with the ID of the flight you'd fly if the pilot who has it can't, for example `TST-001`\./);
     assert.deepEqual([session(dave)?.purpose, session(dave)?.step], ['backup', 'await_code']);
 

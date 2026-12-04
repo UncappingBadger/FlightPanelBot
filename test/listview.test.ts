@@ -54,7 +54,7 @@ describe("a pilot's list view in their DMs", () => {
       const first = d.client.channel(CHANNEL).live[0]!;
       const rows = (first.payload.components as any[]).map((r) => r.toJSON().components.map((c: any) => c.custom_id));
       assert.equal(rows.length, 2);
-      assert.deepEqual(rows[1], [`panel:list:${pid()}`]);
+      assert.deepEqual(rows[1], [`panel:list:${pid()}`, `panel:details:${pid()}`]);
     });
 
     it('posts the panel as a plain list in their DMs, and says where', async () => {

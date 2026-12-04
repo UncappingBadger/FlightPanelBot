@@ -184,8 +184,8 @@ describe('the grid panel\'s messages', () => {
     const { messages } = render(flightsOf(20));
     const first = rowsOf(messages[0]!);
     assert.deepEqual(first[0]!.map((c) => c.custom_id), [`panel:reserve:${pid()}`, `panel:search:${pid()}`, `panel:backup:${pid()}`, `panel:mine:${pid()}`, `panel:complete:${pid()}`]);
-    assert.deepEqual(first[1]!.map((c) => c.label), ['List view', 'Collapse', 'Collapse all', 'Expand all']);
-    assert.deepEqual(first[1]!.map((c) => c.custom_id), [`panel:list:${pid()}`, `panel:fold:${pid()}:0`, `panel:foldall:${pid()}`, `panel:unfoldall:${pid()}`]);
+    assert.deepEqual(first[1]!.map((c) => c.label), ['List view', 'My details', 'Collapse', 'Collapse all', 'Expand all']);
+    assert.deepEqual(first[1]!.map((c) => c.custom_id), [`panel:list:${pid()}`, `panel:details:${pid()}`, `panel:fold:${pid()}:0`, `panel:foldall:${pid()}`, `panel:unfoldall:${pid()}`]);
     const second = rowsOf(messages[1]!);
     assert.deepEqual(second[0]!.map((c) => c.custom_id.split(':')[1]), ['reserve', 'search', 'backup', 'mine', 'complete']);
     assert.deepEqual(second[1]!.map((c) => c.custom_id), [`panel:fold:${pid()}:1`], 'only its own fold button');
@@ -218,7 +218,7 @@ describe('the grid panel\'s messages', () => {
     const { messages, parts } = render([]);
     assert.deepEqual([messages.length, parts], [1, 0]);
     assert.match(messages[0]!.embeds[0]!.toJSON().description!, /No flights are listed right now\./);
-    assert.deepEqual(rowsOf(messages[0]!)[1]!.map((c) => c.label), ['List view'], 'nothing to fold');
+    assert.deepEqual(rowsOf(messages[0]!)[1]!.map((c) => c.label), ['List view', 'My details'], 'nothing to fold');
   });
 
   it('folds a message to one line: the first keeps its header and buttons, the others keep only Expand', () => {
@@ -228,7 +228,7 @@ describe('the grid panel\'s messages', () => {
     assert.match(first.embeds[1]!.toJSON().description!, /^\*\*Flights 1–15\*\* · /);
     assert.deepEqual(customIds(first).filter((id) => id.startsWith('panel:flight:')), []);
     assert.equal(rowsOf(first)[0]![0].custom_id, `panel:reserve:${pid()}`, 'Reserve stays');
-    assert.deepEqual(rowsOf(first)[1]!.map((c) => c.label), ['List view', 'Expand', 'Collapse all', 'Expand all']);
+    assert.deepEqual(rowsOf(first)[1]!.map((c) => c.label), ['List view', 'My details', 'Expand', 'Collapse all', 'Expand all']);
     const second = messages[1]!;
     assert.deepEqual(rowsOf(second).map((r) => r.map((c) => c.label)), [['Expand']], 'only an Expand button');
     assert.equal(second.embeds.length, 1);

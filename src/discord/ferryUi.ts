@@ -9,6 +9,7 @@ import type { Ferry, Panel } from '../db/store.js';
 import { FERRY_HOURS, FERRY_MAX_DAYS, FERRY_MAX_MS, FERRY_WINDOW_MS, FerryError, ferryAircraftText, ferryRoute, type FerryAircraft, type FerryService, type OpenFerry } from '../services/ferry.js';
 import { pilotPay } from '../services/pilotPay.js';
 import { trustedFshubId } from '../services/autoComplete.js';
+import { askAgain } from './pilotCheck.js';
 import { sheetNameOf } from '../services/pilotNames.js';
 import { normalizeAircraft } from '../services/safetyPay.js';
 import { appNow } from '../util/clock.js';
@@ -98,6 +99,20 @@ export function parseDeadline(text: string, now: number): { at: number } | { err
   return { at };
 }
 const say = async (user: Message['author'], content: string) => void (await user.send({ content, allowedMentions: noPings }));
+
+/** There is no FsHub ID to log a ferry with. It is asked for only of someone who has never given one. */
+async function sayNoPilotId(ctx: BotContext, user: Message['author']): Promise<void> {
+  const link = ctx.store.getPilotLink(user.id);
+  if (link) {
+    return say(user, `The airline's FsHub roster lists FsHub pilot **${link.fshubId}** as a different Discord account, so I can't use that ID for a ferry. If it is yours, ask a manager to correct the roster; if you gave me the wrong number, send \`fshub <your ID>\` with the right one.`);
+  }
+  const again = askAgain(ctx, user.id, 'dm');
+  if (again) {
+    await user.send({ content: `${again.content}\nThen send \`ferry\` again.`, components: again.components, allowedMentions: noPings });
+    return;
+  }
+  return say(user, 'I need your FsHub pilot ID before you can log a ferry. Send `fshub 1234` (your own number), then `ferry` again.');
+}
 
 export class FerryDesk {
   private readonly drafts = new Map<string, Draft>();
@@ -227,7 +242,7 @@ export class FerryDesk {
     if (word !== '') return say(user, 'Send `ferry` on its own to log a ferry flight, or `ferry cancel` to drop one.');
     // A reservation conversation left open would read the answers that follow.
     ctx.store.deleteSession(user.id);
-    if (trustedFshubId(ctx.store, user.id) === null) return say(user, 'I need your FsHub pilot ID before you can log a ferry. Send `fshub 1234` (your own number), then `ferry` again.');
+    if (trustedFshubId(ctx.store, user.id) === null) return sayNoPilotId(ctx, user);
 
     const possible = ctx.store.listAllPanels().filter((p) => this.service.unavailable(p) === null);
     const mine: Array<{ panel: Panel; displayName: string | null }> = [];
@@ -442,7 +457,7 @@ export class FerryDesk {
   private async finish(ctx: BotContext, user: Message['author'], draft: Draft, panel: Panel, aircraft: { tail: string; serial: number | null } | null, note: string | null): Promise<void> {
     this.drafts.delete(user.id);
     const fshubId = trustedFshubId(ctx.store, user.id);
-    if (fshubId === null) return say(user, 'I no longer have a FsHub pilot ID I can use for you. Send `fshub 1234`, then `ferry` again.');
+    if (fshubId === null) return sayNoPilotId(ctx, user);
     let pilotName = ctx.store.getPilotName(user.id);
     if (!pilotName) {
       pilotName = sheetNameOf(str(draft.displayName, 40), str(user.globalName, 40), user.username);

@@ -288,6 +288,7 @@ describe('a flight number that is flown on more than one day', () => {
       await say(carol, 'SKY216');
       assert.match(carol.lastText, /First, what is your FsHub pilot ID\?/);
       await say(carol, '4321');
+      await say(carol, 'yes');
       assert.match(carol.lastText, question);
       assert.equal(session(carol)?.pendingText, 'SKY216');
       await say(carol, '12 Nov');

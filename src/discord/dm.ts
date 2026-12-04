@@ -38,6 +38,9 @@ import { CONTRIBUTIONS_REQUEST, showContributions } from './contributions.js';
 import { ALREADY_ANSWERED, discordErrorCode, isDmClosed, UserError } from './errors.js';
 import { memberHasRole } from './guard.js';
 import { handleGridAction } from './gridHandlers.js';
+import { askAgain, checkPilotId, clearAsk, confirmIdText, NO_ANSWER, noSuchPilotText, noteAsk, pendingAsk, pilotLabel, rememberPilotId, YES_ANSWER, yesNoRow, type PilotAsk, type PilotCheck } from './pilotCheck.js';
+import { confirmAgain, pilotFormModal } from './pilotForm.js';
+import { applyPilotName, syncPilotInfo } from './pilotRecord.js';
 import { MAX_FOLLOWERS } from './panel.js';
 import { avatarIdsOf, flightFacts, noPings, jobBlock, searchEmbeds, stampFiles } from './ui.js';
 import { MONITOR_REQUEST, showMonitor } from './monitor.js';
@@ -49,6 +52,8 @@ import { since } from '../util/clock.js';
 export const SESSION_TTL_MS = 10 * 60_000;
 /** Wrong flight IDs allowed before the conversation is closed. */
 export const MAX_ATTEMPTS = 5;
+
+export { checkPilotId, pilotLabel, rememberPilotId };
 
 const CANCEL_WORDS = new Set(['cancel', 'stop', 'quit', 'exit', 'nevermind', 'never mind']);
 const HINT_COOLDOWN_MS = 5 * 60_000;
@@ -131,7 +136,7 @@ const askBackupCodeText = (ctx: BotContext, panel: Panel, discordId: string) =>
 const startButton = (purpose: SessionPurpose): string => (purpose === 'backup' ? '**Backup pilot**' : '**Reserve**');
 
 /**
- * Asked once, the first time someone reserves a flight (and again only if they never answered).
+ * Asked once: someone who has given an ID is only ever asked whether it is theirs (see `askAgain`), and one who has said so is never asked.
  * `checked` is whether the bot can look the ID up on FsHub, which changes what it promises.
  */
 const askPilotIdText = (panel: Panel, checked: boolean, purpose: SessionPurpose = 'reserve') =>
@@ -139,8 +144,8 @@ const askPilotIdText = (panel: Panel, checked: boolean, purpose: SessionPurpose 
     `**${purpose === 'backup' ? 'Stand by as backup' : 'Reserve a flight'} for ${panel.airlineName}.** First, what is your FsHub pilot ID?`,
     "Your managers use it to match you to the airline's roster. It is the number in your FsHub profile address: for fshub.io/pilot/**1234**/overview it is `1234`. Reply with the number, or paste the link to your profile.",
     checked
-      ? "I'll check it with FsHub, tell you whose profile it is, and show the number next to your name on the flights you take. You can change it any time by sending me `fshub <your ID>`."
-      : "I'll remember it and show it next to your name on the flights you take. I don't check it with FsHub, so make sure it's right. You can change it any time by sending me `fshub <your ID>`.",
+      ? "I'll check it with FsHub, tell you whose profile it is and ask you to confirm it, then show the number next to your name on the flights you take. You can change it any time by sending me `fshub <your ID>`."
+      : "I don't check it with FsHub, so I'll ask you to double-check it, then show it next to your name on the flights you take. You can change it any time by sending me `fshub <your ID>`.",
     'Say `cancel` to stop. This conversation closes in 10 minutes.',
   ].join('\n');
 
@@ -238,38 +243,6 @@ async function clearFromSheet(ctx: BotContext, discordId: string, panelId: numbe
   }
 }
 
-/** Save a FsHub pilot ID (and the name FsHub has for it, if that was looked up), and redraw the panels that show it. */
-export function rememberPilotId(ctx: BotContext, discordId: string, fshubId: number, name: string | null = null): void {
-  ctx.store.setPilotId(discordId, fshubId, ctx.now(), name);
-  for (const panelId of ctx.store.listPanelIdsHeldBy(discordId)) ctx.panels.schedule(panelId);
-}
-
-/**
- * What FsHub says about an ID someone typed.
- * - `found`: a pilot with that ID exists; `name` is theirs
- * - `missing`: FsHub has no such pilot, so it was most likely mistyped
- * - `unchecked`: FsHub could not be asked (no token saved, offline, busy). The ID is taken as typed, as it always was.
- */
-export type PilotCheck = { status: 'found'; name: string } | { status: 'missing' } | { status: 'unchecked' };
-
-export async function checkPilotId(ctx: BotContext, id: number): Promise<PilotCheck> {
-  if (!ctx.fshub) return { status: 'unchecked' };
-  try {
-    const pilot = await ctx.fshub.pilot(id);
-    return pilot ? { status: 'found', name: pilot.name } : { status: 'missing' };
-  } catch (e) {
-    // A FsHub hiccup must never stop someone reserving a flight.
-    ctx.log.warn(`Could not check FsHub pilot ${id}: ${e instanceof Error ? e.message : e}`);
-    return { status: 'unchecked' };
-  }
-}
-
-const noSuchPilotText = (id: number) =>
-  `FsHub has no pilot with the ID **${id}**, so it may have a typo. The number is in your profile address: fshub.io/pilot/**1234**/overview.`;
-
-/** "**1234** (Name on FsHub)" or just "**1234**". */
-export const pilotLabel = (id: number, name: string | null) => (name ? `**${id}** (${plainText(truncate(name, 40))} on FsHub)` : `**${id}**`);
-
 /**
  * The conversation that asked for a FsHub pilot ID has it: on to the flight. `intro` is anything still to be said about the ID. A flight asked
  * for before the ID was given is dealt with now rather than asked for again.
@@ -287,8 +260,39 @@ async function carryOnAfterPilotId(ctx: BotContext, user: Message['author'], ses
   await say(user, intro ? `${intro}\n\n${question}` : question);
 }
 
-/** `fshub <ID or link>` in a DM: the pilot's FsHub pilot ID, shown beside their name on the flights they hold. True when one was saved. */
-async function setPilotIdFromDm(ctx: BotContext, user: Person & { send: Message['author']['send'] }, raw: string): Promise<boolean> {
+/** Ask in a DM whether an ID that was typed is theirs. Nothing is saved until they say yes. */
+async function askToConfirm(ctx: BotContext, user: Person & { send: Message['author']['send'] }, id: number, check: Exclude<PilotCheck, { status: 'missing' }>): Promise<void> {
+  await say(user, `${confirmIdText(id, check)}\nPress a button, or reply \`yes\` or \`no\`.`, [yesNoRow(`pilot:yes:${id}`, `pilot:no:${id}`, "No, that's wrong")]);
+  noteAsk(ctx, user.id, { id, name: check.status === 'found' ? check.name : null, typed: true, at: ctx.now() });
+}
+
+/** The yes or no to "is that you?" in a DM, typed or pressed. A yes saves the ID, and carries on with a flight that was waiting for it. */
+export async function answerPilotAsk(ctx: BotContext, user: Message['author'], ask: PilotAsk, yes: boolean): Promise<void> {
+  clearAsk(ctx, user.id);
+  const session = ctx.store.getSession(user.id, ctx.now());
+  const waiting = session?.step === 'await_pilot' ? session : null;
+  if (!yes) {
+    if (waiting) ctx.store.upsertSession({ ...waiting, expiresAt: ctx.now() + SESSION_TTL_MS });
+    await say(user, `Okay, I haven't saved **${ask.id}**. Please double-check your ID and send ${waiting ? 'it again' : '`fshub <your ID>` again'}: it is the number in your profile address, fshub.io/pilot/**1234**/overview.`);
+    return;
+  }
+  rememberPilotId(ctx, user.id, ask.id, ask.name);
+  const sheet = await syncPilotInfo(ctx, user, waiting?.panelId ?? null);
+  const saved = [`Thanks, I've saved your FsHub pilot ID as ${pilotLabel(ask.id, ask.name)}. It shows next to your name on your flights.`, ...sheet].join('\n');
+  const panel = waiting ? ctx.store.getPanel(waiting.panelId) : null;
+  if (!waiting || !panel) {
+    await say(user, saved);
+    return;
+  }
+  try {
+    await carryOnAfterPilotId(ctx, user, waiting, panel, saved);
+  } catch (e) {
+    if (!(await sayFailure(ctx, user, e))) throw e;
+  }
+}
+
+/** `fshub <ID or link>` in a DM: the pilot's FsHub pilot ID, shown beside their name on the flights they hold. */
+async function setPilotIdFromDm(ctx: BotContext, user: Person & { send: Message['author']['send'] }, raw: string): Promise<void> {
   const id = parsePilotId(raw);
   if (id === null) {
     const current = ctx.store.getPilotId(user.id);
@@ -296,17 +300,23 @@ async function setPilotIdFromDm(ctx: BotContext, user: Person & { send: Message[
       user,
       `Tell me your FsHub pilot ID like this: \`fshub 1234\`. It is the number in your profile address, fshub.io/pilot/**1234**/overview.${current !== null ? ` I currently have **${current}** for you.` : ''}`,
     );
-    return false;
+    return;
   }
   const check = await checkPilotId(ctx, id);
   if (check.status === 'missing') {
     await say(user, `${noSuchPilotText(id)} I haven't changed anything.`);
-    return false;
+    return;
   }
-  const name = check.status === 'found' ? check.name : null;
-  rememberPilotId(ctx, user.id, id, name);
-  await say(user, `Okay, your FsHub pilot ID is ${pilotLabel(id, name)}. It shows next to your name on your flights.${name ? ' Not you? Send `fshub <your ID>` with the right one.' : ''}`);
-  return true;
+  // The ID they already confirmed is not asked about a second time.
+  if (ctx.store.getPilotId(user.id) === id) {
+    clearAsk(ctx, user.id);
+    await say(user, `I already have ${pilotLabel(id, ctx.store.getPilotLink(user.id)?.name ?? null)} as your FsHub pilot ID.`);
+    return;
+  }
+  await askToConfirm(ctx, user, id, check);
+  // A conversation that is waiting for the ID stays open while they answer.
+  const session = ctx.store.getSession(user.id, ctx.now());
+  if (session?.step === 'await_pilot') ctx.store.upsertSession({ ...session, expiresAt: ctx.now() + SESSION_TTL_MS });
 }
 
 /** `name <something>` in a DM: what the pilot is called in airline sheets from now on. Names already written there are changed too. */
@@ -320,45 +330,9 @@ async function renamePilot(ctx: BotContext, user: Person & { send: Message['auth
     await say(user, "I can't use a name that starts with \"cancel\": that is how an airline's sheet marks a flight as cancelled. Send me `name <your name>` with the name the sheet should show. I haven't changed anything.");
     return;
   }
-  ctx.store.setPilotName(user.id, name, ctx.now());
-  let moved = 0;
-  let failed = 0;
-  let later = 0;
-  for (const r of ctx.store.listSheetReservationsByUser(user.id)) {
-    const panel = ctx.store.getPanel(r.panelId);
-    if (sameName(r.sheetName, name) || !panel || !ctx.writeback?.enabledFor(panel)) continue;
-    try {
-      if (await ctx.writeback.rename(panel, r.sourceKey, r.sheetName, name)) {
-        ctx.store.setReservationSheetName(r.jobId, r.legNo, name);
-        // The flight shows the new name now, not only after the next read: given back before then, it must not stay "taken" under the old one.
-        ctx.jobs.sheetNameReplaced(r.jobId, r.sheetName, name);
-        moved++;
-      }
-    } catch (e) {
-      ctx.log.warn(`Could not rename ${r.sheetName} in the sheet: ${e instanceof Error ? e.message : e}`);
-      if (ctx.sheetRetries && worthRetrying(e)) {
-        later++;
-        ctx.sheetRetries.later({ panelId: r.panelId, kind: 'rename', jobId: r.jobId, discordId: user.id, sourceKey: r.sourceKey, code: ctx.store.getJob(r.jobId)?.code ?? r.sourceKey, name, oldName: r.sheetName });
-      } else failed++;
-    }
-  }
-  // The same for the flights they stand by as backup for, where their name is in the Backup Pilot cell.
-  for (const b of ctx.store.listSheetBackupsByUser(user.id)) {
-    const panel = ctx.store.getPanel(b.panelId);
-    if (sameName(b.sheetName, name) || !panel || !ctx.writeback?.enabledFor(panel)) continue;
-    try {
-      if (await ctx.writeback.renameBackup(panel, b.sourceKey, b.sheetName, name)) {
-        ctx.store.setBackupSheetName(b.jobId, user.id, name);
-        moved++;
-      }
-    } catch (e) {
-      ctx.log.warn(`Could not rename ${b.sheetName} as a backup in the sheet: ${e instanceof Error ? e.message : e}`);
-      if (ctx.sheetRetries && worthRetrying(e)) {
-        later++;
-        ctx.sheetRetries.later({ panelId: b.panelId, kind: 'rename-backup', jobId: b.jobId, discordId: user.id, sourceKey: b.sourceKey, code: ctx.store.getJob(b.jobId)?.code ?? b.sourceKey, name, oldName: b.sheetName });
-      } else failed++;
-    }
-  }
+  const before = ctx.store.getPilotName(user.id);
+  const { moved, later, failed } = await applyPilotName(ctx, user.id, name);
+  const sheet = await syncPilotInfo(ctx, user, null, before ? [before] : []);
   await say(
     user,
     [
@@ -366,6 +340,7 @@ async function renamePilot(ctx: BotContext, user: Person & { send: Message['auth
       moved > 0 ? `I've changed it on ${moved} flight${moved === 1 ? '' : 's'} you already had in the sheet.` : '',
       later > 0 ? `⚠️ I couldn't change it on ${later} flight${later === 1 ? '' : 's'} yet. ${RETRY_PROMISE}` : '',
       failed > 0 ? `⚠️ I couldn't change it on ${failed} flight${failed === 1 ? '' : 's'}; please ask a manager.` : '',
+      ...sheet,
     ]
       .filter(Boolean)
       .join('\n'),
@@ -374,14 +349,24 @@ async function renamePilot(ctx: BotContext, user: Person & { send: Message['auth
 
 /* ------------------------------------------------------------------ starting (panel buttons) */
 
-/** The Reserve button: open a DM conversation asking for the flight ID. */
+/**
+ * The Reserve button: open a DM conversation asking for the flight ID. A pilot the bot has no FsHub ID for gets the My details form first;
+ * a form has to be the very first answer to a press, so nothing is waited for before it.
+ */
 async function startReservation(ctx: BotContext, interaction: ButtonInteraction, panelId: number): Promise<void> {
-  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const needsDetails = ctx.store.getPilotId(interaction.user.id) === null;
+  if (!needsDetails) await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const panel = panelFor(ctx, interaction, panelId);
   if (panel.requiredRoleId && !memberHasRole(interaction, panel.requiredRoleId)) {
     throw new UserError(`Reserving flights for **${panel.airlineName}** is limited to members with the <@&${panel.requiredRoleId}> role.`);
   }
   if (ctx.jobs.listed(panel).length === 0) throw new UserError('There are no open flights to reserve right now.');
+  if (needsDetails) {
+    const again = confirmAgain(ctx, panel, interaction, 'reserve');
+    if (again) await interaction.reply({ ...again, flags: MessageFlags.Ephemeral, allowedMentions: noPings });
+    else await interaction.showModal(pilotFormModal(ctx, panel, interaction, 'reserve'));
+    return;
+  }
 
   const user = interaction.user;
   // If the airline's sheet will carry this person's name, start from their server nickname (they can change it with `name …`).
@@ -390,13 +375,11 @@ async function startReservation(ctx: BotContext, interaction: ButtonInteraction,
     const nickname = member && 'displayName' in member ? member.displayName : null;
     ctx.store.setPilotName(user.id, sheetNameOf(str(nickname, 40), str(user.globalName, 40), user.username), ctx.now());
   }
-  // Someone who hasn't told me their FsHub pilot ID is asked for it first; after that it's straight to the flight.
-  const needsPilotId = ctx.store.getPilotId(user.id) === null;
-  ctx.store.upsertSession({ discordId: user.id, panelId, step: needsPilotId ? 'await_pilot' : 'await_code', expiresAt: ctx.now() + SESSION_TTL_MS });
+  ctx.store.upsertSession({ discordId: user.id, panelId, step: 'await_code', expiresAt: ctx.now() + SESSION_TTL_MS });
   try {
-    const dm = await user.send({ content: needsPilotId ? askPilotIdText(panel, ctx.fshub !== null) : askCodeText(ctx, panel), allowedMentions: noPings });
+    const dm = await user.send({ content: askCodeText(ctx, panel), allowedMentions: noPings });
     await interaction.editReply({
-      content: `📬 I've sent you a DM. Reply there with ${needsPilotId ? 'your FsHub pilot ID, then the ID of the flight you want' : 'the ID of the flight you want'}.\nhttps://discord.com/channels/@me/${dm.channelId}`,
+      content: `📬 I've sent you a DM. Reply there with the ID of the flight you want.\nhttps://discord.com/channels/@me/${dm.channelId}`,
     });
   } catch (e) {
     ctx.store.deleteSession(user.id);
@@ -405,6 +388,48 @@ async function startReservation(ctx: BotContext, interaction: ButtonInteraction,
     }
     throw e;
   }
+}
+
+/**
+ * The My details form was opened by Reserve or Backup pilot and has been saved: carry on with what was pressed, by DM. Returns what to say
+ * under the pilot's details.
+ */
+export async function continueAfterForm(ctx: BotContext, user: ButtonInteraction['user'], panel: Panel, purpose: SessionPurpose): Promise<string> {
+  if (purpose === 'reserve' && ctx.jobs.listed(panel).length === 0) return 'There are no open flights to reserve right now.';
+  if (purpose === 'backup' && ctx.jobs.backupCandidates(panel, user.id).length === 0) return NO_BACKUP_TEXT;
+  ctx.store.upsertSession({ discordId: user.id, panelId: panel.id, purpose, step: 'await_code', expiresAt: ctx.now() + SESSION_TTL_MS });
+  try {
+    const dm = await user.send({ content: purpose === 'backup' ? askBackupCodeText(ctx, panel, user.id) : askCodeText(ctx, panel), allowedMentions: noPings });
+    return `📬 I've sent you a DM. Reply there with the ID of the flight you want${purpose === 'backup' ? ' to stand by for' : ''}.\nhttps://discord.com/channels/@me/${dm.channelId}`;
+  } catch (e) {
+    ctx.store.deleteSession(user.id);
+    if (isDmClosed(e)) return `⚠️ I couldn't send you a DM. Allow direct messages from server members (Server name → Privacy Settings), then press ${startButton(purpose)} again.`;
+    throw e;
+  }
+}
+
+/**
+ * A DM conversation that is waiting for the FsHub ID, when the ID has been saved some other way: on to the flight, or to what was asked for
+ * before it. False when no conversation was waiting.
+ */
+export async function carryOnWaitingDm(ctx: BotContext, user: ButtonInteraction['user']): Promise<boolean> {
+  const session = ctx.store.getSession(user.id, ctx.now());
+  if (session?.step !== 'await_pilot') return false;
+  const panel = ctx.store.getPanel(session.panelId);
+  if (!panel) {
+    ctx.store.deleteSession(user.id);
+    return false;
+  }
+  try {
+    await carryOnAfterPilotId(ctx, user, session, panel, null);
+  } catch (e) {
+    if (isDmClosed(e)) {
+      ctx.store.deleteSession(user.id);
+      return false;
+    }
+    if (!(await sayFailure(ctx, user, e))) throw e;
+  }
+  return true;
 }
 
 /**
@@ -615,23 +640,30 @@ function backupBlocked(panel: Panel, interaction: ButtonInteraction): string | n
  * for the flight to fly (and, the first time, for the FsHub pilot ID before it).
  */
 async function startBackup(ctx: BotContext, interaction: ButtonInteraction, panelId: number): Promise<void> {
-  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const needsDetails = ctx.store.getPilotId(interaction.user.id) === null;
+  if (!needsDetails) await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const panel = panelFor(ctx, interaction, panelId);
   const blocked = backupBlocked(panel, interaction);
   if (blocked) throw new UserError(blocked);
 
   const user = interaction.user;
   if (ctx.jobs.backupCandidates(panel, user.id).length === 0) {
-    await interaction.editReply({ content: NO_BACKUP_TEXT });
+    if (needsDetails) await interaction.reply({ content: NO_BACKUP_TEXT, flags: MessageFlags.Ephemeral });
+    else await interaction.editReply({ content: NO_BACKUP_TEXT });
+    return;
+  }
+  if (needsDetails) {
+    const again = confirmAgain(ctx, panel, interaction, 'backup');
+    if (again) await interaction.reply({ ...again, flags: MessageFlags.Ephemeral, allowedMentions: noPings });
+    else await interaction.showModal(pilotFormModal(ctx, panel, interaction, 'backup'));
     return;
   }
 
-  const needsPilotId = ctx.store.getPilotId(user.id) === null;
-  ctx.store.upsertSession({ discordId: user.id, panelId, purpose: 'backup', step: needsPilotId ? 'await_pilot' : 'await_code', expiresAt: ctx.now() + SESSION_TTL_MS });
+  ctx.store.upsertSession({ discordId: user.id, panelId, purpose: 'backup', step: 'await_code', expiresAt: ctx.now() + SESSION_TTL_MS });
   try {
-    const dm = await user.send({ content: needsPilotId ? askPilotIdText(panel, ctx.fshub !== null, 'backup') : askBackupCodeText(ctx, panel, user.id), allowedMentions: noPings });
+    const dm = await user.send({ content: askBackupCodeText(ctx, panel, user.id), allowedMentions: noPings });
     await interaction.editReply({
-      content: `📬 I've sent you a DM. Reply there with ${needsPilotId ? 'your FsHub pilot ID, then the ID of the flight you want to stand by for' : 'the ID of the flight you want to stand by for'}.\nhttps://discord.com/channels/@me/${dm.channelId}`,
+      content: `📬 I've sent you a DM. Reply there with the ID of the flight you want to stand by for.\nhttps://discord.com/channels/@me/${dm.channelId}`,
     });
   } catch (e) {
     ctx.store.deleteSession(user.id);
@@ -921,6 +953,11 @@ async function completeFromFsHub(ctx: BotContext, interaction: ButtonInteraction
   // FsHub's flights are matched to people by FsHub pilot ID, so the bot has to know whose flights are theirs.
   const link = ctx.store.getPilotLink(user.id);
   if (!link) {
+    const again = askAgain(ctx, user.id, 'channel');
+    if (again) {
+      await interaction.editReply({ content: `${again.content}\nThen press **Complete** again.`, components: again.components, allowedMentions: noPings });
+      return;
+    }
     await reply("I don't know your FsHub pilot ID yet, so I can't tell which FsHub flights are yours. DM me `fshub <your ID>` (the number in your FsHub profile address, fshub.io/pilot/**1234**/overview), then press **Complete** again.");
     return;
   }
@@ -1169,6 +1206,24 @@ async function handleDm(ctx: BotContext, message: Message): Promise<void> {
   // A pilot who was asked for their Aeroconomy token and has now sent it.
   if (ctx.banking.isWaitingForToken(user.id) && (await maybeTakeToken(ctx, message, text))) return;
 
+  // The yes or no to "is that you?" about a FsHub pilot ID typed just before. Anything else said first, and a later yes is not about it.
+  const ask = pendingAsk(ctx, user.id);
+  if (ask) {
+    const yes = YES_ANSWER.test(text);
+    if (yes || NO_ANSWER.test(text)) {
+      if (ask.typed) {
+        await answerPilotAsk(ctx, user, ask, yes);
+        return;
+      }
+    } else if (ask.typed && CANCEL_WORDS.has(text.toLowerCase())) {
+      clearAsk(ctx, user.id);
+      if (!ctx.store.getSession(user.id, now)) {
+        await say(user, `Okay, I haven't saved **${ask.id}**.`);
+        return;
+      }
+    } else if (ask.typed) noteAsk(ctx, user.id, { ...ask, typed: false });
+  }
+
   // `name Alex Smith`: what to call this person in airline sheets. Works whether or not a conversation is open.
   const rename = /^name(?:\s+(.*))?$/is.exec(text);
   if (rename) {
@@ -1210,13 +1265,7 @@ async function handleDm(ctx: BotContext, message: Message): Promise<void> {
   // `fshub 1234`: the pilot's FsHub pilot ID. Also works whether or not a conversation is open.
   const fshub = /^\/?fshub(?:\s+(.*))?$/is.exec(text);
   if (fshub) {
-    const saved = await setPilotIdFromDm(ctx, user, fshub[1] ?? '');
-    // A flight asked for before the ID was known was promised: with the ID in hand it is dealt with now.
-    const waiting = saved ? ctx.store.getSession(user.id, ctx.now()) : null;
-    if (waiting?.step === 'await_pilot' && waiting.pendingText) {
-      const panel = ctx.store.getPanel(waiting.panelId);
-      if (panel) await carryOnAfterPilotId(ctx, user, waiting, panel, null);
-    }
+    await setPilotIdFromDm(ctx, user, fshub[1] ?? '');
     return;
   }
 
@@ -1274,11 +1323,19 @@ async function handleDm(ctx: BotContext, message: Message): Promise<void> {
 
   if (session.step === 'await_pilot') {
     const id = parsePilotId(text);
-    if (id === null && ctx.store.getPilotId(user.id) !== null) {
+    // Once the ID is saved, whatever they type is about the flight (a short flight number is not another ID), unless it is a profile link.
+    if (ctx.store.getPilotId(user.id) !== null && !/fshub\.io/i.test(text)) {
       // The number came another way since it was asked for (`fshub 1234`), so this is already the answer to the next question: the flight.
       const next = { ...session, step: 'await_code' as const, attempts: 0, pendingText: null, expiresAt: now + SESSION_TTL_MS };
       ctx.store.upsertSession(next);
       await handleCode(ctx, user, next, panel, text);
+      return;
+    }
+    if (id === null && ask) {
+      // They were asked "is that you?" and said something else.
+      noteAsk(ctx, user.id, { ...ask, typed: true });
+      ctx.store.upsertSession({ ...session, expiresAt: now + SESSION_TTL_MS });
+      await say(user, `First, is **${ask.id}** your FsHub pilot ID? Reply \`yes\` or \`no\`, or send the right one. Say \`cancel\` to stop.`);
       return;
     }
     if (id === null) {
@@ -1304,10 +1361,8 @@ async function handleDm(ctx: BotContext, message: Message): Promise<void> {
       await say(user, `${noSuchPilotText(id)} Try again, or say \`cancel\`.`);
       return;
     }
-    const name = check.status === 'found' ? check.name : null;
-    rememberPilotId(ctx, user.id, id, name);
-    const thanks = `Thanks, I've saved your FsHub pilot ID as ${pilotLabel(id, name)}.${name ? ' If that isn\'t you, send `fshub <your ID>` with the right one.' : ''}`;
-    await carryOnAfterPilotId(ctx, user, session, panel, thanks);
+    ctx.store.upsertSession({ ...session, expiresAt: now + SESSION_TTL_MS });
+    await askToConfirm(ctx, user, id, check);
     return;
   }
 
@@ -1645,7 +1700,10 @@ async function openDirect(ctx: BotContext, message: Message, panel: Panel, displ
   // Someone who hasn't told me their FsHub pilot ID is asked for it first, and what they sent is done as soon as they have answered.
   if (ctx.store.getPilotId(user.id) === null) {
     ctx.store.upsertSession({ ...base, step: 'await_pilot', pendingText: req.ids ? text : null });
-    await say(user, `${askPilotIdText(panel, ctx.fshub !== null, req.purpose)}${req.ids ? `\nThen I'll carry on with \`${truncate(text, 80)}\`.` : ''}`);
+    const then = req.ids ? `\nThen I'll carry on with \`${truncate(text, 80)}\`.` : '';
+    const again = askAgain(ctx, user.id, 'dm');
+    if (again) await say(user, `${again.content}${then}`, again.components);
+    else await say(user, `${askPilotIdText(panel, ctx.fshub !== null, req.purpose)}${then}`);
     return;
   }
   ctx.store.upsertSession({ ...base, step: 'await_code' });
@@ -1997,6 +2055,13 @@ export const panelHandler: ComponentHandler = {
     ctx.panels.touch(panelId); // a button pressed on a grid panel keeps its folded messages folded a while longer
     if (action === 'flight' || action === 'fold' || action === 'foldall' || action === 'unfoldall') return handleGridAction(ctx, interaction, action, panelId, extra);
     if (action === 'reserve' && interaction.isButton()) return startReservation(ctx, interaction, panelId);
+    if (action === 'details' && interaction.isButton()) {
+      const panel = panelFor(ctx, interaction, panelId);
+      if (panel.requiredRoleId && !memberHasRole(interaction, panel.requiredRoleId)) {
+        throw new UserError(`Pilot details for **${panel.airlineName}** are for members with the <@&${panel.requiredRoleId}> role.`);
+      }
+      return interaction.showModal(pilotFormModal(ctx, panel, interaction, 'me')).then(() => undefined);
+    }
     if (action === 'mine' && interaction.isButton()) return showMine(ctx, interaction, panelId);
     if (action === 'list' && interaction.isButton()) return startList(ctx, interaction, panelId);
     if (action === 'unlist' && interaction.isButton()) return stopList(ctx, interaction, panelId);

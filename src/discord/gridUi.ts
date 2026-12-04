@@ -171,7 +171,12 @@ export function renderGridPanel(
     const rows: Array<ActionRowBuilder<MessageActionRowComponentBuilder>> = [];
     if (first || !folded) rows.push(panelButtons(panel.id));
     const extras: ButtonBuilder[] = [];
-    if (first) extras.push(new ButtonBuilder().setCustomId(`panel:list:${panel.id}`).setLabel('List view').setEmoji('📃').setStyle(ButtonStyle.Secondary));
+    if (first) {
+      extras.push(
+        new ButtonBuilder().setCustomId(`panel:list:${panel.id}`).setLabel('List view').setEmoji('📃').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId(`panel:details:${panel.id}`).setLabel('My details').setEmoji('🪪').setStyle(ButtonStyle.Secondary),
+      );
+    }
     if (part.length > 0) {
       extras.push(
         new ButtonBuilder()

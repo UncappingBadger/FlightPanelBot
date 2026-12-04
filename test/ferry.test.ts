@@ -189,6 +189,15 @@ describe('logging a ferry and having it approved', () => {
     await assert.rejects(w.service.create(panelOf(w), request({ discordId: OTHER, arr: 'LFPG' })), /G-AAAA already has a ferry waiting/);
   });
 
+  it('adds a row at the end of a tab that has no empty one left, and it stays there', async () => {
+    w.sheet.grids.set('7', [w.sheet.grids.get('7')![0]!, ['Sam', '11/1/2026', 'LFPG-EGLL', '188', 'TRUE', '2000', 'TRUE']]);
+    await w.service.create(panelOf(w), request());
+    assert.equal(w.sheet.row(3).Pilot, 'Alex');
+    assert.equal(w.sheet.row(3).Route, 'EGLL-LSZH');
+    assert.equal(w.sheet.row(2).Pilot, 'Sam', 'the row above is as it was');
+    assert.deepEqual(w.sheet.row(4), {}, 'and nothing was moved further down');
+  });
+
   it('keeps the row when approved, with 48 hours to fly it, and only once', async () => {
     const ferry = await w.service.create(panelOf(w), request());
     const approved = w.service.approve(ferry.id, MANAGER)!;

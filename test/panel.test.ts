@@ -222,7 +222,7 @@ describe('PanelService', () => {
       h.jobs.sync(pid(), longList());
       await d.panels.refresh(pid());
       assert.ok(openMessages().length > 1, 'the list really is split over several messages');
-      for (const m of openMessages()) assert.deepEqual(buttonIds(m), [`panel:reserve:${pid()}`, `panel:search:${pid()}`, `panel:backup:${pid()}`, `panel:mine:${pid()}`, `panel:complete:${pid()}`, `panel:list:${pid()}`]);
+      for (const m of openMessages()) assert.deepEqual(buttonIds(m), [`panel:reserve:${pid()}`, `panel:search:${pid()}`, `panel:backup:${pid()}`, `panel:mine:${pid()}`, `panel:complete:${pid()}`, `panel:list:${pid()}`, `panel:details:${pid()}`]);
       assert.deepEqual(buttonIds(channel().live.at(-1)!), []);
     });
 
@@ -233,7 +233,7 @@ describe('PanelService', () => {
       h.jobs.reserve(h.jobs.open(pid())[0]!.job.id, [1], USER_A);
       await settle();
       assert.deepEqual(channel().live.map((m) => m.id), first, 'edited, not reposted');
-      for (const m of openMessages()) assert.deepEqual(buttonIds(m), [`panel:reserve:${pid()}`, `panel:search:${pid()}`, `panel:backup:${pid()}`, `panel:mine:${pid()}`, `panel:complete:${pid()}`, `panel:list:${pid()}`]);
+      for (const m of openMessages()) assert.deepEqual(buttonIds(m), [`panel:reserve:${pid()}`, `panel:search:${pid()}`, `panel:backup:${pid()}`, `panel:mine:${pid()}`, `panel:complete:${pid()}`, `panel:list:${pid()}`, `panel:details:${pid()}`]);
       assert.deepEqual(buttonIds(channel().live.at(-1)!), []);
     });
 
@@ -243,7 +243,7 @@ describe('PanelService', () => {
       h.jobs.sync(pid(), longList());
       await settle();
       assert.ok(openMessages().length > 1);
-      for (const m of openMessages()) assert.equal(buttonIds(m).length, 6);
+      for (const m of openMessages()) assert.equal(buttonIds(m).length, 7);
       assert.equal(buttonIds(channel().live.at(-1)!).length, 0);
     });
   });

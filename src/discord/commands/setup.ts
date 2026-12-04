@@ -29,6 +29,7 @@ import { DEBUG_BUILD, dbg } from '../../util/debugBuild.js';
 import type { BotContext, Command } from '../context.js';
 import { checkPilotId, pilotLabel, rememberPilotId } from '../dm.js';
 import { isDmClosed, UserError } from '../errors.js';
+import { syncPilotInfo } from '../pilotRecord.js';
 import { requireAdmin } from '../guard.js';
 import { reachText, safetyPayCommand } from '../safetyUi.js';
 import type { PanelRefreshResult } from '../panel.js';
@@ -1383,6 +1384,7 @@ export const setupCommand: Command = {
         const before = ctx.store.getPilotLink(target.id);
         const name = check.status === 'found' ? check.name : null;
         rememberPilotId(ctx, target.id, id, name);
+        const sheet = await syncPilotInfo(ctx, target);
         ctx.log.info(`FsHub pilot ID of ${target.id} set to ${id} by ${interaction.user.id} (it was ${before ? before.fshubId : 'not set'})`);
 
         // Tell the pilot, so a change they did not make is never a surprise.
@@ -1402,6 +1404,7 @@ export const setupCommand: Command = {
             before ? `Before: ${pilotLabel(before.fshubId, before.name)}${before.source === 'roster' ? " (from the airline's FsHub roster)" : ''}.` : 'They had no ID saved.',
             check.status === 'unchecked' ? "I couldn't check it with FsHub (no token saved, or FsHub didn't answer), so it is saved as you gave it." : '',
             told ? "I've told them in a DM." : "Their DMs are closed, so I couldn't tell them.",
+            ...sheet,
           ]
             .filter(Boolean)
             .join('\n'),

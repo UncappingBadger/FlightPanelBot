@@ -17,7 +17,7 @@ import { AeroconomyBankingClient } from './aeroconomy/banking.js';
 import { BankingService } from './services/banking.js';
 import { FlightMonitors } from './services/flightMonitor.js';
 import { SecretBox } from './services/secretBox.js';
-import { PayrollDaily } from './discord/payrollUi.js';
+import { PayrollDaily, tellPayers } from './discord/payrollUi.js';
 import { PAYROLL_OFF_FLAG, payrollEnabled } from './features.js';
 import { registerInteractionRouter } from './discord/router.js';
 import { SecondCopyWatch } from './discord/secondCopy.js';
@@ -397,6 +397,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   events.subscribe(backupSheetCleaner({ store, writeback, logger: log, retries: sheetRetries }));
   const secondCopy = new SecondCopyWatch(appNow, log, () => opts.onWarning?.());
   ctx.secondCopy = secondCopy;
+  ctx.tellPayers = (panel, text) => tellPayers(store, client, log, panel, text);
   registerInteractionRouter(client, ctx);
   if (payroll) payrollDaily = new PayrollDaily(ctx, client);
 

@@ -43,20 +43,30 @@ describe('checking a pilot ID with FsHub', () => {
   };
   const say = (user: FakeUser, text: string) => handleDmMessage(d.ctx, fakeDm(user, text));
   const reserveButton = () => press(alice, `panel:reserve:${pid}`);
+  /** The DM way in, which asks for the ID first. (The Reserve button opens the My details form instead.) */
+  const askByMessage = () => say(alice, 'reserve');
+  /** Send an ID and say that it is yours. */
+  const give = async (text: string) => {
+    await say(alice, text);
+    await say(alice, 'yes');
+  };
   const panelText = () => d.client.channel(CHANNEL).live.map((m) => messageText(m)).join('\n');
 
   it('promises to check it, instead of saying it will not', async () => {
-    await reserveButton();
+    await askByMessage();
     assert.match(alice.lastText, /I'll check it with FsHub, tell you whose profile it is/);
     assert.doesNotMatch(alice.lastText, /don't check it with FsHub/);
   });
 
   it('says whose profile a real ID is, keeps the name with it, and shows both on the panel', async () => {
-    await reserveButton();
+    await askByMessage();
     await say(alice, '4821');
+    assert.match(alice.lastText, /^FsHub says pilot \*\*4821\*\* is \*\*Ann Pilot\*\* \(base EGLL, GB\)\./);
+    assert.match(alice.lastText, /fshub\.io\/pilot\/4821\/overview[\s\S]*\*\*Is that you\?\*\*/);
+    assert.equal(h.store.getPilotId(alice.id), null, 'nothing is saved before the yes');
+    await say(alice, 'yes');
     assert.deepEqual(h.store.getPilotLink(alice.id), { fshubId: 4821, name: 'Ann Pilot', source: 'typed' });
     assert.match(alice.lastText, /saved your FsHub pilot ID as \*\*4821\*\* \(Ann Pilot on FsHub\)/);
-    assert.match(alice.lastText, /If that isn't you, send `fshub <your ID>`/);
     assert.match(alice.lastText, /Reply with the flight ID shown on the panel/, 'and carries straight on to the flight');
     assert.equal(h.store.getSession(alice.id, h.clock.now)!.step, 'await_code');
     assert.deepEqual(fshub.pilotCalls, [4821], 'one question to FsHub');
@@ -67,19 +77,19 @@ describe('checking a pilot ID with FsHub', () => {
   });
 
   it('does not accept an ID FsHub has never heard of: the person is told, tries again, and nothing is saved', async () => {
-    await reserveButton();
+    await askByMessage();
     await say(alice, '999999');
-    assert.match(alice.lastText, /FsHub has no pilot with the ID \*\*999999\*\*/);
+    assert.match(alice.lastText, /FsHub has no pilot with the ID \*\*999999\*\*\. Please double-check your ID/);
     assert.match(alice.lastText, /Try again, or say `cancel`/);
     assert.equal(h.store.getPilotId(alice.id), null);
     assert.equal(h.store.getSession(alice.id, h.clock.now)!.step, 'await_pilot');
-    await say(alice, '4821');
+    await give('4821');
     assert.equal(h.store.getPilotId(alice.id), 4821, 'the right one is taken');
     assert.equal(h.store.getSession(alice.id, h.clock.now)!.step, 'await_code');
   });
 
   it('closes the conversation after too many IDs FsHub does not know, saving nothing', async () => {
-    await reserveButton();
+    await askByMessage();
     for (let i = 0; i < MAX_ATTEMPTS; i++) await say(alice, String(900000 + i));
     assert.match(alice.lastText, /doesn't know any of those pilot IDs/);
     assert.equal(h.store.getSession(alice.id, h.clock.now), null);
@@ -92,10 +102,12 @@ describe('checking a pilot ID with FsHub', () => {
     ['FsHub asking to slow down', new FsHubError('rate-limited', 'slow')],
     ['something unexpected', new Error('kaboom')],
   ] as const) {
-    it(`takes the ID as typed, unchecked, when the check fails because of ${what}: reserving never stops over it`, async () => {
+    it(`asks them to double-check it, and takes it on their yes, when the check fails because of ${what}: reserving never stops over it`, async () => {
       fshub.error = error;
-      await reserveButton();
+      await askByMessage();
       await say(alice, '4821');
+      assert.match(alice.lastText, /^I couldn't look \*\*4821\*\* up on FsHub, so please double-check it yourself/);
+      await say(alice, 'yes');
       assert.deepEqual(h.store.getPilotLink(alice.id), { fshubId: 4821, name: null, source: 'typed' });
       assert.match(alice.lastText, /saved your FsHub pilot ID as \*\*4821\*\*\.\s/);
       assert.doesNotMatch(alice.lastText, /on FsHub/);
@@ -109,16 +121,16 @@ describe('checking a pilot ID with FsHub', () => {
 
   describe('`fshub <ID>` in a DM', () => {
     it('checks it, says whose it is, and redraws the panel where the person holds a flight', async () => {
-      await reserveButton();
+      await askByMessage();
       await say(alice, '1111');
       fshub.pilots.set(1111, { id: 1111, name: 'Old Name', base: null, country: null });
-      await say(alice, '1111');
+      await give('1111');
       await say(alice, 'TST-001');
       await settle();
       assert.match(panelText(), /FsHub #1111 \(Old Name\)/);
-      await say(alice, 'fshub 4821');
+      await give('fshub 4821');
       await settle();
-      assert.match(alice.lastText, /your FsHub pilot ID is \*\*4821\*\* \(Ann Pilot on FsHub\)/);
+      assert.match(alice.lastText, /your FsHub pilot ID as \*\*4821\*\* \(Ann Pilot on FsHub\)/);
       assert.match(panelText(), /FsHub #4821 \(Ann Pilot\)/);
       assert.doesNotMatch(panelText(), /Old Name/);
     });
@@ -133,14 +145,14 @@ describe('checking a pilot ID with FsHub', () => {
 
     it('still works when FsHub cannot be asked', async () => {
       fshub.error = new FsHubError('unavailable', 'down');
-      await say(alice, 'fshub 5555');
+      await give('fshub 5555');
       assert.equal(h.store.getPilotId(alice.id), 5555);
       assert.doesNotMatch(alice.lastText, /on FsHub/);
     });
 
     it('replaces an ID that came from the roster, which is then the pilot\'s own', async () => {
       h.store.applyRosterLinks([{ discordId: alice.id, fshubId: 4000, name: 'Roster Name' }], h.clock.now);
-      await say(alice, 'fshub 4821');
+      await give('fshub 4821');
       assert.deepEqual(h.store.getPilotLink(alice.id), { fshubId: 4821, name: 'Ann Pilot', source: 'typed' });
     });
   });
@@ -163,10 +175,11 @@ describe('checking a pilot ID with FsHub', () => {
   it('shows a name from outside as plain text only: no markdown, no links, no pings', async () => {
     const hostile = '**bold** @everyone <@123456789012345678> [x](https://evil.example) `code` ~~s~~';
     fshub.pilots.set(777, { id: 777, name: hostile, base: null, country: null });
-    await reserveButton();
+    await askByMessage();
     await say(alice, '777');
-    for (const shown of [alice.lastText, panelText().length > 0 ? '' : '']) void shown;
-    assert.doesNotMatch(alice.lastText, /@everyone|<@123456789012345678>|\[x\]\(/, 'neutralised in the DM');
+    assert.doesNotMatch(alice.lastText, /@everyone|<@123456789012345678>|\[x\]\(/, 'neutralised in the question');
+    await say(alice, 'yes');
+    assert.doesNotMatch(alice.lastText, /@everyone|<@123456789012345678>|\[x\]\(/, 'and once saved');
     await say(alice, 'TST-001');
     await settle();
     const text = panelText();

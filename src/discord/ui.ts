@@ -682,12 +682,13 @@ export function panelButtons(panelId: number): ActionRowBuilder<MessageActionRow
   );
 }
 
-/** Everything under a message of the panel: those buttons, and a second row with the one that sends a pilot their own list. */
+/** Everything under a message of the panel: those buttons, and a second row for a pilot's own list and their details. */
 export function panelRows(panelId: number): Array<ActionRowBuilder<MessageActionRowComponentBuilder>> {
   return [
     panelButtons(panelId),
     new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
       new ButtonBuilder().setCustomId(`panel:list:${panelId}`).setLabel('List view').setEmoji('📃').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId(`panel:details:${panelId}`).setLabel('My details').setEmoji('🪪').setStyle(ButtonStyle.Secondary),
     ),
   ];
 }

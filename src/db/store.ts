@@ -1331,6 +1331,21 @@ export class Store {
     this.run('DELETE FROM kv WHERE key = ?', key);
   }
 
+  /** Every piece of bookkeeping whose key starts this way. */
+  listKvStartingWith(prefix: string): Array<{ key: string; value: string }> {
+    return this.all('SELECT key, value FROM kv WHERE substr(key, 1, ?) = ?', prefix.length, prefix).map((r) => ({ key: s(r.key), value: s(r.value) }));
+  }
+
+  /** Every name pilots have in airline sheets, with whose it is. */
+  listPilotNames(): Array<{ discordId: string; name: string }> {
+    return this.all('SELECT discord_id, name FROM pilot_names').map((r) => ({ discordId: s(r.discord_id), name: s(r.name) }));
+  }
+
+  /** Every FsHub pilot ID saved, with whose it is. */
+  listPilotIds(): Array<{ discordId: string; fshubId: number }> {
+    return this.all('SELECT discord_id, fshub_id FROM pilot_ids').map((r) => ({ discordId: s(r.discord_id), fshubId: n(r.fshub_id) }));
+  }
+
   /** What a pilot is called in airline sheets, if they have said (or the bot has guessed). */
   getPilotName(discordId: string): string | null {
     const r = this.get('SELECT name FROM pilot_names WHERE discord_id = ?', discordId);

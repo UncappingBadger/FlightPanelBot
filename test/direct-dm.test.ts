@@ -197,6 +197,7 @@ describe('asking for a flight straight in a DM, without pressing a button first'
         assert.deepEqual(holder('TST-001'), [null]);
 
         await say(carol, '4321');
+        await say(carol, 'yes');
         assert.equal(h.store.getPilotId(carol.id), 4321);
         assert.match(carol.dms.at(-2)!.content, /^Thanks, I've saved your FsHub pilot ID as/);
         assert.match(carol.lastText, /\*\*TST-001\*\* \(EGLL → EGKK\) is reserved for you/);
@@ -217,6 +218,7 @@ describe('asking for a flight straight in a DM, without pressing a button first'
         assert.match(carol.lastText, /First, what is your FsHub pilot ID\?/);
         assert.equal(session(carol)?.pendingText, null);
         await say(carol, '4321');
+        await say(carol, 'yes');
         assert.match(carol.lastText, /Reply with the flight ID shown on the panel, for example `TST-001`\./);
         assert.equal(session(carol)?.step, 'await_code');
       });
@@ -337,6 +339,7 @@ describe('asking for a flight straight in a DM, without pressing a button first'
       assert.match(carol.lastText, /^\*\*Stand by as backup for Test Air\.\*\* First, what is your FsHub pilot ID\?/);
       assert.match(carol.lastText, /Then I'll carry on with `backup TST-001`\./);
       await say(carol, '4321');
+      await say(carol, 'yes');
       assert.match(carol.lastText, /You're down as backup for \*\*TST-001\*\*/);
       assert.equal(backupOf('TST-001'), carol.id);
     });

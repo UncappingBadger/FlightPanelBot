@@ -2,6 +2,7 @@ import { fullSetupCommand, payrollEnabled } from '../../features.js';
 import type { Command, ComponentHandler } from '../context.js';
 import { bankingHandler } from '../banking.js';
 import { dmHandler, panelHandler } from '../dm.js';
+import { pilotHandler } from '../pilotSetup.js';
 import { ferryHandler } from '../ferryUi.js';
 import { noticesHandler } from '../notices.js';
 import { managerHandler } from '../manager/screens.js';
@@ -25,7 +26,7 @@ import { setupCommand } from './setup.js';
  */
 export const commandSet = (withPayroll: boolean, fullSetup = false): Command[] => [...(fullSetup ? [setupCommand] : []), helpCommand, commandsCommand, fuelCommand, etaCommand, hideUnavailableCommand, ...(fullSetup && withPayroll ? [payrollCommand] : [])];
 
-export const handlerSet = (withPayroll: boolean): ComponentHandler[] => [panelHandler, dmHandler, noticesHandler, profitHandler, weatherHandler, bankingHandler, safetyHandler, managerHandler, ferryHandler, ...(withPayroll ? [payrollHandler, payTestHandler] : [])];
+export const handlerSet = (withPayroll: boolean): ComponentHandler[] => [panelHandler, dmHandler, pilotHandler, noticesHandler, profitHandler, weatherHandler, bankingHandler, safetyHandler, managerHandler, ferryHandler, ...(withPayroll ? [payrollHandler, payTestHandler] : [])];
 
 /** Paying pilots is on unless the person running the bot switched it off (see `src/features.ts`); off, it is neither registered nor handled. */
 export const commands: Command[] = commandSet(payrollEnabled(), fullSetupCommand());

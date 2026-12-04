@@ -36,6 +36,12 @@ export const BANKING_INTRO = [
   'Say `cancel` to stop.',
 ].join('\n');
 
+/** The same, before the private form that takes the token (the My details card), so no message with it is left to delete. */
+export const BANKING_FORM_INTRO = BANKING_INTRO.replace('3. Copy it and **send it to me in this chat**.', '3. Copy it, press **Enter my token** below and paste it in the box.')
+  .replace('• Afterwards, **delete your message with the token** from this chat. I cannot do that for you.', '• The box is private: nothing with your token is posted anywhere.')
+  .replace('(send `/banking` again)', '(send me `/banking`)')
+  .replace('\n\nSay `cancel` to stop.', '');
+
 const WAITING_TEXT = "I'm waiting for your token (the long run of letters and numbers from fshub.io/settings/integrations). Send it on its own, or say `cancel`.";
 
 export const BANKING_OFF_TEXT =
@@ -56,10 +62,10 @@ export function bankingStatusText(accounts: Array<{ name: string; number: string
   ].join('\n');
 }
 
-function chooseText(note = ''): string {
+function chooseText(note = '', fromForm = false): string {
   return [
     ...(note ? [note, ''] : []),
-    '✅ Aeroconomy accepted the token, and I have saved it (encrypted). **Delete your message with it from this chat now.**',
+    `✅ Aeroconomy accepted the token, and I have saved it (encrypted).${fromForm ? '' : ' **Delete your message with it from this chat now.**'}`,
     '',
     `Which accounts should I watch? Choose one or more below. Only payments from now on are told; I will not send your history. If you don't choose within ${Math.round(TOKEN_WAIT_MS / 60_000)} minutes, I delete the token again.`,
   ].join('\n');
@@ -203,6 +209,47 @@ export async function maybeTakeToken(ctx: BotContext, message: Message, text: st
       const offered = ctx.banking.link(user.id)?.offered ?? r.accounts.map((a: BankAccount) => ({ number: a.number, name: a.name, type: a.type }));
       await say(user, `${chooseText()}${tooManyNote(offered)}`, bankingPicker(offered, new Set(), false));
       return true;
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ the token from the private form */
+
+/** What came of a token typed in the private form: what to say, with the accounts to choose from, or whether it is worth another try. */
+export async function tokenFromForm(ctx: BotContext, userId: string, token: string): Promise<{ content: string; components: Row[]; again: boolean }> {
+  const done = (content: string, again = false, components: Row[] = []) => ({ content, components, again });
+  // A token sent before with no accounts chosen yet is dropped for this one: nothing is being watched, so nothing is lost.
+  if (ctx.banking.link(userId)?.step === 'choose') ctx.banking.turnOff(userId);
+  const wasWaiting = ctx.banking.isWaitingForToken(userId);
+  ctx.banking.beginSetup(userId);
+  let r;
+  try {
+    r = await ctx.banking.submitToken(userId, token);
+  } finally {
+    // The form is not a conversation: a try that did not work must not leave the pilot's next DM being read as a token.
+    if (!wasWaiting) ctx.banking.cancelSetup(userId);
+  }
+  switch (r.kind) {
+    case 'not-waiting':
+      return done('Payment messages are already set up for you. Send me `/banking` to change or stop them.');
+    case 'bad-shape':
+      return done(r.gaveUp ? `${r.message}\nThat's ${MAX_TOKEN_TRIES} tries, so I've stopped and saved nothing.` : r.message, !r.gaveUp);
+    case 'rejected':
+      return done(
+        r.gaveUp
+          ? `Aeroconomy didn't accept that token either. That's ${MAX_TOKEN_TRIES} tries, so I've stopped and saved nothing. Check the token at fshub.io/settings/integrations.`
+          : "Aeroconomy didn't accept that token. Check that you copied all of it and that it hasn't been deleted at fshub.io/settings/integrations.",
+        !r.gaveUp,
+      );
+    case 'forbidden':
+      return done("Aeroconomy accepted that token but won't show it any bank accounts, so I can't use it. I kept nothing.", true);
+    case 'unavailable':
+      return done(`I couldn't reach Aeroconomy just now (${r.message.replace(/\.$/, '')}). I kept nothing. Try again in a minute.`, true);
+    case 'no-accounts':
+      return done('That token works, but Aeroconomy shows no bank accounts for it, so there is nothing for me to watch. I kept nothing.');
+    case 'accounts': {
+      const offered = ctx.banking.link(userId)?.offered ?? r.accounts.map((a: BankAccount) => ({ number: a.number, name: a.name, type: a.type }));
+      return done(`${chooseText('', true)}${tooManyNote(offered)}`, false, bankingPicker(offered, new Set(), false));
     }
   }
 }

@@ -123,7 +123,7 @@ const DM_COMMANDS: string[] = [
   '• `ferry`: take a ferry flight your managers have left open on the Ferry Flights tab, or ask for one that is not there (a manager approves it); `ferry cancel` gives one back.',
   '• `notifications`: choose which messages I send you.',
   "• `name <your name>`: the name I put against your flights in the airline's sheet.",
-  '• `fshub <your ID>`: set your FsHub pilot ID.',
+  '• `fshub <your ID>`: set your FsHub pilot ID (I ask you to confirm it). The **My details** button on a panel does this, your name and your pay account in one form.',
   '• `/banking`: a message whenever money goes into or out of your Aeroconomy bank accounts.',
   '• `/monitor <flight number>`: a message when a flight is about to land.',
   '• `cancel`: close the conversation we have open.',
@@ -203,7 +203,7 @@ export function commandsMessages(standings: ServerStanding[], slash: SlashComman
   const everyone = slash.filter((c) => !c.adminOnly);
   groups.push([
     '**In a server**',
-    'The buttons under an airline\'s panel: **Reserve**, **Backup pilot**, **Search**, **My flights**, **Complete** and **List view**.',
+    'The buttons under an airline\'s panel: **Reserve**, **Backup pilot**, **Search**, **My flights**, **Complete**, **List view** and **My details**.',
     ...everyone.map((c) => slashLine(`/${c.name}`, c.description)),
   ]);
 

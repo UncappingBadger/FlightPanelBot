@@ -552,43 +552,63 @@ describe('the FsHub pilot ID', () => {
   const say = (user: FakeUser, text: string) => handleDmMessage(d.ctx, fakeDm(user, text));
   const reserveButton = () => press(alice, `panel:reserve:${pid}`);
   const panelText = () => d.client.channel(CHANNEL).live.map((m) => messageText(m)).join('\n');
+  /** The DM way in: the word on its own asks for the ID first. (The Reserve button opens the My details form instead.) */
+  const askByMessage = () => say(alice, 'reserve');
+  /** Send an ID and say that it is yours. */
+  const give = async (text: string) => {
+    await say(alice, text);
+    await say(alice, 'yes');
+  };
+  const buttons = () => (alice.last.components ?? []).flatMap((r: { toJSON(): { components: Array<{ custom_id: string }> } }) => r.toJSON().components.map((c) => c.custom_id));
 
   describe('asking for it', () => {
     it('is the first thing the DM asks, before the flight, and says what it is for and where to find it', async () => {
-      const calls = await reserveButton();
-      assert.match(calls.edits[0].content, /with your FsHub pilot ID, then the ID of the flight/);
+      await askByMessage();
       assert.equal(h.store.getSession(alice.id, h.clock.now)!.step, 'await_pilot');
       assert.match(alice.lastText, /what is your FsHub pilot ID/);
       assert.match(alice.lastText, /fshub\.io\/pilot\/\*\*1234\*\*\/overview/, 'says where the number is');
       assert.match(alice.lastText, /match you to the airline's roster/);
-      assert.match(alice.lastText, /don't check it with FsHub/, 'honest that it is not verified');
+      assert.match(alice.lastText, /don't check it with FsHub, so I'll ask you to double-check it/, 'honest that it is not verified');
       assert.match(alice.lastText, /`fshub <your ID>`/, 'says how to change it later');
       assert.doesNotMatch(alice.lastText, /TST-001/, 'the flight comes next');
     });
 
+    it('opens the My details form when Reserve is pressed, and does nothing else until it is sent', async () => {
+      const calls = await reserveButton();
+      assert.equal(calls.modals[0].toJSON().custom_id, `pilot:form:${pid}:reserve`);
+      assert.equal(calls.defers.length, 0, 'a form has to be the first answer to a press');
+      assert.equal(alice.dms.length, 0);
+      assert.equal(h.store.getSession(alice.id, h.clock.now), null);
+    });
+
     it('is asked once: the next Reserve goes straight to the flight', async () => {
-      await reserveButton();
-      await say(alice, '4821');
+      await askByMessage();
+      await give('4821');
       await say(alice, 'cancel');
       const second = await reserveButton();
+      assert.equal(second.modals.length, 0);
       assert.match(second.edits[0].content, /Reply there with the ID of the flight you want/);
       assert.equal(h.store.getSession(alice.id, h.clock.now)!.step, 'await_code');
       assert.doesNotMatch(alice.lastText, /pilot ID/);
     });
 
     it('asks again next time if the person never answered', async () => {
-      await reserveButton();
+      await askByMessage();
       await say(alice, 'cancel');
       assert.equal(h.store.getPilotId(alice.id), null);
-      await reserveButton();
-      assert.equal(h.store.getSession(alice.id, h.clock.now)!.step, 'await_pilot');
+      assert.equal((await reserveButton()).modals.length, 1);
     });
   });
 
   describe('answering', () => {
-    it('saves a number, moves on to asking for the flight, and then shows the ID beside their name', async () => {
-      await reserveButton();
+    it('asks whether the number is theirs, saves it on yes, moves on to the flight, and then shows the ID beside their name', async () => {
+      await askByMessage();
       await say(alice, '4821');
+      assert.equal(h.store.getPilotId(alice.id), null, 'nothing is saved before the yes');
+      assert.match(alice.lastText, /please double-check it yourself[\s\S]*fshub\.io\/pilot\/4821\/overview[\s\S]*Is that your FsHub ID\?/);
+      assert.deepEqual(buttons(), ['pilot:yes:4821', 'pilot:no:4821']);
+
+      await say(alice, 'yes');
       assert.equal(h.store.getPilotId(alice.id), 4821);
       assert.match(alice.lastText, /saved your FsHub pilot ID as \*\*4821\*\*/);
       assert.match(alice.lastText, /Reply with the flight ID shown on the panel, for example `TST-001`/);
@@ -600,16 +620,59 @@ describe('the FsHub pilot ID', () => {
       assert.match(panelText(), new RegExp(`^PILOT: <@${USER_A.discordId}> · FsHub #4821`, 'm'));
     });
 
+    it('saves nothing on no, asks them to double-check it, and takes the next one', async () => {
+      await askByMessage();
+      await say(alice, '4812');
+      await say(alice, 'no');
+      assert.equal(h.store.getPilotId(alice.id), null);
+      assert.match(alice.lastText, /I haven't saved \*\*4812\*\*\. Please double-check your ID/);
+      assert.equal(h.store.getSession(alice.id, h.clock.now)!.step, 'await_pilot');
+      await give('4821');
+      assert.equal(h.store.getPilotId(alice.id), 4821);
+    });
+
+    it('takes the buttons as well as the words, and a button only for the ID it asked about', async () => {
+      await askByMessage();
+      await say(alice, '4812');
+      await say(alice, '4821');
+      const old = await press(alice, 'pilot:yes:4812');
+      assert.match(old.updates[0].content, /out of date/);
+      assert.equal(h.store.getPilotId(alice.id), null);
+      const yes = await press(alice, 'pilot:yes:4821');
+      assert.deepEqual(yes.updates[0].components, [], 'the buttons go');
+      assert.equal(h.store.getPilotId(alice.id), 4821);
+      assert.equal(h.store.getSession(alice.id, h.clock.now)!.step, 'await_code');
+    });
+
+    it('a yes after something else has been said is not about the ID', async () => {
+      await say(alice, 'fshub 4821');
+      await say(alice, 'flights');
+      await say(alice, 'yes');
+      assert.equal(h.store.getPilotId(alice.id), null);
+      await press(alice, 'pilot:yes:4821');
+      assert.equal(h.store.getPilotId(alice.id), 4821, 'the button still means what it says');
+    });
+
+    it('reminds them of the question when they send a flight instead of an answer', async () => {
+      await askByMessage();
+      await say(alice, '4821');
+      await say(alice, 'TST-001');
+      assert.match(alice.lastText, /First, is \*\*4821\*\* your FsHub pilot ID\?/);
+      assert.equal(h.jobs.mine(pid, alice.id).length, 0);
+      await say(alice, 'yes');
+      assert.equal(h.store.getPilotId(alice.id), 4821);
+    });
+
     it('takes a profile link or a number with a # as well', async () => {
-      await reserveButton();
-      await say(alice, 'https://fshub.io/pilot/777/overview');
+      await askByMessage();
+      await give('https://fshub.io/pilot/777/overview');
       assert.equal(h.store.getPilotId(alice.id), 777);
-      await say(alice, 'fshub #31');
+      await give('fshub #31');
       assert.equal(h.store.getPilotId(alice.id), 31);
     });
 
     it('explains what it needs when the reply is not an ID, and gives up after a few tries without saving anything', async () => {
-      await reserveButton();
+      await askByMessage();
       await say(alice, 'Alice Anders');
       assert.match(alice.lastText, /I need your FsHub pilot ID: just the number/);
       assert.equal(h.store.getSession(alice.id, h.clock.now)!.step, 'await_pilot');
@@ -620,7 +683,7 @@ describe('the FsHub pilot ID', () => {
     });
 
     it('does not mistake a flight ID for a pilot ID', async () => {
-      await reserveButton();
+      await askByMessage();
       await say(alice, 'TST-001');
       assert.equal(h.store.getPilotId(alice.id), null);
       assert.equal(h.store.getSession(alice.id, h.clock.now)!.step, 'await_pilot');
@@ -628,14 +691,17 @@ describe('the FsHub pilot ID', () => {
     });
 
     it('can be cancelled', async () => {
-      await reserveButton();
+      await askByMessage();
+      await say(alice, '4821');
       await say(alice, 'cancel');
       assert.match(alice.lastText, /cancelled/);
       assert.equal(h.store.getSession(alice.id, h.clock.now), null);
+      await say(alice, 'yes');
+      assert.equal(h.store.getPilotId(alice.id), null, 'cancelled means cancelled');
     });
 
     it('buttons from an older conversation do not run while the ID is still being asked for', async () => {
-      await reserveButton();
+      await askByMessage();
       const calls = await press(alice, 'dm:all');
       assert.match(calls.updates[0].content, /conversation has closed/);
       assert.equal(h.jobs.mine(pid, alice.id).length, 0);
@@ -643,47 +709,48 @@ describe('the FsHub pilot ID', () => {
   });
 
   describe('`fshub <ID>` in a DM', () => {
-    it('sets it at any time, with no conversation open', async () => {
+    it('sets it at any time, with no conversation open, once they say it is theirs', async () => {
       await say(alice, 'fshub 1234');
+      assert.equal(h.store.getPilotId(alice.id), null);
+      await say(alice, 'yes');
       assert.equal(h.store.getPilotId(alice.id), 1234);
-      assert.match(alice.lastText, /your FsHub pilot ID is \*\*1234\*\*/);
+      assert.match(alice.lastText, /your FsHub pilot ID as \*\*1234\*\*/);
     });
 
     it('changes it, and redraws the panels where that person holds a flight so the new number shows', async () => {
-      await reserveButton();
-      await say(alice, '4821');
+      await askByMessage();
+      await give('4821');
       await say(alice, 'TST-001');
       await settle();
       assert.match(panelText(), /FsHub #4821/);
-      await say(alice, 'fshub 99');
+      await give('fshub 99');
       await settle();
       assert.equal(h.store.getPilotId(alice.id), 99);
       assert.match(panelText(), /FsHub #99\b/);
       assert.doesNotMatch(panelText(), /FsHub #4821/);
     });
 
-    it('works in the middle of a Reserve conversation without ending it', async () => {
-      await reserveButton();
+    it('answers a Reserve conversation that was waiting for it, which then asks for the flight', async () => {
+      await askByMessage();
       await say(alice, 'fshub 55');
+      assert.equal(h.store.getSession(alice.id, h.clock.now)!.step, 'await_pilot', 'still waiting for the yes');
+      await say(alice, 'yes');
       assert.equal(h.store.getPilotId(alice.id), 55);
-      assert.equal(h.store.getSession(alice.id, h.clock.now)!.step, 'await_pilot', 'still waiting; the answer just arrived another way');
-      await say(alice, '55');
       assert.equal(h.store.getSession(alice.id, h.clock.now)!.step, 'await_code');
+      assert.match(alice.lastText, /Reply with the flight ID shown on the panel/);
     });
 
     it('given that way mid-conversation, the next flight ID is taken, not refused as a pilot ID', async () => {
-      await reserveButton();
-      await say(alice, 'fshub 55');
+      await askByMessage();
+      await give('fshub 55');
       await say(alice, 'TST-001');
       assert.match(alice.lastText, /TST-001.*is reserved for you/);
       assert.doesNotMatch(alice.lastText, /I need your FsHub pilot ID/);
     });
 
     it('and a flight asked for before the ID was known is reserved as soon as it arrives that way', async () => {
-      await reserveButton();
-      // as when somebody asks for a flight straight off, before the bot knows their ID
-      h.store.upsertSession({ ...h.store.getSession(alice.id, h.clock.now)!, pendingText: 'reserve TST-001' });
-      await say(alice, 'fshub 55');
+      await say(alice, 'reserve TST-001');
+      await give('fshub 55');
       assert.equal(h.jobs.mine(pid, alice.id).length, 1, alice.lastText);
     });
 

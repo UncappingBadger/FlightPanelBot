@@ -5,6 +5,7 @@ import { normalizeFlightNumber, type NumberlessRow } from '../jobs/types.js';
 import { isUnsetPay, parseMoney } from './contributions.js';
 import { colLetter, findHeader, isCancelled, isTicked, PAID_COLUMNS, parseScheduleValues, parseSheetDate, sheetRefOf, type ParsedSchedule, type SheetRef } from '../jobs/sheet.js';
 import { plainNumber } from './flightPairing.js';
+import { isPilotInfoTab, type PilotInfoPlan } from './pilotInfo.js';
 import { clearFerryCells, doneFerryCells, ferryPayKey, isFerryTab, isOpenFerry, matchingRows, newFerryCells, OPEN_MARK, parseLandBy, readFerrySheet, routeChangeCells, routeKey, type FerryDone, type FerryMatch, type FerrySheet } from './ferrySheet.js';
 import { carry, differences, isRight, repair, targetOf } from './sheetCheck.js';
 import { DEBUG_BUILD, callerPath, dbg } from '../util/debugBuild.js';
@@ -887,6 +888,41 @@ export class SheetWriteBack {
         }
       }
       return { cells, result };
+    });
+  }
+
+  /* ------------------------------------------------------------------ the Pilot Info tab (services/pilotInfo.ts) */
+
+  /** The Pilot Info tab of the panel's own sheet, or null when it has none. */
+  async pilotInfoTab(panel: Panel): Promise<SheetRef | null> {
+    const ref = this.refOf(panel);
+    if (!this.api.tabs) return null;
+    try {
+      const tab = (await this.api.tabs(ref)).find((t) => isPilotInfoTab(t.title));
+      return tab ? { id: ref.id, gid: tab.gid } : null;
+    } catch (e) {
+      throw this.wrap(e);
+    }
+  }
+
+  /**
+   * Write a pilot's own details on the Pilot Info tab at `ref`. The tab is read afresh, `plan` says from what it holds now which row and cells
+   * (or that nothing should be written), and the write is read back. One at a time for a tab, so two new pilots can't be given the same row.
+   */
+  writePilotInfo(panel: Panel, ref: SheetRef, plan: (values: string[][]) => PilotInfoPlan): Promise<PilotInfoPlan> {
+    return this.serial({ sheetId: ref.id, sheetGid: ref.gid }, async () => {
+      try {
+        const tab = await this.api.readTab(ref);
+        const made = plan(tab.values);
+        if (made.kind === 'no-columns') this.api.forgetTab?.(ref);
+        if (made.kind === 'save' && made.cells.length > 0) {
+          await this.checkedUpdate(panel, ref, tab.title, tab.values, made.cells);
+          this.log.info(`Wrote ${made.cells.map((c) => c.a1).join(', ')} in the airline's Pilot Info tab`);
+        }
+        return made;
+      } catch (e) {
+        throw this.wrap(e);
+      }
     });
   }
 
