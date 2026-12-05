@@ -70,6 +70,8 @@ export class FakeGoogle {
   readonly writes: Array<{ valueInputOption: string; data: Array<{ range: string; values: unknown[][] }> }> = [];
   /** Cells that hold a formula, by A1 address (a read that asks for formulas shows these; `values` is what the cells show). */
   readonly formulas = new Map<string, string>();
+  /** Cells showing what a formula in another cell spreads into them (by A1 address): nothing is typed into them. */
+  readonly spilled = new Set<string>();
   /** The number format of cells that have one (by A1 address): what `columnNumberFormats` reads and `setNumberFormat` changes. */
   readonly formats = new Map<string, { type: string; pattern?: string }>();
   /** The format changes asked for, in order (each is the `requests` of one call). */
@@ -138,8 +140,11 @@ export class FakeGoogle {
       if (!m || m[1]!.replace(/''/g, "'") !== this.title) return this.json(400, { error: { message: 'Unable to parse range' } });
       const [col, first, last] = [m[2]!, Number(m[3]), Number(m[5])];
       const rowData = Array.from({ length: last - first + 1 }, (_, i) => {
-        const f = this.formats.get(`${col}${first + i}`);
-        return f ? { values: [{ userEnteredFormat: { numberFormat: f } }] } : { values: [{}] };
+        const a1 = `${col}${first + i}`;
+        const f = this.formats.get(a1);
+        const formula = this.formulas.get(a1);
+        const value = formula !== undefined ? { formulaValue: formula } : !this.spilled.has(a1) && this.cell(a1) !== '' ? { stringValue: this.cell(a1) } : undefined;
+        return { values: [{ ...(f ? { userEnteredFormat: { numberFormat: f } } : {}), ...(value ? { userEnteredValue: value } : {}) }] };
       });
       return this.json(200, { sheets: [{ properties: { sheetId: TAB_GID }, data: [{ ...(first > 1 ? { startRow: first - 1 } : {}), rowData }] }] });
     }

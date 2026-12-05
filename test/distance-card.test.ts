@@ -194,17 +194,27 @@ describe('the distance worked out for a card', () => {
     assert.equal(routeDistanceNm([{ dep: ' egll ', arr: 'egkk' }], known(['EGLL', 'EGKK'])), Math.round(gc('EGLL', 'EGKK')), 'any case, tidied');
   });
 
-  it('gives a flight whose cell is blank the distance worked out, and keeps the one the sheet gave', () => {
-    const out = filler.enrich(panel, [job('a', [['EGLL', 'KJFK']]), job('b', [['EGLL', 'EGKK']], 999), job('c', [['EGLL', 'ZZZZ']])], withColumn([]));
-    assert.deepEqual(out.map((j) => j.distanceNm ?? null), [Math.round(gc('EGLL', 'KJFK')), 999, null]);
+  it('gives a flight whose cell is blank the distance worked out, and keeps the one the sheet gave when it is near enough', () => {
+    const out = filler.enrich(panel, [job('a', [['EGLL', 'KJFK']]), job('b', [['EGLL', 'EGKK']], 60), job('c', [['EGLL', 'ZZZZ']])], withColumn([]));
+    assert.deepEqual(out.map((j) => j.distanceNm ?? null), [Math.round(gc('EGLL', 'KJFK')), 60, null]);
   });
 
-  it('asks only about the airports of the flights that lack a distance', () => {
-    filler.enrich(panel, [job('a', [['EGLL', 'KJFK']]), job('b', [['EGKK', 'KBOS']], 500)], withColumn([]));
-    assert.deepEqual(asked, [['EGLL', 'KJFK']]);
+  it('shows the one worked out in place of a sheet\'s distance that is plainly wrong', () => {
+    const out = filler.enrich(panel, [job('a', [['EGLL', 'EGKK']], 999), job('b', [['EGLL', 'KJFK']], 200)], withColumn([]));
+    assert.deepEqual(out.map((j) => j.distanceNm), [Math.round(gc('EGLL', 'EGKK')), Math.round(gc('EGLL', 'KJFK'))]);
+  });
+
+  it('keeps the sheet\'s distance where it cannot be checked: a cancelled flight, a three-letter code, an airport it does not know', () => {
+    const jobs = [{ ...job('a', [['EGLL', 'EGKK']], 999), cancelled: true }, job('b', [['LHR', 'LGW']], 999), job('c', [['EGLL', 'ZZZZ']], 999)];
+    assert.deepEqual(filler.enrich(panel, jobs, withColumn([])).map((j) => j.distanceNm), [999, 999, 999]);
+  });
+
+  it('asks only about the airports of the flights it is to work out or check', () => {
+    filler.enrich(panel, [job('a', [['EGLL', 'KJFK']]), job('b', [['EGKK', 'KBOS']], 500), job('c', [['LHR', 'LGW']], 500)], withColumn([]));
+    assert.deepEqual(asked, [['EGLL', 'KJFK', 'EGKK', 'KBOS']]);
     asked.length = 0;
-    filler.enrich(panel, [job('b', [['EGKK', 'KBOS']], 500)], withColumn([]));
-    assert.deepEqual(asked, [], 'nothing to ask when every flight has one');
+    filler.enrich(panel, [job('c', [['LHR', 'LGW']], 500)], withColumn([]));
+    assert.deepEqual(asked, [], 'nothing to ask when there is nothing to work out or check');
   });
 
   it('leaves the flights alone, and unchanged, for a source with no Distance column', () => {

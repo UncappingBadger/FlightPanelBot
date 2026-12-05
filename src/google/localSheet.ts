@@ -88,14 +88,19 @@ export class LocalSheet implements SheetsPort {
     this.log.info(`Local sheet: wrote ${cells.map((c) => `${c.a1}=${JSON.stringify(c.value)}`).join(', ')}`);
   }
 
-  async columnNumberFormats(ref: SheetRef, _title: string, col: number, firstRow: number, lastRow: number): Promise<{ sheetId: number; types: Map<number, string> }> {
+  async columnNumberFormats(ref: SheetRef, _title: string, col: number, firstRow: number, lastRow: number): Promise<{ sheetId: number; types: Map<number, string>; typed: Set<number> }> {
     const formats = this.formatsOf(ref);
+    const rows = this.rowsOf(ref);
     const types = new Map<number, string>();
+    const typed = new Set<number>();
     for (let r = firstRow; r <= lastRow; r++) {
       const type = formats[`${colLetter(col)}${r}`]?.type;
       if (typeof type === 'string') types.set(r, type);
+      // A local file holds no formulas that spread: whatever is in a cell was put there.
+      const value = rows[r - 1]?.[col] ?? '';
+      if (value !== '' && !value.startsWith('=')) typed.add(r);
     }
-    return { sheetId: 0, types };
+    return { sheetId: 0, types, typed };
   }
 
   async setNumberFormat(ref: SheetRef, _sheetId: number, col: number, rows: number[], format: { type: string; pattern: string }): Promise<void> {

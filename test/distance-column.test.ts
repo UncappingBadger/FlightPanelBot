@@ -6,9 +6,10 @@ import type { FetchedJobs, JobSource } from '../src/jobs/types.js';
 import { tokenProvider } from '../src/google/serviceAccount.js';
 import { SheetsApi } from '../src/google/sheetsApi.js';
 import { AirportDirectory, greatCircleNm } from '../src/services/airports.js';
-import { DistanceFiller } from '../src/services/distanceFill.js';
+import { DistanceFiller, isWrongDistance } from '../src/services/distanceFill.js';
 import { SourceRefresher } from '../src/services/refresh.js';
 import { SheetWriteBack, WriteBackError } from '../src/services/writeback.js';
+import type { Logger } from '../src/util/log.js';
 import { HOUR, makeHarness, T0, type Harness } from './helpers.js';
 import { settle } from './discord-helpers.js';
 import { FakeGoogle, makeServiceAccount, SHEET_ID, TAB_GID } from './fake-google.js';
@@ -214,6 +215,147 @@ describe('writing distances into the sheet', () => {
   });
 });
 
+/* ------------------------------------------------------------------ putting a wrong distance right */
+
+describe('what counts as a wrong distance', () => {
+  it('is one further from the straight line than both 50 nm and 15%', () => {
+    // [in the sheet, straight line, wrong?]
+    const cases: Array<[number, number, boolean]> = [
+      [1600, 588, true], // another route's figure on a copied row
+      [1177, 792, true],
+      [1074, 1042, false], // a planned route, a little longer
+      [638, 588, false], // 50 nm over: not more than 50
+      [677, 588, true], // 89 nm over, and over 15%
+      [676, 588, false], // 88 nm over: under 15%
+      [400, 588, true], // short of the straight line
+      [72, 22, false], // a short hop typed long, but only 50 nm
+      [73, 22, true],
+      [3400, 3000, false], // 400 nm over a long one is under 15%
+      [3500, 3000, true],
+    ];
+    for (const [have, straight, want] of cases) assert.equal(isWrongDistance(have, straight), want, `${have} against ${straight}`);
+  });
+});
+
+describe('putting wrong distances right in the sheet', () => {
+  let h: Harness;
+  let g: FakeGoogle;
+  let wb: SheetWriteBack;
+  let logged: string[];
+  const panel = () => h.store.getPanel(h.panel.id)!;
+  const fix = (sourceKey: string, nm: number, replaces: number) => ({ sourceKey, nm, replaces });
+
+  beforeEach(async () => {
+    h = await makeHarness();
+    h.clock.now = T0;
+    g = new FakeGoogle(publicKey);
+    g.values = grid();
+    g.values[2]![1] = '1,600'; // B3
+    logged = [];
+    const logger = { debug() {}, info: (m: string) => void logged.push(m), warn() {}, error() {} } as unknown as Logger;
+    wb = new SheetWriteBack(new SheetsApi(tokenProvider(account, g.fetchFn, () => h.clock.now), g.fetchFn), account.email, { now: () => h.clock.now, logger });
+    h.store.updatePanel(h.panel.id, { sheetId: SHEET_ID, sheetGid: String(TAB_GID) });
+  });
+  afterEach(async () => {
+    await h.close();
+  });
+
+  it('writes over the wrong figure, in one request with the blank cells, touches nothing else, and logs what was there', async () => {
+    const before = g.values.map((r) => [...r]);
+    const got = await wb.fillDistances(panel(), [fix(KEYS.a, 25, 1600), { sourceKey: KEYS.b, nm: 25 }]);
+    assert.equal(got.written, 2);
+    assert.equal(g.writes.length, 1);
+    assert.deepEqual(g.writes[0]!.data.map((d) => [d.range.split('!')[1], d.values[0]![0]]), [['B3', 25], ['B4', 25]]);
+    for (let r = 0; r < before.length; r++) for (let c = 0; c < before[r]!.length; c++) if (!(c === 1 && (r === 2 || r === 3))) assert.equal(g.values[r]![c] ?? '', before[r]![c] ?? '', `row ${r + 1} column ${c}`);
+    assert.ok(logged.includes("Corrected 1 wrong Distance cell in the airline's sheet: B3 (was 1,600, now 25)"), logged.join(' | '));
+    assert.ok(logged.includes("Wrote 1 blank Distance cell in the airline's sheet: B4"), logged.join(' | '));
+  });
+
+  it('leaves a cell alone that no longer says what was found to be wrong, or whose flight has been cancelled since', async () => {
+    for (const [what, change] of [
+      ['a manager typed another figure', () => void (g.values[2]![1] = '27')],
+      ['a manager typed a note', () => void (g.values[2]![1] = 'TBD')],
+      ['it was emptied', () => void (g.values[2]![1] = '')],
+      ['the flight was cancelled', () => void (g.values[2]![5] = 'CANCELLED')],
+    ] as Array<[string, () => void]>) {
+      g.values = grid();
+      g.values[2]![1] = '1,600';
+      g.writes.length = 0;
+      change();
+      assert.equal((await wb.fillDistances(panel(), [fix(KEYS.a, 25, 1600)])).written, 0, what);
+      assert.equal(g.writes.length, 0, what);
+    }
+  });
+
+  it('never writes over a formula, or over what a formula elsewhere spreads into the cell, and says which it left', async () => {
+    g.formulas.set('B3', '=D3*2');
+    assert.equal((await wb.fillDistances(panel(), [fix(KEYS.a, 25, 1600)])).written, 0, 'a formula of its own');
+    g.formulas.clear();
+    g.spilled.add('B3');
+    assert.equal((await wb.fillDistances(panel(), [fix(KEYS.a, 25, 1600)])).written, 0, 'a formula elsewhere');
+    assert.equal(g.writes.length, 0);
+    assert.equal(g.cell('B3'), '1,600');
+    assert.equal(logged.filter((m) => m === "Left 1 wrong Distance cell in the airline's sheet as it is, because a formula fills it: B3").length, 2, logged.join(' | '));
+  });
+
+  it('gives a corrected cell that would show a date a plain number format first', async () => {
+    g.values[2]![1] = '5/17/1909'; // 3425 typed into a date-formatted cell
+    g.formats.set('B3', { type: 'DATE', pattern: 'M/d/yyyy' });
+    assert.equal((await wb.fillDistances(panel(), [fix(KEYS.a, 25, 3425)])).written, 1);
+    assert.equal(g.formats.get('B3')!.type, 'NUMBER');
+    assert.equal(g.cell('B3'), '25');
+  });
+});
+
+describe('reading the schedule puts wrong distances right', () => {
+  let h: Harness;
+  let g: FakeGoogle;
+  let refresher: SourceRefresher;
+  const panel = () => h.store.getPanel(h.panel.id)!;
+  const distanceOf = (key: string) => h.store.listJobs(h.panel.id).find((j) => j.sourceKey === key)!.distanceNm;
+
+  beforeEach(async () => {
+    h = await makeHarness();
+    h.clock.now = T0;
+    g = new FakeGoogle(publicKey);
+    g.values = grid();
+    g.values[2]![1] = '1,600'; // EGLL-EGKK holding another route's distance
+    const wb = new SheetWriteBack(new SheetsApi(tokenProvider(account, g.fetchFn, () => h.clock.now), g.fetchFn), account.email, { now: () => h.clock.now });
+    h.store.updatePanel(h.panel.id, { sheetId: SHEET_ID, sheetGid: String(TAB_GID), writeback: true });
+    const positions = (codes: string[]) => new Map(codes.filter((c) => POS[c]).map((c) => [c, POS[c]!]));
+    const filler = new DistanceFiller({ writeback: wb, airports: { coords: async (codes: string[]) => positions(codes) }, positions });
+    const source: JobSource = { kind: 'google-sheet', fetch: async () => parseSheetCsv(csvOf(g.values), h.clock.now) };
+    refresher = new SourceRefresher(h.store, h.jobs, () => source, undefined, () => h.clock.now, (p, list, f) => filler.enrich(p, list, f), undefined, async (p, f) => void (await filler.run(p, f)));
+  });
+  afterEach(async () => {
+    await h.close();
+  });
+
+  it('shows the right distance at once, overwrites the cell, keeps a figure near enough, and has nothing to write the next time', async () => {
+    await refresher.refresh(panel());
+    assert.equal(distanceOf(KEYS.a), nm('EGLL', 'EGKK'), 'the flight does not wait for the sheet');
+    await settle(40);
+    assert.equal(g.cell('B3'), String(nm('EGLL', 'EGKK')));
+    assert.equal(g.cell('B5'), '152', 'EGLL-EGCC typed a little long is kept');
+    assert.equal(distanceOf(KEYS.c), 152);
+    g.writes.length = 0;
+    g.calls.length = 0;
+    await refresher.refresh(panel());
+    await settle(40);
+    assert.equal(g.writes.length, 0);
+    assert.equal(g.calls.length, 0, 'nothing wrong or blank is left, so not even a read');
+  });
+
+  it('only shows the right distance where writing to the sheet is off', async () => {
+    h.store.updatePanel(h.panel.id, { writeback: false });
+    await refresher.refresh(panel());
+    await settle(40);
+    assert.equal(distanceOf(KEYS.a), nm('EGLL', 'EGKK'));
+    assert.equal(g.cell('B3'), '1,600');
+    assert.equal(g.calls.length, 0);
+  });
+});
+
 /* ------------------------------------------------------------------ cells whose format would change how a number looks */
 
 describe('writing distances into cells that are formatted as something else', () => {
@@ -408,6 +550,20 @@ describe('working out the distance of a flight', () => {
   it('writes nothing for a flight from an airport to itself', async () => {
     await filler.run(panel(), fetched([job('k1', [['EGLL', 'EGLL']])], ['k1']));
     assert.deepEqual(written, []);
+  });
+
+  it('plans a correction for a distance that is plainly wrong, saying what it replaces, and none for any other', async () => {
+    const filled = (key: string, legs: Array<[string, string]>, distanceNm: number, more: object = {}) => ({ ...job(key, legs), distanceNm, ...more });
+    const jobs = [
+      filled('wrong', [['EGLL', 'EGKK']], 1600),
+      filled('near', [['EGLL', 'EGCC']], 152),
+      filled('cancelled', [['EGLL', 'EGKK']], 1600, { cancelled: true }),
+      filled('short codes', [['LHR', 'LGW']], 1600),
+      filled('unknown', [['EGLL', 'ZZZZ']], 1600),
+    ];
+    await filler.run(panel(), { jobs, warnings: [], blankDistances: [] });
+    assert.deepEqual(written, [[{ sourceKey: 'wrong', nm: nm('EGLL', 'EGKK'), replaces: 1600 }]]);
+    assert.deepEqual(asked, [['EGLL', 'EGKK', 'EGLL', 'EGCC', 'EGLL', 'ZZZZ']]);
   });
 
   it('does nothing, and asks for nothing, when no cell is blank, the sheet has no such column, or writing is off', async () => {

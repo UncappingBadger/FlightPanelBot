@@ -89,6 +89,15 @@ interface Named {
 const MISLEADING_FORMATS = new Set(['DATE', 'TIME', 'DATE_TIME', 'CURRENCY', 'PERCENT', 'SCIENTIFIC']);
 const DISTANCE_FORMAT = { type: 'NUMBER', pattern: '#,##0' };
 
+/** A distance to write into a flight's Distance cell. */
+export interface DistanceWrite {
+  sourceKey: string;
+  /** Whole nautical miles. */
+  nm: number;
+  /** For a correction: the wrong figure the cell was read to hold. Without it, only a cell with nothing in it is written. */
+  replaces?: number;
+}
+
 /** A profit to write into a blank Profit Made cell, and what the row looked like when the profit was worked out. */
 export interface ProfitFill {
   sourceKey: string;
@@ -189,7 +198,8 @@ interface Located {
  * Besides those it can write a blank Profit Made cell, and the pilot's pay in a blank (or $0) Pilot Pay cell beside it (and, where the airline asked, what a hard
  * landing took off that pay in an empty Safety Deductions cell), and only when an
  * admin has asked for exactly that and confirmed it (`fillProfits`, from `/setup profit`); and blank Distance and Flight Number cells (`fillDistances`,
- * `fillFlightNumbers`, as a schedule is read). It never changes any other cell that has anything in it.
+ * `fillFlightNumbers`, as a schedule is read). The one figure it replaces on its own is a Distance that is plainly wrong for its route (`fillDistances`).
+ * It never changes any other cell that has anything in it.
  * The one more is the Pilot Paid box of a flight whose pilot has just been paid (`markPilotsPaid`, from `/payroll`), which it only ever ticks.
  *
  * Every write is read back (`checkedUpdate`): if a row was added or taken out between the read and the write, the cell it landed on is given back
@@ -595,12 +605,13 @@ export class SheetWriteBack {
   }
 
   /**
-   * Write each flight's distance (nautical miles, a number) into its Distance cell, but only where that cell has nothing in it. The tab is
-   * read afresh, twice (what the cells show and what is stored in them, so a formula that shows nothing still counts as filled), and each
-   * flight is found again by its key; a flight that is gone is skipped. Nothing that is already in a cell is ever replaced, and nothing
-   * is asked of Google when there is nothing to write. Returns how many cells were written.
+   * Write distances (nautical miles, a number) into flights' Distance cells: into a cell with nothing in it, and, for an item that says which
+   * wrong figure it `replaces`, over that figure. The tab is read afresh, twice (what the cells show and what is stored in them, so a formula
+   * that shows nothing still counts as filled), and each flight is found again by its key; a flight that is gone is skipped. A figure is
+   * replaced only while the cell still says it and has it typed in: never a formula, nor what a formula elsewhere spreads into the cell, and
+   * not on a flight cancelled since. Nothing is asked of Google when there is nothing to write. Returns how many cells were written.
    */
-  fillDistances(panel: Panel, plan: Array<{ sourceKey: string; nm: number }>): Promise<{ written: number }> {
+  fillDistances(panel: Panel, plan: DistanceWrite[]): Promise<{ written: number }> {
     return this.serial(panel, async () => {
       if (plan.length === 0) return { written: 0 };
       const ref = this.refOf(panel);
@@ -610,8 +621,11 @@ export class SheetWriteBack {
         const parsed = parseScheduleValues(tab.values, this.now());
         if (!parsed || parsed.cols.distance < 0) return { written: 0 };
         const col = parsed.cols.distance;
-        const cells: Cell[] = [];
-        const rows: number[] = [];
+        const flights = new Map(parsed.jobs.map((j) => [j.key, j]));
+        /** The cells that can be written as far as the two readings say; `was` is what a corrected one showed. */
+        const found: Array<{ row: number; nm: number; was: string | null }> = [];
+        /** Wrong figures left where they are because a formula puts them there. */
+        const formulas: number[] = [];
         let gone = 0;
         let filled = 0;
         for (const item of plan) {
@@ -620,25 +634,48 @@ export class SheetWriteBack {
             gone++;
             continue;
           }
-          if ((tab.values[row - 1]?.[col] ?? '') !== '' || (stored.values[row - 1]?.[col] ?? '') !== '') {
-            filled++;
+          const shown = tab.values[row - 1]?.[col] ?? '';
+          const kept = stored.values[row - 1]?.[col] ?? '';
+          if (item.replaces === undefined) {
+            if (shown !== '' || kept !== '') filled++;
+            else found.push({ row, nm: item.nm, was: null });
             continue;
           }
-          cells.push({ a1: `${colLetter(col)}${row}`, value: item.nm });
-          rows.push(row);
+          const flight = flights.get(item.sourceKey);
+          if (!flight || flight.cancelled || flight.distanceNm !== item.replaces) filled++;
+          else if (kept.startsWith('=')) formulas.push(row);
+          else found.push({ row, nm: item.nm, was: shown.trim() });
         }
-        if (DEBUG_BUILD) dbg(this.log, `distances: ${plan.length} planned; ${cells.length} cell(s) to write${gone > 0 ? `; ${gone} no longer in the sheet` : ''}${filled > 0 ? `; ${filled} already have something in the cell` : ''}`);
-        if (cells.length > 0) {
+        let writes = found;
+        let misleading: number[] = [];
+        if (found.length > 0) {
           // What a number looks like is up to the cell's format, so look at it first. This comes before the write: if it fails, nothing has been
           // written, and a distance never lands in a cell that would show it as a date.
+          const rows = found.map((w) => w.row);
           const formats = await this.api.columnNumberFormats(ref, tab.title, col, Math.min(...rows), Math.max(...rows));
-          const misleading = rows.filter((r) => MISLEADING_FORMATS.has(formats.types.get(r) ?? ''));
-          if (DEBUG_BUILD) dbg(this.log, `distances: number formats of the cells to write: ${[...new Set(rows.map((r) => formats.types.get(r) ?? 'none'))].join(', ')}; ${misleading.length} would show a distance as something else${misleading.length > 0 ? ' and get a plain number format' : ''}`);
+          // A figure that is not typed into its own cell is spread there by a formula elsewhere (ARRAYFORMULA, IMPORTRANGE...): writing over it
+          // would break that formula for every row it fills.
+          writes = found.filter((w) => w.was === null || formats.typed?.has(w.row));
+          formulas.push(...found.filter((w) => !writes.includes(w)).map((w) => w.row));
+          misleading = writes.map((w) => w.row).filter((r) => MISLEADING_FORMATS.has(formats.types.get(r) ?? ''));
+          if (DEBUG_BUILD) dbg(this.log, `distances: number formats of the cells to write: ${[...new Set(writes.map((w) => formats.types.get(w.row) ?? 'none'))].join(', ')}; ${misleading.length} would show a distance as something else${misleading.length > 0 ? ' and get a plain number format' : ''}`);
           if (misleading.length > 0) await this.api.setNumberFormat(ref, formats.sheetId, col, misleading, DISTANCE_FORMAT);
-          await this.checkedUpdate(panel, ref, tab.title, tab.values, cells, stored.values);
-          this.log.info(`Wrote ${cells.length} blank Distance cell${cells.length === 1 ? '' : 's'} in the airline's sheet: ${cells.map((c) => c.a1).join(', ')}${misleading.length > 0 ? ` (${misleading.length} of them were formatted as dates, money or the like, and were given a plain number format)` : ''}`);
         }
-        return { written: cells.length };
+        if (DEBUG_BUILD) dbg(this.log, `distances: ${plan.length} planned; ${writes.length} cell(s) to write${gone > 0 ? `; ${gone} no longer in the sheet` : ''}${filled > 0 ? `; ${filled} no longer hold what was read` : ''}${formulas.length > 0 ? `; ${formulas.length} filled by a formula` : ''}`);
+        const a1 = (row: number) => `${colLetter(col)}${row}`;
+        if (formulas.length > 0) this.log.info(`Left ${formulas.length} wrong Distance cell${formulas.length === 1 ? '' : 's'} in the airline's sheet as ${formulas.length === 1 ? 'it is' : 'they are'}, because a formula fills ${formulas.length === 1 ? 'it' : 'them'}: ${formulas.map(a1).join(', ')}`);
+        if (writes.length === 0) return { written: 0 };
+        await this.checkedUpdate(panel, ref, tab.title, tab.values, writes.map((w) => ({ a1: a1(w.row), value: w.nm })), stored.values);
+        const reformatted = (these: typeof writes) => {
+          const n = these.filter((w) => misleading.includes(w.row)).length;
+          return n > 0 ? ` (${n} of them were formatted as dates, money or the like, and were given a plain number format)` : '';
+        };
+        const blanks = writes.filter((w) => w.was === null);
+        const corrected = writes.filter((w) => w.was !== null);
+        if (blanks.length > 0) this.log.info(`Wrote ${blanks.length} blank Distance cell${blanks.length === 1 ? '' : 's'} in the airline's sheet: ${blanks.map((w) => a1(w.row)).join(', ')}${reformatted(blanks)}`);
+        // What was there is said too, so that it can be put back (as can the sheet's own version history).
+        if (corrected.length > 0) this.log.info(`Corrected ${corrected.length} wrong Distance cell${corrected.length === 1 ? '' : 's'} in the airline's sheet: ${corrected.map((w) => `${a1(w.row)} (was ${w.was}, now ${w.nm})`).join(', ')}${reformatted(corrected)}`);
+        return { written: writes.length };
       } catch (e) {
         throw this.wrap(e);
       }

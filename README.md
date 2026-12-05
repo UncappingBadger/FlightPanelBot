@@ -814,8 +814,9 @@ are still to come: the flights and reservations stay as they are and the **Googl
 
 #### The Distance column
 
-The distance of a flight is known before it is flown, so a sheet with a **Distance (NM)** column gets it filled in **when the bot reads
-the schedule** (every hour, and on a refresh). Nothing is asked of any pilot.
+The distance of a flight is known before it is flown, so a sheet with a **Distance (NM)** column gets it filled in, and a plainly wrong
+figure put right, **when the bot reads the schedule** (every hour, and on a refresh). Nothing is asked of any pilot. Distances are in
+**nautical miles** (1 nm is about 1.15 ordinary miles).
 
 - **How it is worked out.** The great-circle distance between the airports of the flight, in whole nautical miles, added up for a flight of
   several legs. The airports' positions are the ones the bot keeps for the late-departure warnings (OurAirports' public list), so no
@@ -825,21 +826,29 @@ the schedule** (every hour, and on a refresh). Nothing is asked of any pilot.
   every ten minutes, and again after twelve hours so new airports arrive. A flight still waiting for an airport (one the list does not have, or a
   read that failed) is tried again about eleven minutes later, up to three times, rather than at the next hourly read. It is the straight-line distance between the airports, not the distance a pilot ends up flying: FsHub's own
   record of a flown flight can be longer, and is not used here.
-- **Only empty cells.** A Distance cell with anything in it (a number you typed, a zero, a note, a stray space, a formula) is never changed. The sheet is
-  read afresh just before writing, each flight is found again by its route and date, and a cancelled flight is skipped. Values go in as numbers, in one request.
+- **Empty cells, and wrong figures.** An empty cell is filled in. A distance already in the cell is **overwritten** when it is more than
+  **15% and also more than 50 nm** away from the straight-line distance, such as the figure left behind on a row that was copied for another
+  route. Anything nearer is kept, so a planned route that is a little longer than the straight line stays as you typed it. The log says which
+  cells were corrected, what they held and what they hold now, and the sheet's own version history has the old figures too. A figure further out
+  than that is corrected again if somebody types it back.
+- **Never changed.** A zero, a note, a stray space, a formula (or what a formula elsewhere in the column fills in), and a cancelled flight's
+  cell. A figure is also only corrected where every airport of the route is written as a four-character code, as in `EGLL-KJFK`.
+- **How it writes.** The sheet is read afresh just before writing, each flight is found again by its route and date, and a figure is replaced only
+  while the cell still holds the one that was found to be wrong. Values go in as numbers, in one request.
 - **When it happens.** Only for a sheet that has the column, only where writing to the sheet is switched on for the panel (the **Sheet write-back** tab,
   needs the Google key), and in the background: it never holds up the refresh, and if anything goes wrong it is logged and tried again at the next
-  read. A flight whose airport the bot cannot find is left blank for later.
+  read. A flight whose airport the bot cannot find is left as it is for later.
 - **Cell formats.** What a number looks like is up to the cell's format: a Distance column copied from the Date column would show 392 as `1/26/1901`,
   one copied from a money column as `$392.00`. So before it writes, the bot looks at the format of the cells it is about to fill. A cell formatted as a date,
   a time, money, a percentage or in scientific notation is given a plain number format (`#,##0`), those cells only and nothing else about them (colours, fonts
   and borders are not touched); a cell with no format, a number format (plain, or like `0 "NM"`) or a text format is left exactly as it is. If the format
   cannot be changed, nothing is written. A distance somebody typed into a date-formatted cell is read as the number it stands for (`427` shows as `3/2/1901`).
   The bot does not reformat cells it does not write to, so the tidy fix is to format the whole Distance column as a number yourself (*Format, Number*).
-- **Older rows.** Only the flights the bot is showing (recent and coming ones) are filled; the sheet's history is left alone.
+- **Older rows.** Only the flights the bot is showing (recent and coming ones) are filled or corrected; the sheet's history is left alone.
 - **On the card.** A flight's card shows its distance in small type under the route, like `📏 2,991 nm` (`in all` for a flight of several legs). It is
-  the number in the sheet's Distance cell, so a distance a manager typed is the one shown; for a blank cell it is the one the bot works out from the airports
-  it already knows, so the card does not wait for the write to the sheet. A sheet with no Distance column shows no distance.
+  the number in the sheet's Distance cell, so a distance a manager typed is the one shown; for a blank cell, or a figure wrong by the rule above, it is
+  the one the bot works out from the airports it already knows, so the card does not wait for the write to the sheet (and is right even where writing
+  to the sheet is off). A sheet with no Distance column shows no distance.
 
 #### Flight numbers
 
@@ -1452,8 +1461,8 @@ Completed** box ticked when they press **Complete**, and a backup pilot's name i
 column; cleared again when their spot ends). It touches only those three cells of that flight's row, and
 re-reads the tab and finds the row by route and date before every write (where several rows have the same route and date, by the flight number,
 landing window and the name already on it, so re-sorting them is followed; where it can't tell which row is meant, it writes nothing and says so. Rows
-with the same route, date and window and no flight number can only be told apart by their place, so a *Flight Number* column is the sure way). The only other things it writes are *blank* cells:
-the **Distance (NM)** of a flight, if the sheet has that column (see [The Distance column](#the-distance-column)), and a *blank*
+with the same route, date and window and no flight number can only be told apart by their place, so a *Flight Number* column is the sure way). The other things it writes are
+the **Distance (NM)** of a flight, if the sheet has that column (into an empty cell, or over a plainly wrong figure: see [The Distance column](#the-distance-column)), and a *blank*
 **Profit Made** cell (and the pilot's pay in a blank or `$0` **Pilot Pay** cell beside it, and, where the airline switched on the **Landing safety** tab, what a hard landing took off it in an empty **Safety Deductions** cell), which only happens when an admin asks for exactly that and confirms it (see
 [Profit and loss from Aeroconomy](#profit-and-loss-from-aeroconomy-optional)), and the *blank* cells of the **Flight Number** column when
 the **Flight numbers** tab is on (see [Flight numbers from Aeroconomy](#flight-numbers-from-aeroconomy)). One more case changes the **Pilot** cell of a

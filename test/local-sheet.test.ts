@@ -126,7 +126,7 @@ describe('the number formats of a local sheet', () => {
   });
 
   it('has none until a file says so, which is how a cell that was never given a format looks', async () => {
-    assert.deepEqual(await sheet.columnNumberFormats(REF, 'x', 1, 2, 6), { sheetId: 0, types: new Map() });
+    assert.deepEqual(await sheet.columnNumberFormats(REF, 'x', 1, 2, 6), { sheetId: 0, types: new Map(), typed: new Set() });
   });
 
   it('reads the formats a person wrote into the file beside it, for just the cells asked about', async () => {
@@ -248,7 +248,8 @@ describe('the diagnostic build\'s loop: read the local copy, fill in the distanc
     'EGLL-EGKK,,11/12/2026,0600-2359z,,,A320,FALSE,FALSE', // row 2
     'EGLL-KJFK,,11/12/2026,0600-2359z,,,A320,FALSE,FALSE', // row 3
     'KJFK-KBOS,,11/12/2026,0600-2359z,,,A320,FALSE,FALSE', // row 4
-    'KBOS-EGLL,500,11/12/2026,0600-2359z,,,A320,FALSE,FALSE', // row 5: a distance somebody typed
+    'KBOS-EGLL,2900,11/12/2026,0600-2359z,,,A320,FALSE,FALSE', // row 5: a distance somebody typed, a little over the straight line
+    'EGKK-EGLL,1600,11/12/2026,0600-2359z,,,A320,FALSE,FALSE', // row 6: another route's distance left behind on a copied row
   ].join('\n');
   const LIST = ['id,ident,type,name,latitude_deg,longitude_deg,gps_code,icao_code', ...Object.entries(POS).map(([code, p], i) => `${i + 1},${code},large_airport,${p.name},${p.lat},${p.lon},${code},${code}`)].join('\n');
   const localFile = () => readFileSync(localSheetFile(dir, { id: h.store.getPanel(h.panel.id)!.sheetId!, gid: '77' }), 'utf8');
@@ -272,7 +273,7 @@ describe('the diagnostic build\'s loop: read the local copy, fill in the distanc
     await h.close();
   });
 
-  it('takes one copy from Google, fills in the blank distances into the local file, and leaves the one somebody typed', async () => {
+  it('takes one copy from Google, fills in the blank distances into the local file, corrects the wrong one, and leaves the one near enough', async () => {
     await refresher.refresh(panel());
     await settle(60);
     assert.equal(googleCalls.length, 1, 'Google was asked once, for the copy');
@@ -281,9 +282,11 @@ describe('the diagnostic build\'s loop: read the local copy, fill in the distanc
     assert.equal(rows[1]!.split(',')[1], String(Math.round(gcOf('EGLL', 'EGKK'))));
     assert.equal(rows[2]!.split(',')[1], String(Math.round(gcOf('EGLL', 'KJFK'))));
     assert.equal(rows[3]!.split(',')[1], String(Math.round(gcOf('KJFK', 'KBOS'))));
-    assert.equal(rows[4]!.split(',')[1], '500', 'the typed one is untouched');
+    assert.equal(rows[4]!.split(',')[1], '2900', 'the typed one is untouched');
+    assert.equal(rows[5]!.split(',')[1], String(Math.round(gcOf('EGKK', 'EGLL'))), 'the left-over one is put right');
     assert.equal(downloads, 1, 'the airport list was read once');
-    assert.match(seen.info.join('\n'), /Local sheet: wrote B2=\d+, B3=\d+, B4=\d+/);
+    assert.match(seen.info.join('\n'), /Local sheet: wrote B2=\d+, B3=\d+, B4=\d+, B6=\d+/);
+    assert.match(seen.info.join('\n'), /Corrected 1 wrong Distance cell in the airline's sheet: B6 \(was 1600, now \d+\)/);
   });
 
   it('reads the distances back on the next read, shows them on the flights, and has nothing more to write', async () => {
@@ -294,7 +297,8 @@ describe('the diagnostic build\'s loop: read the local copy, fill in the distanc
     await settle(60);
     const byKey = new Map(h.store.listJobs(h.panel.id).map((j) => [j.sourceKey, j]));
     assert.equal(byKey.get('EGLL-KJFK@2026-11-12')!.distanceNm, Math.round(gcOf('EGLL', 'KJFK')));
-    assert.equal(byKey.get('KBOS-EGLL@2026-11-12')!.distanceNm, 500);
+    assert.equal(byKey.get('KBOS-EGLL@2026-11-12')!.distanceNm, 2900);
+    assert.equal(byKey.get('EGKK-EGLL@2026-11-12')!.distanceNm, Math.round(gcOf('EGKK', 'EGLL')));
     assert.deepEqual(seen.info.filter((m) => m.startsWith('Local sheet: wrote')), [], 'nothing left to write');
     assert.equal(googleCalls.length, 1);
   });

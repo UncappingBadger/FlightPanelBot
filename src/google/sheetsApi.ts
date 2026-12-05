@@ -42,7 +42,7 @@ const quoteTab = (title: string) => `'${title.replace(/'/g, "''")}'`;
 export interface SheetsPort {
   tabTitle(ref: SheetRef): Promise<string>;
   readTab(ref: SheetRef, render?: 'FORMATTED_VALUE' | 'FORMULA'): Promise<{ title: string; values: string[][] }>;
-  columnNumberFormats(ref: SheetRef, title: string, col: number, firstRow: number, lastRow: number): Promise<{ sheetId: number; types: Map<number, string> }>;
+  columnNumberFormats(ref: SheetRef, title: string, col: number, firstRow: number, lastRow: number): Promise<{ sheetId: number; types: Map<number, string>; typed?: Set<number> }>;
   setNumberFormat(ref: SheetRef, sheetId: number, col: number, rows: number[], format: { type: string; pattern: string }): Promise<void>;
   update(ref: SheetRef, title: string, cells: Cell[]): Promise<void>;
   /** Forget anything kept about this tab (its name), so the next read asks again. Called when what was read did not match what was expected. */
@@ -156,11 +156,12 @@ export class SheetsApi implements SheetsPort {
 
   /**
    * What the cells of one column, from `firstRow` to `lastRow` (1 is the first row), were told to show a number as: row to format type
-   * (`NUMBER`, `DATE`, `CURRENCY`...). A cell that was never given a format is not listed. Also gives the tab's own number.
+   * (`NUMBER`, `DATE`, `CURRENCY`...). A cell that was never given a format is not listed. Also gives the tab's own number, and in `typed`
+   * the rows whose cell has a value of its own typed into it: not a formula, and not what a formula in another cell spreads into it.
    */
-  async columnNumberFormats(ref: SheetRef, title: string, col: number, firstRow: number, lastRow: number): Promise<{ sheetId: number; types: Map<number, string> }> {
+  async columnNumberFormats(ref: SheetRef, title: string, col: number, firstRow: number, lastRow: number): Promise<{ sheetId: number; types: Map<number, string>; typed: Set<number> }> {
     const range = `${quoteTab(title)}!${colLetter(col)}${firstRow}:${colLetter(col)}${lastRow}`;
-    const fields = 'sheets(properties.sheetId,data(startRow,rowData(values(userEnteredFormat.numberFormat))))';
+    const fields = 'sheets(properties.sheetId,data(startRow,rowData(values(userEnteredFormat.numberFormat,userEnteredValue))))';
     const data = await this.call('GET', `${BASE}/${ref.id}?ranges=${encodeURIComponent(range)}&fields=${encodeURIComponent(fields)}`);
     const sheet = Array.isArray(data?.sheets) ? data.sheets[0] : undefined;
     const sheetId = Number(sheet?.properties?.sheetId);
@@ -169,11 +170,14 @@ export class SheetsApi implements SheetsPort {
     const start = Number(grid?.startRow ?? 0);
     const rows: unknown[] = Array.isArray(grid?.rowData) ? grid.rowData : [];
     const types = new Map<number, string>();
+    const typed = new Set<number>();
     rows.forEach((r, i) => {
-      const type = (r as { values?: Array<{ userEnteredFormat?: { numberFormat?: { type?: unknown } } }> } | null)?.values?.[0]?.userEnteredFormat?.numberFormat?.type;
+      const cell = (r as { values?: Array<{ userEnteredFormat?: { numberFormat?: { type?: unknown } }; userEnteredValue?: { formulaValue?: unknown } }> } | null)?.values?.[0];
+      const type = cell?.userEnteredFormat?.numberFormat?.type;
       if (typeof type === 'string') types.set(start + i + 1, type);
+      if (cell?.userEnteredValue && cell.userEnteredValue.formulaValue === undefined) typed.add(start + i + 1);
     });
-    return { sheetId, types };
+    return { sheetId, types, typed };
   }
 
   /** Give these cells of one column a number format and nothing else (their colours, fonts and contents are left as they are). */

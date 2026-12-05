@@ -3,7 +3,7 @@ import type { FetchedJobs, SourceJob, SourceLeg } from '../jobs/types.js';
 import { DEBUG_BUILD, dbg } from '../util/debugBuild.js';
 import { silentLogger, type Logger } from '../util/log.js';
 import { greatCircleNm, type AirportDirectory } from './airports.js';
-import type { SheetWriteBack } from './writeback.js';
+import type { DistanceWrite, SheetWriteBack } from './writeback.js';
 
 /**
  * The **Distance (NM)** of a flight in an airline's schedule sheet. The distance of a flight is known before it is flown, so it is worked
@@ -12,11 +12,13 @@ import type { SheetWriteBack } from './writeback.js';
  *
  * Two things are done with it, for a sheet that has such a column:
  *
- * - `enrich`: a flight whose Distance cell is blank still has its distance, worked out from the airports the bot already knows, so the
- *   flight's card can show it at once. A distance the sheet gives is never replaced by this one.
- * - `run`: the blank cells are written into the sheet, in the background, where the panel's write-back is on. Only a cell with nothing in
- *   it is ever written (the sheet is read afresh when it is written, so a manager who typed a distance meanwhile is never overwritten).
- *   A flight whose airports are not in the list is left for the next read. Nothing here can fail a refresh: what goes wrong is logged.
+ * - `enrich`: a flight whose Distance cell is blank, or holds a distance that is plainly wrong (`isWrongDistance`), has the distance worked
+ *   out from the airports the bot already knows, so the flight's card can show it at once. Any other distance the sheet gives is kept.
+ * - `run`: those distances are written into the sheet, in the background, where the panel's write-back is on: into a cell with nothing in
+ *   it, and over a plainly wrong distance typed into one (a row copied for another route keeps the old figure). The sheet is read afresh
+ *   when it is written, so a manager who typed something meanwhile is never overwritten, and a formula, a note or a distance near enough to
+ *   the straight line is never touched. A flight whose airports are not in the list is left for the next read. Nothing here can fail a
+ *   refresh: what goes wrong is logged.
  */
 export interface DistanceFillDeps {
   /** Writes to the airline's sheet; null when the bot has no Google credentials. */
@@ -47,6 +49,23 @@ const defaultLater = (run: () => void, ms: number): void => {
 /** An airport code as the position tables have it. */
 const tidy = (code: string): string => code.trim().toUpperCase();
 
+/**
+ * A sheet's distance is taken to be wrong only when it is further from the straight-line distance than both of these: this many nautical
+ * miles, and this share of the straight-line distance. A planned route is normally a little longer than a straight line (and a short one by
+ * a good share, though by only a few miles), and that is not an error.
+ */
+export const WRONG_BY_NM = 50;
+export const WRONG_BY_SHARE = 0.15;
+export const isWrongDistance = (sheetNm: number, straightNm: number): boolean => Math.abs(sheetNm - straightNm) > Math.max(WRONG_BY_NM, straightNm * WRONG_BY_SHARE);
+
+const lacksDistance = (j: SourceJob): boolean => j.distanceNm === null || j.distanceNm === undefined;
+
+/**
+ * A flight whose own distance can be checked against its airports: not a cancelled one, and only where every airport is a four-character
+ * code. A three-letter code, as an airline may well write one (LHR), is not what the public list goes by, and could be some other field there.
+ */
+const checkable = (j: SourceJob): boolean => !lacksDistance(j) && !j.cancelled && j.legs.every((l) => tidy(l.dep).length === 4 && tidy(l.arr).length === 4);
+
 /** The distance of a flight, in whole nautical miles: its legs' great-circle distances added up. Null when an airport has no known position. */
 export function routeDistanceNm(legs: SourceLeg[], coords: ReadonlyMap<string, AirportCoord>): number | null {
   let total = 0;
@@ -72,22 +91,27 @@ export class DistanceFiller {
   }
 
   /**
-   * The flights of a schedule read from a sheet with a Distance column, each with its distance: the sheet's own, or else the one worked out
-   * from the airports the bot already knows. Other sources (and a sheet with no such column) are returned as they are.
+   * The flights of a schedule read from a sheet with a Distance column, each with its distance: the sheet's own, or else (where the sheet has
+   * none, or a plainly wrong one) the one worked out from the airports the bot already knows. Other sources (and a sheet with no such column)
+   * are returned as they are.
    */
   enrich(_panel: Panel, jobs: SourceJob[], fetched: FetchedJobs): SourceJob[] {
     if (fetched.blankDistances === undefined || !this.d.positions) return jobs;
-    const lacking = jobs.filter((j) => j.distanceNm === null || j.distanceNm === undefined);
-    if (lacking.length === 0) return jobs;
-    const coords = this.d.positions(airportsOf(lacking));
+    const looked = jobs.filter((j) => lacksDistance(j) || checkable(j));
+    if (looked.length === 0) return jobs;
+    const coords = this.d.positions(airportsOf(looked));
     let worked = 0;
+    let wrong = 0;
     const out = jobs.map((j) => {
-      if (j.distanceNm !== null && j.distanceNm !== undefined) return j;
+      const lacks = lacksDistance(j);
+      if (!lacks && !checkable(j)) return j;
       const nm = routeDistanceNm(j.legs, coords);
-      if (nm !== null) worked++;
-      return nm === null ? j : { ...j, distanceNm: nm };
+      if (nm === null || (!lacks && !isWrongDistance(j.distanceNm as number, nm))) return j;
+      if (lacks) worked++;
+      else wrong++;
+      return { ...j, distanceNm: nm };
     });
-    if (DEBUG_BUILD) dbg(this.log, `distances (for the cards): ${jobs.length - lacking.length} flight(s) have the sheet's own distance; of ${lacking.length} without one, ${worked} worked out from known airports and ${lacking.length - worked} still have none`);
+    if (DEBUG_BUILD) dbg(this.log, `distances (for the cards): ${worked} flight(s) without a distance and ${wrong} with a wrong one in the sheet were given the one worked out from known airports`);
     return out;
   }
 
@@ -100,31 +124,37 @@ export class DistanceFiller {
     }, RETRY_AFTER_MS);
   }
 
-  /** Work out and write the distances the schedule just read is missing. Returns how many cells were written; never throws. */
+  /** Work out and write the distances the schedule just read is missing or has plainly wrong. Returns how many cells were written; never throws. */
   async run(panel: Panel, fetched: FetchedJobs, attempt = 0): Promise<number> {
-    const blank = fetched.blankDistances ?? [];
-    if (DEBUG_BUILD) dbg(this.log, `distances: ${panel.airlineName}: the schedule has ${fetched.jobs.length} flight(s); ${fetched.blankDistances === undefined ? 'the sheet has no Distance column' : `${blank.length} have a blank Distance cell`}; sheet ${panel.sheetId ? 'linked' : 'not linked'}; write-back ${this.d.writeback?.enabledFor(panel) ? 'on' : 'off'}; attempt ${attempt}`);
-    if (blank.length === 0 || !panel.sheetId || !this.d.writeback?.enabledFor(panel)) return 0;
+    const blank = new Set(fetched.blankDistances ?? []);
+    const jobs = fetched.blankDistances === undefined ? [] : fetched.jobs.filter((j) => blank.has(j.key) || checkable(j));
+    if (DEBUG_BUILD) dbg(this.log, `distances: ${panel.airlineName}: the schedule has ${fetched.jobs.length} flight(s); ${fetched.blankDistances === undefined ? 'the sheet has no Distance column' : `${blank.size} have a blank Distance cell and ${jobs.length - blank.size} a distance to check`}; sheet ${panel.sheetId ? 'linked' : 'not linked'}; write-back ${this.d.writeback?.enabledFor(panel) ? 'on' : 'off'}; attempt ${attempt}`);
+    if (jobs.length === 0 || !panel.sheetId || !this.d.writeback?.enabledFor(panel)) return 0;
     if (this.running.has(panel.id)) {
       if (DEBUG_BUILD) dbg(this.log, 'distances: another fill of this panel is still going, so this one stands aside');
       return 0;
     }
     this.running.add(panel.id);
     try {
-      const wanted = new Set(blank);
-      const jobs = fetched.jobs.filter((j) => wanted.has(j.key));
       const coords = await this.d.airports.coords(airportsOf(jobs));
-      const plan: Array<{ sourceKey: string; nm: number }> = [];
+      const plan: DistanceWrite[] = [];
+      /** Blank cells whose flight cannot be worked out yet. */
+      let waiting = 0;
       for (const job of jobs) {
         const nm = routeDistanceNm(job.legs, coords);
-        if (nm !== null) plan.push({ sourceKey: job.key, nm });
+        if (blank.has(job.key)) {
+          if (nm === null) waiting++;
+          else plan.push({ sourceKey: job.key, nm });
+        } else if (nm !== null && isWrongDistance(job.distanceNm as number, nm)) {
+          plan.push({ sourceKey: job.key, nm, replaces: job.distanceNm as number });
+        }
       }
       if (DEBUG_BUILD) {
         const unknown = [...new Set(airportsOf(jobs).filter((c) => !coords.has(c)))];
-        dbg(this.log, `distances: ${plan.length} of ${jobs.length} flight(s) can be worked out now${unknown.length > 0 ? `; no position yet for ${unknown.length} airport(s): ${unknown.slice(0, 30).join(' ')}${unknown.length > 30 ? ' ...' : ''}` : ''}`);
+        dbg(this.log, `distances: ${plan.filter((p) => p.replaces === undefined).length} blank cell(s) to fill and ${plan.filter((p) => p.replaces !== undefined).length} wrong one(s) to correct${unknown.length > 0 ? `; no position yet for ${unknown.length} airport(s): ${unknown.slice(0, 30).join(' ')}${unknown.length > 30 ? ' ...' : ''}` : ''}`);
       }
       // Flights whose airports are still not known are tried again shortly, a few times (an airport that is not in the list at all gives up).
-      if (plan.length < jobs.length && attempt < MAX_RETRIES) this.tryAgainLater(panel, fetched, attempt + 1);
+      if (waiting > 0 && attempt < MAX_RETRIES) this.tryAgainLater(panel, fetched, attempt + 1);
       if (plan.length === 0) return 0;
       const written = (await this.d.writeback.fillDistances(panel, plan)).written;
       if (DEBUG_BUILD) dbg(this.log, `distances: ${written} cell(s) written of ${plan.length} planned`);
