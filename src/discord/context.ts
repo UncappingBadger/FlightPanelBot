@@ -77,6 +77,8 @@ export interface BotContext {
   payroll?: Payroll | null;
   /** Say something to the people who pay this panel's pilots (their menu channels, else the server's owner); true if anybody was told. Absent in tests that do not use it. */
   tellPayers?: (panel: Panel, text: string) => Promise<boolean>;
+  /** Say something to the people who are to be told when a pilot gives up one of this panel's flights (their channels, else the server's owner); true if anybody was told. Absent in tests that do not use it. */
+  tellCover?: (panel: Panel, text: string) => Promise<boolean>;
   /** Who a report to this panel's managers reaches, and whether the roles could be looked up; absent in tests that do not use it. */
   managerCheck?: (panel: Panel) => Promise<ManagerCheck>;
   /** Watches for signs that the bot is also running somewhere else; absent in tests that do not use it. */

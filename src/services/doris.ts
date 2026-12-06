@@ -116,6 +116,19 @@ export const DORIS_LINES: readonly string[] = [
   'The emergency exits are here, here and here. There is no exit from me.',
   "I don't need the PA system. I have a voice, a stick and tremendous lungs for my age.",
   'Being on time matters far less than being polite to me. Far, far less.',
+
+  // the MD-11 that left Denver the long way (kept at the end, so the saved shuffle order of the older lines stays as it was)
+  "I'm told an MD-11 needed a mile of runway, a field and a farmer's goodwill to get airborne. In my day we called that 'a long taxi'. Gerald calls it 'a warning'.",
+  "A freighter flew for a few seconds out of Denver and then parked beside a crop duster. I've seen shorter flights, dears. Mostly pilots leaving my galley.",
+  'The Boss was called away from a Helsinki layover to apologise to a farmer. Kevin and I watched it all on his screen, with biscuits. It was the best afternoon of the year.',
+  "Kevin says the MD-11 did not overrun, it 'explored'. I said I'd explore him with Gerald. We have agreed to call it 'an enthusiastic departure'.",
+  "To the crew who borrowed a farmer's pickup to fetch a power unit: I have a stick, a handbag and sixty years of getting things started. Next time ask me, dears. His truck did not have a biscuit tin.",
+  'Seventy-six thousand pounds of cargo went for a mile of rough ride and did not complain once. The perfect passengers. Pilots, take note.',
+  'A crop duster and an MD-11 shared a field this week, and the crop duster looked the more relaxed. It had arrived on purpose. Gerald approves.',
+  'Pilots of {airline}: if you find yourself a mile past the end of the runway with a farmer waving, he is not saying hello. I know, because I send the same wave from my galley.',
+  "They tell me 'full yeet' is what pilots say at the start of a very long runway. At my age we say 'oh dear'. It's more polite, and it covers the second mile as well.",
+  "I've baked a thank-you cake for the farmer who lent his field and his pickup to {airline} this week. Management is not getting any. Management is getting the very long form about his field.",
+  'Maintenance has to check an MD-11 after it was driven a mile past the runway. Lovely aeroplane. It had the look of a pilot who has just met me.',
 ];
 
 /** Her first post, so everyone knows who has joined the crew. */

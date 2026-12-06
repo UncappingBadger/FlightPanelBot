@@ -132,6 +132,17 @@ export const NOTES: readonly string[] = [
   'Aeroconomy says {airline} is worth a fortune. I say it is worth exactly one shirt and a broken coffee machine.',
   'A fun aviation fact: the safest part of any flight is the schedule. I would like to credit myself. Nobody else will.',
   "Our flights are on time, Boss. They're simply running on a different time zone. I like to call it 'later'.",
+
+  // the MD-11 that left Denver the long way (kept at the end, so the saved shuffle order of the older notes stays as it was)
+  "An MD-11 used the whole runway at Denver, then a mile of grass beyond it, took off for a moment, and 'landed' beside a crop duster. For the record, the schedule said 'depart from the runway'. The field was never on it.",
+  "Boss, you were pulled off your 777 in Helsinki to apologise to a farmer in Colorado. I schedule your whole week and I could not have planned that. I'd like it in the minutes as 'Boss: also does crop dusters'.",
+  "I'm told the MD-11 needed a mile of runway, a field and a stranger's goodwill to get going. Most relatable thing I've heard all week. I need about the same to get out of my chair.",
+  "A pilot borrowed the farmer's pickup to fetch a ground power unit from Denver. I've filed it as 'fleet support vehicle'. Our logistics have never been so rural, and I've never been prouder.",
+  'Seventy-six thousand pounds of freight, one MD-11, and a runway it treated as a recommendation. The cargo got to Chicago. The crop duster is still processing what it saw.',
+  "The MD-11 now needs a maintenance check in Chicago after a mile of enthusiastic acceleration past the runway. I've booked the hangar. The log entry reads 'driven very fast, on a field'. Engineering asked me to rephrase it. I didn't.",
+  "Apparently the flight plan to Chicago was entered in a farmer's field and the pilot called the departure a 'full yeet'. I've filed it in the glossary next to 'direct', under 'things that are not flight plans but work anyway'.",
+  'If an MD-11 can use a runway, a field and a farmer\'s goodwill to get airborne, I can survive one more review. Please file this under "precedent".',
+  'The MD-11 was airborne for a few seconds out of Denver, landed on a farm, then flew to Chicago. Two take-offs, two landings, one of each on purpose. I am counting it as efficiency.',
 ];
 
 /** The note sent the very first time, so the person knows who it is from and how to make it stop. */

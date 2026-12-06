@@ -339,6 +339,23 @@ export interface SheetRetry {
   createdAt: number;
 }
 
+/** A flight a pilot gave up, whose managers are still to be told (see services/cover.ts). */
+export interface CoverWatch {
+  jobId: number;
+  panelId: number;
+  /** When the managers are to be told, if the flight still has nobody. */
+  dueAt: number;
+  gaveUpAt: number;
+  /** The last pilot to give a leg of it up. */
+  discordId: string;
+  /** The legs given up (all of them, when more than one pilot or one press was involved). */
+  legNos: number[];
+  /** The names the bot had written in the sheet for those who gave them up. */
+  sheetNames: string[];
+  /** The backup pilot who was told it was open again; null when it had none. */
+  backupId: string | null;
+}
+
 export interface Holder {
   discordId: string;
   username: string;
@@ -1111,6 +1128,66 @@ export class Store {
 
   deleteSheetRetry(id: number): void {
     this.run('DELETE FROM sheet_retries WHERE id = ?', id);
+  }
+
+  /* ------------------------------------------------------------------ flights given up, whose managers are to be told */
+
+  private toCoverWatch(r: Row): CoverWatch {
+    const list = <T>(text: string): T[] => {
+      try {
+        const v: unknown = JSON.parse(text);
+        return Array.isArray(v) ? (v as T[]) : [];
+      } catch {
+        return [];
+      }
+    };
+    return {
+      jobId: n(r.job_id),
+      panelId: n(r.panel_id),
+      dueAt: n(r.due_at),
+      gaveUpAt: n(r.gave_up_at),
+      discordId: s(r.discord_id),
+      legNos: list<number>(s(r.legs)).filter((x) => Number.isInteger(x)),
+      sheetNames: list<string>(s(r.names)).filter((x) => typeof x === 'string'),
+      backupId: sn(r.backup_id),
+    };
+  }
+
+  /**
+   * Keep a flight a pilot gave up, to tell its managers. A flight already waiting keeps the legs and names it had, with these added; the time, the
+   * pilot and the backup are the latest's (what the flight is now, not what it was a moment ago).
+   */
+  saveCoverWatch(w: CoverWatch): void {
+    const before = this.getCoverWatch(w.jobId);
+    const legs = [...new Set([...(before?.legNos ?? []), ...w.legNos])].sort((a, b) => a - b);
+    const names = [...new Set([...(before?.sheetNames ?? []), ...w.sheetNames])];
+    this.run(
+      `INSERT INTO cover_watches(job_id, panel_id, due_at, gave_up_at, discord_id, legs, names, backup_id) VALUES (?,?,?,?,?,?,?,?)
+       ON CONFLICT(job_id) DO UPDATE SET panel_id = excluded.panel_id, due_at = excluded.due_at, gave_up_at = excluded.gave_up_at, discord_id = excluded.discord_id,
+         legs = excluded.legs, names = excluded.names, backup_id = excluded.backup_id`,
+      w.jobId,
+      w.panelId,
+      w.dueAt,
+      w.gaveUpAt,
+      w.discordId,
+      JSON.stringify(legs),
+      JSON.stringify(names),
+      w.backupId,
+    );
+  }
+
+  getCoverWatch(jobId: number): CoverWatch | null {
+    const r = this.get('SELECT * FROM cover_watches WHERE job_id = ?', jobId);
+    return r ? this.toCoverWatch(r) : null;
+  }
+
+  /** The flights whose managers are due to be told, oldest first. */
+  listDueCoverWatches(now: number): CoverWatch[] {
+    return this.all('SELECT * FROM cover_watches WHERE due_at <= ? ORDER BY due_at, job_id', now).map((r) => this.toCoverWatch(r));
+  }
+
+  deleteCoverWatch(jobId: number): void {
+    this.run('DELETE FROM cover_watches WHERE job_id = ?', jobId);
   }
 
   setLegSheetHolder(jobId: number, legNo: number, sheetHolder: string | null): void {

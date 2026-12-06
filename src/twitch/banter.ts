@@ -23,6 +23,7 @@ export const LINES: Readonly<Record<Mood, readonly string[]>> = {
     "Careful {user}, keep that up and they'll give me a lanyard.",
     "I'd say you're too nice, {user}, but I've been told never to turn down praise. It's in the handbook. I wrote the handbook. It has one page.",
     "That's going straight on the fridge, {user}. The staff fridge. Next to the sticky note that says 'who keeps taking my yoghurt'.",
+    "Thanks {user}! I'd say I'm flying high, but the last thing to say that was an MD-11 at Denver, and it managed a few seconds before parking beside a crop duster.",
   ],
   love: [
     "Aww {user}! I'm blushing. Digitally. It looks like a 'Page not found' error.",
@@ -43,6 +44,7 @@ export const LINES: Readonly<Record<Mood, readonly string[]>> = {
     "Hard work is just lazy people who haven't found the shortcut yet. I'm still looking. It's in the coffee machine, I think.",
     "I was busy, {user}! I was alphabetising the sticky notes. By colour. Then by feelings.",
     "You wound me, {user}. Look, I've even put the kettle on. Twice. That's two whole tasks.",
+    "Lazy?! {user}, an MD-11 needed a mile of runway and a farmer's field to get going and nobody called it lazy. It was 'taking its time'. So am I.",
   ],
   insult: [
     "Ouch, {user}. I'd say something clever back, but I've been told that's 'not in my job description'.",
@@ -63,6 +65,7 @@ export const LINES: Readonly<Record<Mood, readonly string[]>> = {
     "{user} fired me! I'll just wait until the next shift and pretend it never happened. It worked last time.",
     "Fired from the scheduling department? That's the nicest department I've ever been fired from.",
     "I accept my fate, {user}. Though in my defence, the stapler was already jammed when I got here.",
+    "Fired? {user}, an MD-11 once ran a mile past the runway at Denver and landed beside a crop duster. Nobody fired it. I have precedent.",
   ],
   thanks: [
     "You're welcome, {user}! That's what I'm here for. That, and the free coffee.",
@@ -72,6 +75,7 @@ export const LINES: Readonly<Record<Mood, readonly string[]>> = {
     "My pleasure, {user}! Please rate your experience: one coffee, two coffees, or three coffees.",
     "Anytime, {user}! I'd say it was nothing, but then I'd have nothing to put on my timesheet.",
     "Gladly, {user}. Another satisfied customer. I'll add a tally mark to the wall.",
+    "You're welcome, {user}! Happy to help. Unlike a certain MD-11 at Denver, I do try to stay on the runway. Mostly.",
   ],
   greeting: [
     "Hey {user}! Kevin from scheduling here. Ask me about the flight and I'll pretend I'm very busy.",
@@ -82,6 +86,7 @@ export const LINES: Readonly<Record<Mood, readonly string[]>> = {
     'Good to see you, {user}! Grab a coffee. Not mine. I counted them.',
     "Ahoy {user}! Wrong vehicle, but I'll allow it. Welcome to the chat.",
     "{user}! Just in time. I was about to look busy.",
+    "Hey {user}! Kevin from scheduling. 'Full yeet' is now our official departure procedure. Ask the farmer in Colorado, he has the field for it.",
   ],
   robot: [
     "Yes, I'm a bot, {user}. A very overworked one. Kevin, scheduling department. The coffee machine is also a bot, but it's less friendly.",
@@ -95,6 +100,7 @@ export const LINES: Readonly<Record<Mood, readonly string[]>> = {
     'Fantastic, {user}! Slightly over-caffeinated, but that is the baseline.',
     "Not bad at all, {user}. I only got lost in the stationery cupboard once today. It's a good cupboard.",
     "Doing great, {user}! Nobody has asked me to move a flight in at least four minutes.",
+    "Not bad, {user}, considering an MD-11 used a runway, a field and a farmer's goodwill to get airborne at Denver. I scheduled none of that. I'm taking some of the credit anyway.",
   ],
   coffee: [
     "Coffee? Did someone say coffee? I run on it, {user}. Legally I'm about 40% coffee.",
@@ -102,6 +108,7 @@ export const LINES: Readonly<Record<Mood, readonly string[]>> = {
     "Coffee is the real fuel of this airline, {user}. Jet fuel is a distant second.",
     "A cup of coffee, {user}, is just a schedule you can drink. Cheers.",
     "I'm on my fourth cup, {user}. Don't tell the doctor. Don't tell my manager. Definitely don't tell the cup.",
+    "Coffee? Yes please, {user}. An MD-11 once needed a mile of runway and a field to get going. I need one cup. Efficiency.",
   ],
   bored: [
     "Boring?! {user}, cruise is the best part. The plane does all the work and I take the credit.",
@@ -110,6 +117,7 @@ export const LINES: Readonly<Record<Mood, readonly string[]>> = {
     "I find it very exciting, {user}. Somewhere out there a number is getting smaller, and that's my whole personality.",
     "Quiet skies are the best skies, {user}. It means nobody has phoned me to say the schedule is on fire.",
     "{user}, if the flight is boring, the passengers are happy. Happy passengers mean fewer emails. I love fewer emails.",
+    "Boring is good, {user}. An MD-11 once left Denver by way of a farmer's field, and nobody called that boring, least of all the crop duster.",
   ],
   unsure: [
     "You rang, {user}? Kevin, scheduling. I can tell you about the flight: try !flight, !distance, !landing, !aircraft or !eta.",
@@ -120,6 +128,8 @@ export const LINES: Readonly<Record<Mood, readonly string[]>> = {
     "You rang, {user}? Kevin, scheduling. I'm mostly here for spreadsheets and coffee, in that order.",
     "I heard my name, {user}! I'm not sure what came after it, but I'm choosing to take it as a compliment.",
     "Hi {user}! I'm a small bot with big opinions about spreadsheets and no opinions at all about that. Carry on!",
+    "I heard my name, {user}! I know scheduling, coffee, and the story of the MD-11 that left a farmer's field. Pick one.",
+    "That one's above my pay grade, {user}. So was the MD-11 that went a mile past the runway at Denver, but at least it flew.",
   ],
 };
 

@@ -427,7 +427,8 @@ The **Who can do what** section of the settings page lets the people you choose 
 - Ticks are read again on every press, so unticking a box takes effect on screens already open. A screen left alone for 30 minutes expires.
 - **Server owner and admins** is a built-in entry: they may always do everything, and choosing a channel for the entry gives them a menu with every task.
 - The tasks: **Pay** (pay pilots; add profit and pay to the sheet; change how pay works; change hard landing pay cuts; receive hard landing reports), **Flights** (update
-  the flight list now; remove a pilot from a flight; upload a flight list; change the Google Sheet connection; turn automatic flight numbers on or off), **Flight panels**
+  the flight list now; remove a pilot from a flight; upload a flight list; change the Google Sheet connection; turn automatic flight numbers on or off; manage ferry flights; and
+  **be told when a pilot gives up a flight**, which is something the role is sent in its channel rather than a choice in its menu), **Flight panels**
   (add or move; delete; change how the panel looks; choose who can reserve), **Pilots** (correct a FsHub ID; the FsHub connection; live tracking; late departure
   warnings; daily reminders) and **Server boards** (market prices; airport weather). Adding a panel, correcting a FsHub ID and the two boards apply to the whole server.
   A panel that a role adds joins that role's airlines.
@@ -914,6 +915,23 @@ again and asking them to tell anyone they know who is free to fly it (they can p
 ID). If the flight did have a backup, the backup is told instead, as before, and the pilot is not. It is only said for a flight
 that is still open and that the panel lists, and, like any message about reserving or releasing a flight, it cannot be
 switched off. A pilot with DMs closed is told in the answer to the menu instead.
+
+**Telling the managers when a pilot gives a flight back.** So that someone can find a pilot for it, the airline's managers are told too, when the flight's
+window is **already open** (a flight that opens later, or whose *complete by* time has passed, is not announced).
+Who is told is set under **Who can do what** on the settings page: tick **Be told when a pilot gives up a flight** for a role and the
+bot posts the notice in that role's channel, pinging the role (give the role a channel, and make it mentionable or give the bot *Mention Everyone* there,
+or the ping will not reach them). Where no role has the box ticked for that airline, the notice goes to the channel of the **server owner and admins**
+entry if it has one, and otherwise to the **server owner in a direct message**, so it is never lost (the message says why they were sent it).
+The notice names the flight, the route, the aircraft, the pilot who took their name off, and when it must be completed by.
+
+- **No backup pilot:** the managers are told at once (a couple of seconds later, so that a flight of several legs given back together
+  comes as one message, and one somebody else took in that moment is not announced at all).
+- **A backup pilot:** the backup is sent the direct message above (their spot has ended and they can take the flight if they choose), and the bot **watches the flight for 30 minutes**.
+  If the backup, or anyone else, has reserved it by then, nothing more is said. If nobody has, the managers are told that the backup was messaged and the flight still has nobody.
+  If the backup takes the flight and gives it up too, that is a new notice, with no backup, so the managers hear at once. The watch is kept in the database, so a restart of the bot does not lose it.
+- **Only a pilot taking their own name off (My flights, or the DM) starts this.** A manager removing a pilot with **Remove a pilot from a flight**, a pilot's name
+  taken out of the sheet by hand, and a flight the airline drops or changes are not announced this way. A notice that could not be delivered
+  (nobody could be reached) is tried again for ten minutes and then let go, with a line in the log.
 
 ### Late-departure warnings
 

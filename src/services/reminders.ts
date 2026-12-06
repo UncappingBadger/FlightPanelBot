@@ -44,7 +44,8 @@ export function openLegsOf(view: JobView): number[] {
 /**
  * Once a day, at midnight UTC, lists the flights that start that day and still have no pilot, in a single message per panel,
  * whenever each of them opens and however far off it was a moment ago. Nothing else is posted for them that day: a flight
- * that loses its pilot later is not announced (the pilot who gave it back is asked to spread the word instead, in a DM).
+ * that loses its pilot later is not announced here (the pilot who gave it back is asked to spread the word instead, in a DM, and the
+ * airline's managers are told by `CoverService`).
  * Knows nothing about Discord: `deliver` does the posting.
  *
  * Which day a flight belongs to is the UTC day its window opens (its deadline, for a flight with no start). The day a panel was last

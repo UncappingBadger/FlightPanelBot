@@ -23,11 +23,29 @@ export interface BackupNotice {
   sheetName?: string;
 }
 
+/**
+ * A pilot took their own name off a flight they had reserved (the Release menu), so some of its legs have nobody. Not sent when an admin
+ * released them, when the reservation was only just made and is being taken back, or when the flight itself changed or went.
+ */
+export interface GaveUpNotice {
+  panelId: number;
+  jobId: number;
+  jobCode: string;
+  /** Who gave it up. */
+  discordId: string;
+  legNos: number[];
+  /** The names the bot had written in the airline's sheet for them: still showing there for a moment, and not someone else flying the flight. */
+  sheetNames: string[];
+  /** The backup pilot who was told the flight was open again (their spot ended with it); null when the flight had none, or still has one. */
+  backupId: string | null;
+}
+
 export type JobEvent =
   /** Something on a panel changed, so its message needs redrawing. */
   | { type: 'changed'; panelId: number }
   | { type: 'released'; notice: ReleasedNotice }
-  | { type: 'backup-ended'; notice: BackupNotice };
+  | { type: 'backup-ended'; notice: BackupNotice }
+  | { type: 'gave-up'; notice: GaveUpNotice };
 
 export type JobListener = (event: JobEvent) => void | Promise<void>;
 

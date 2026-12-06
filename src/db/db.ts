@@ -872,6 +872,22 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX ferry_flights_panel ON ferry_flights(panel_id, status);
   `,
+  // v51: a flight a pilot gave up, waiting for the airline's managers to be told (services/cover.ts): a moment after, or, when a backup pilot was told
+  // first, half an hour after, and then only if it still has nobody.
+  `
+  CREATE TABLE cover_watches (
+    job_id     INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+    panel_id   INTEGER NOT NULL REFERENCES panels(id) ON DELETE CASCADE,
+    due_at     INTEGER NOT NULL,
+    gave_up_at INTEGER NOT NULL,
+    -- The last pilot to give a leg of it up, and the legs and sheet names given up since the managers were last told.
+    discord_id TEXT NOT NULL,
+    legs       TEXT NOT NULL,
+    names      TEXT NOT NULL,
+    -- The backup pilot who was told it was open again, if there was one.
+    backup_id  TEXT
+  );
+  `,
 ];
 
 export function openDatabase(path: string): DatabaseSync {

@@ -182,6 +182,8 @@ export class Notifier {
       this.panels.schedule(event.panelId);
       return;
     }
+    // Told to the airline's managers by the cover service, not to anyone from here.
+    if (event.type === 'gave-up') return;
     if (event.type === 'backup-ended') {
       // A backup whose flight has nobody flying it any more (or is gone) is told, so they can take it themselves if they want it.
       const b = event.notice;

@@ -2,6 +2,7 @@ import { silentLogger, type Logger } from '../util/log.js';
 import type { JobService } from './jobs.js';
 import type { SourceRefresher } from './refresh.js';
 import type { ReminderService } from './reminders.js';
+import type { CoverService } from './cover.js';
 
 export interface SchedulerOptions {
   /** How often the loop wakes up (ms). */
@@ -9,6 +10,8 @@ export interface SchedulerOptions {
   logger?: Logger;
   /** Announces flights that still have no pilot a day before they start. */
   reminders?: Pick<ReminderService, 'run'>;
+  /** Tells an airline's managers about the flights pilots gave up that still have nobody, when it is time. */
+  cover?: Pick<CoverService, 'run'>;
   /** Redraws the servers' AeroDAQ market boards when they are due. */
   markets?: { run(): Promise<void> };
   /**
@@ -60,6 +63,7 @@ export class Scheduler {
   private readonly tickMs: number;
   private readonly log: Logger;
   private readonly reminders: SchedulerOptions['reminders'];
+  private readonly cover: SchedulerOptions['cover'];
   private readonly markets: SchedulerOptions['markets'];
   private readonly weather: SchedulerOptions['weather'];
   private weatherRun: Promise<unknown> = Promise.resolve();
@@ -93,6 +97,7 @@ export class Scheduler {
     this.tickMs = opts.tickMs ?? 60_000;
     this.log = opts.logger ?? silentLogger;
     this.reminders = opts.reminders;
+    this.cover = opts.cover;
     this.markets = opts.markets;
     this.weather = opts.weather;
     this.banking = opts.banking;
@@ -206,6 +211,9 @@ export class Scheduler {
       if (this.stopped) return;
       // ...then, at midnight UTC, list the day's flights that still have nobody (a failure in one cannot block the other).
       await this.reminders?.run().catch(quiet('Pilot reminders failed'));
+      if (this.stopped) return;
+      // The flights pilots gave up that nobody has taken: their managers are told when the time is up.
+      await this.cover?.run().catch(quiet('Telling the managers about flights given up failed'));
       if (this.stopped) return;
       // And keep any AeroDAQ market boards fresh.
       await this.markets?.run().catch(quiet('Market boards failed'));

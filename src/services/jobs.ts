@@ -849,10 +849,13 @@ export class JobService {
 
   /**
    * Give legs back. With `legNos` omitted, releases everything the person holds on that job. Returns the legs freed. `undo` takes back a
-   * reservation just made that the sheet turned down, whatever has become of the flight meanwhile.
+   * reservation just made that the sheet turned down, whatever has become of the flight meanwhile. Giving legs back (not undoing) also
+   * announces that the pilot gave the flight up (`gave-up`), for the managers to be told.
    */
   release(jobId: number, discordId: string, legNos?: number[], undo = false): number[] {
     const ended: BackupNotice[] = [];
+    /** The names the bot had written in the sheet for the legs that were given back. */
+    const sheetNames: string[] = [];
     const freed = this.store.tx(() => {
       const view = this.store.getJobView(jobId);
       // Only a flight still to be flown can be given back: one completed, closed or cancelled is the record of who had it, and a
@@ -868,13 +871,15 @@ export class JobService {
         }
       }
       if (out.length > 0 && view.job.status === 'open') this.endBackup(jobId, 'freed', ended, written);
+      sheetNames.push(...written);
       return out;
     });
-    if (freed.length > 0) {
-      const job = this.store.getJob(jobId);
-      if (job) this.events.emit({ type: 'changed', panelId: job.panelId });
-    }
+    const job = freed.length > 0 ? this.store.getJob(jobId) : null;
+    if (job) this.events.emit({ type: 'changed', panelId: job.panelId });
     for (const notice of ended) this.events.emit({ type: 'backup-ended', notice });
+    if (job && !undo) {
+      this.events.emit({ type: 'gave-up', notice: { panelId: job.panelId, jobId, jobCode: job.code, discordId, legNos: freed, sheetNames, backupId: ended[0]?.discordId ?? null } });
+    }
     return freed;
   }
 

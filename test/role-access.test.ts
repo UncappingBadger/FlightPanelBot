@@ -87,9 +87,9 @@ describe('who may do what', () => {
     assert.deepEqual(h.store.getRoleAccess(role.id)!.panelIds, []);
   });
 
-  it('has 22 tasks, one of which (receiving reports) is not something chosen from a menu', () => {
-    assert.equal(TASKS.length, 22);
-    assert.deepEqual(TASKS.filter((t) => !t.menu).map((t) => t.id), ['reports']);
+  it('has 23 tasks, two of which (receiving reports, and being told of a flight a pilot gave up) are not something chosen from a menu', () => {
+    assert.equal(TASKS.length, 23);
+    assert.deepEqual(TASKS.filter((t) => !t.menu).map((t) => t.id), ['reports', 'cover']);
   });
 });
 
@@ -131,7 +131,7 @@ describe('the settings page and the posted menu', () => {
     const view = await console_.view(GUILD);
     assert.deepEqual(view.entries.map((e) => [e.name, e.owner, e.id]), [['Server owner and admins', true, null]]);
     assert.deepEqual(view.roles, [{ id: ROLE, name: 'Dispatcher' }], 'not @everyone, not a bot role');
-    assert.equal(view.tasks.length, 22);
+    assert.equal(view.tasks.length, 23);
     assert.deepEqual(view.airlines, [{ id: h.panel.id, name: 'Test Air' }]);
   });
 

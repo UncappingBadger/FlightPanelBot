@@ -63,6 +63,8 @@ import { FlightEtas } from './services/flightEtas.js';
 import { LiveTracker } from './services/liveTracker.js';
 import { DEBUG_SHEET_INTERVAL_MS, SourceRefresher } from './services/refresh.js';
 import { ReminderService } from './services/reminders.js';
+import { CoverService } from './services/cover.js';
+import { tellCoverTeam } from './discord/coverNotice.js';
 import { Scheduler } from './services/scheduler.js';
 import { SheetWriteBack } from './services/writeback.js';
 import { SheetRetries } from './services/sheetRetries.js';
@@ -181,6 +183,8 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   const weather = new WeatherBoardService(store, metar, log);
   // A flight with no pilot a day before it starts is announced in the panel's channel.
   const reminders = new ReminderService(store, jobs, async (panel, due) => (await panels.remind(panel, due)) === 'sent', { logger: log });
+  // A pilot who takes their name off a flight that is open to be flown: the airline's managers are told, at once, or when its backup pilot has had half an hour.
+  const cover = new CoverService({ store, jobs, tell: async (panel, text) => (await ctx.tellCover?.(panel, text)) === true, logger: log });
   // Optional: with a FsHub token, typed pilot IDs are checked, and a panel linked to its airline's FsHub roster
   // learns who is who by itself. Nothing is asked of FsHub without one.
   const fshub = config.fshubToken ? new FsHubClient({ token: config.fshubToken, logger: log, userAgent: `FlightPanelBot/${process.env.FPB_VERSION ?? 'dev'}` }) : null;
@@ -346,6 +350,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     ...(TEST_BUILD ? { tickMs: 2_000 } : {}),
     ...(payroll ? { payroll: timed('daily pay list', { run: async () => void (await payrollDaily?.run()) }) } : {}),
     reminders: timed('midnight list', reminders),
+    cover: timed('flights given up', cover),
     markets: timed('market boards', market),
     weather: timed('weather boards', weather),
     banking: timed('payment messages', banking),
@@ -395,9 +400,13 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   notifier = new Notifier(client, panels, log);
   notifier.subscribe(events);
   events.subscribe(backupSheetCleaner({ store, writeback, logger: log, retries: sheetRetries }));
+  events.subscribe((e) => {
+    if (e.type === 'gave-up') cover.record(e.notice);
+  });
   const secondCopy = new SecondCopyWatch(appNow, log, () => opts.onWarning?.());
   ctx.secondCopy = secondCopy;
   ctx.tellPayers = (panel, text) => tellPayers(store, client, log, panel, text);
+  ctx.tellCover = (panel, text) => tellCoverTeam(store, client, log, panel, text);
   registerInteractionRouter(client, ctx);
   if (payroll) payrollDaily = new PayrollDaily(ctx, client);
 

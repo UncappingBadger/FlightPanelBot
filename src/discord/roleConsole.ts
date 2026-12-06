@@ -129,9 +129,12 @@ export class RoleConsole {
       const sees = (channel as unknown as { permissionsFor?(r: string): { has(p: bigint): boolean } | null }).permissionsFor?.(req.roleId as string);
       if (sees && !sees.has(PermissionFlagsBits.ViewChannel)) warnings.push(`Members of ${roleName} can't see #${channel.name}. Give the role access to that channel in Discord.`);
       if (saved.tasks.every((t) => t === 'reports')) warnings.push('No menu is posted for this role, because receiving reports is all it does.');
-      else if (saved.tasks.every((t) => taskOf(t)?.menu === false)) warnings.push('No menu is posted for this role: it only receives things (reports, or ferry flights to approve).');
+      else if (saved.tasks.every((t) => taskOf(t)?.menu === false)) warnings.push('No menu is posted for this role: it only receives things (reports, or flights pilots gave up).');
       if (saved.tasks.includes('pay') && !guild.roles.cache.get(req.roleId as string)?.mentionable && !(await this.canMentionAnyone(guild, channel))) {
         warnings.push(`The daily pay notice may not ping ${roleName}. In Discord, make the role mentionable, or give me "Mention Everyone" in #${channel.name}.`);
+      }
+      if (saved.tasks.includes('cover') && !guild.roles.cache.get(req.roleId as string)?.mentionable && !(await this.canMentionAnyone(guild, channel))) {
+        warnings.push(`The notice that a pilot gave up a flight may not ping ${roleName}. In Discord, make the role mentionable, or give me "Mention Everyone" in #${channel.name}.`);
       }
       if (saved.tasks.includes('reports')) warnings.push('To send reports to the members of a role, "Server Members Intent" has to be on for the bot (Discord Developer Portal, Bot). Without it, reports go to the server owner.');
     }
