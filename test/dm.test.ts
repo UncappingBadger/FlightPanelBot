@@ -566,7 +566,7 @@ describe('the FsHub pilot ID', () => {
       await askByMessage();
       assert.equal(h.store.getSession(alice.id, h.clock.now)!.step, 'await_pilot');
       assert.match(alice.lastText, /what is your FsHub pilot ID/);
-      assert.match(alice.lastText, /fshub\.io\/pilot\/\*\*1234\*\*\/overview/, 'says where the number is');
+      assert.match(alice.lastText, /fshub\.io\/pilot\/\*\*1234\*\*\/profile/, 'says where the number is');
       assert.match(alice.lastText, /match you to the airline's roster/);
       assert.match(alice.lastText, /don't check it with FsHub, so I'll ask you to double-check it/, 'honest that it is not verified');
       assert.match(alice.lastText, /`fshub <your ID>`/, 'says how to change it later');
@@ -605,7 +605,7 @@ describe('the FsHub pilot ID', () => {
       await askByMessage();
       await say(alice, '4821');
       assert.equal(h.store.getPilotId(alice.id), null, 'nothing is saved before the yes');
-      assert.match(alice.lastText, /please double-check it yourself[\s\S]*fshub\.io\/pilot\/4821\/overview[\s\S]*Is that your FsHub ID\?/);
+      assert.match(alice.lastText, /please double-check it yourself[\s\S]*fshub\.io\/pilot\/4821\/profile[\s\S]*Is that your FsHub ID\?/);
       assert.deepEqual(buttons(), ['pilot:yes:4821', 'pilot:no:4821']);
 
       await say(alice, 'yes');

@@ -62,7 +62,7 @@ describe('checking a pilot ID with FsHub', () => {
     await askByMessage();
     await say(alice, '4821');
     assert.match(alice.lastText, /^FsHub says pilot \*\*4821\*\* is \*\*Ann Pilot\*\* \(base EGLL, GB\)\./);
-    assert.match(alice.lastText, /fshub\.io\/pilot\/4821\/overview[\s\S]*\*\*Is that you\?\*\*/);
+    assert.match(alice.lastText, /fshub\.io\/pilot\/4821\/profile[\s\S]*\*\*Is that you\?\*\*/);
     assert.equal(h.store.getPilotId(alice.id), null, 'nothing is saved before the yes');
     await say(alice, 'yes');
     assert.deepEqual(h.store.getPilotLink(alice.id), { fshubId: 4821, name: 'Ann Pilot', source: 'typed' });

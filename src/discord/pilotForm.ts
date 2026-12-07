@@ -71,7 +71,7 @@ export const saveDraft = (ctx: BotContext, panelId: number, discordId: string, d
 /** Why what was typed cannot be saved, or null when it can. */
 export function problemWith(values: FormValues): string | null {
   if (parsePilotId(values.fshub) === null) {
-    return "I couldn't read that as a FsHub pilot ID. Please double-check it: give the number from your profile address (fshub.io/pilot/**1234**/overview), or the link to your profile.";
+    return "I couldn't read that as a FsHub pilot ID. Please double-check it: give the number from your profile address (fshub.io/pilot/**1234**/profile), or the link to your profile.";
   }
   if (!usableSheetName(values.name) || values.name.toUpperCase() === OPEN_MARK) {
     return `I can't use that name: a sheet reads a name starting "cancel" as a cancelled flight, and ${OPEN_MARK} as a flight nobody has. Give the name the schedule should show.`;

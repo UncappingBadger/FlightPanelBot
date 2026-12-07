@@ -86,6 +86,17 @@ describe('watching a flight (/monitor)', () => {
       assert.match(last(alice), /in the feed but on the ground at the moment \(KMIA → KBOS\)/);
     });
 
+    it('says it could not ask when the feed is not answering, not that the flight is not there, and picks it up later', async () => {
+      d.live.error = new Error('could not be reached');
+      await say(alice, '/monitor SKY330');
+      assert.match(last(alice), /^✈️ I'm watching \*\*SKY330\*\*\. I couldn't reach FsHub's live feed just now, so I don't know yet whether it is flying\. I'll keep trying\./);
+      assert.doesNotMatch(last(alice), /It isn't in the live feed/);
+      d.live.error = null;
+      fly(flight({ etaMinutes: 8 }));
+      await look();
+      assert.match(last(alice), /\*\*SKY330\*\* is about \*\*8 minutes\*\* from landing at \*\*KBOS\*\*/);
+    });
+
     it('refuses what is not a flight number, and asks nothing of anyone', async () => {
       for (const bad of ['hello', 'SKY', '330', 'N738PM']) {
         await say(alice, `/monitor ${bad}`);

@@ -4,7 +4,7 @@
  */
 
 /**
- * Accepts a numeric FsHub pilot ID or a profile link such as https://fshub.io/pilot/1234/overview.
+ * Accepts a numeric FsHub pilot ID or a profile link such as https://fshub.io/pilot/1234/profile.
  * Returns null if neither is recognisable (or the number is zero).
  */
 export function parsePilotId(input: string): number | null {

@@ -25,8 +25,9 @@ async function say(user: Sender, content: string): Promise<void> {
   await user.send({ content, allowedMentions: noPings });
 }
 
-/** How a flight stands right now, in words. */
-function standing(live: { phase: string | null; airborne: boolean; dep: string | null; arr: string | null; etaMinutes: number | null } | null): string {
+/** How a flight stands right now, in words. A feed that could not be asked is said to be that, never that the flight is not there. */
+function standing(live: { phase: string | null; airborne: boolean; dep: string | null; arr: string | null; etaMinutes: number | null } | null, asked: boolean): string {
+  if (!asked) return "I couldn't reach FsHub's live feed just now, so I don't know yet whether it is flying. I'll keep trying.";
   if (!live) return "It isn't in the live feed right now, so I'll keep looking for it.";
   const route = live.dep && live.arr ? `${live.dep} → ${live.arr}` : null;
   if (live.airborne) return `It is in the air now${route ? ` (${route})` : ''}${live.etaMinutes !== null && live.etaMinutes >= 0 ? `, about ${Math.round(live.etaMinutes)} minutes from landing by FsHub's estimate` : ''}.`;
@@ -106,6 +107,6 @@ export async function showMonitor(ctx: BotContext, message: Message, argument: s
   if (r.kind !== 'added') return;
   await say(
     user,
-    `✈️ I'm watching **${r.monitor.flightNo}**. ${standing(r.live)}\nI'll message you when it is about ${NEAR_MINUTES} minutes from landing, and again when it has landed. \`/monitor\` shows what I'm watching and \`/monitor stop ${r.monitor.flightNo}\` stops it.`,
+    `✈️ I'm watching **${r.monitor.flightNo}**. ${standing(r.live, r.asked)}\nI'll message you when it is about ${NEAR_MINUTES} minutes from landing, and again when it has landed. \`/monitor\` shows what I'm watching and \`/monitor stop ${r.monitor.flightNo}\` stops it.`,
   );
 }

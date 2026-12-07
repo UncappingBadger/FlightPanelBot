@@ -4,16 +4,18 @@ import { silentLogger, type Logger } from '../util/log.js';
 import { since } from '../util/clock.js';
 
 /**
- * A small, read-only client for FsHub's public live-flight feed (https://movements.fshub.io), which says who is flying right now
- * and what phase of the flight they are in. It needs no account or token. It only ever sends GET requests, only to that host, and
+ * A small, read-only client for FsHub's public live-flight feed (https://movements.api.fshub.io), which says who is flying right now
+ * and what phase of the flight they are in. (It was at movements.fshub.io until FsHub moved it, and that name no longer exists.) It needs no account or token. It only ever sends GET requests, only to that host, and
  * the only thing in a request is a pilot's FsHub ID (a public number, the one in their FsHub profile address).
  *
  * Three calls are used: the list of pilots online (small), one pilot's current flight, and the flights of one airline (also small).
  * A pilot with no flight is a 404, which is "not flying", not an error.
  */
-export const LIVE_FEED = 'https://movements.fshub.io';
+export const LIVE_FEED = 'https://movements.api.fshub.io';
 
 const TIMEOUT_MS = 10_000;
+/** A feed that is not answering is worth a line in the log, but not one a minute. */
+const WARN_AGAIN_MS = 60 * 60_000;
 const MAX_BODY_CHARS = 1_000_000;
 /** The bot asks for a handful a minute; this is only a ceiling so a bug cannot hammer FsHub. */
 const REQUESTS_PER_MINUTE = 90;
@@ -221,6 +223,9 @@ export class LiveFeed {
   private readonly base: string;
   private readonly now: () => number;
   private readonly sent: number[] = [];
+  private lastWarnAt: number | null = null;
+  /** Whether the outage going on now has been written to the log, so that its end is written too. */
+  private warned = false;
   private readonly airlineCacheMs: number;
   /** An airline's flights as last read, and the read that is under way (callers that come while one is waiting share it). */
   private readonly airlines = new Map<string, { at: number; flights?: AirlineFlight[]; pending?: Promise<AirlineFlight[]> }>();
@@ -357,23 +362,43 @@ export class LiveFeed {
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
     } catch (e) {
-      throw new LiveFeedError(`The live feed could not be reached (${e instanceof Error ? e.name : 'error'}).`);
+      throw this.failed(`The live feed could not be reached (${e instanceof Error ? e.name : 'error'}).`);
     }
     if (res.status === 404) {
       await res.body?.cancel().catch(() => undefined);
+      this.answered();
       return null;
     }
     if (!res.ok) {
       await res.body?.cancel().catch(() => undefined);
-      throw new LiveFeedError(`The live feed answered ${res.status}.`);
+      throw this.failed(`The live feed answered ${res.status}.`);
     }
     const text = await readTextCapped(res, MAX_BODY_CHARS);
-    if (text === null) throw new LiveFeedError('The live feed sent far more than expected.');
+    if (text === null) throw this.failed('The live feed sent far more than expected.');
+    let body: unknown;
     try {
-      return JSON.parse(text) as unknown;
+      body = JSON.parse(text);
     } catch {
-      this.log.debug('The live feed sent something that is not JSON');
-      throw new LiveFeedError('The live feed did not send JSON.');
+      throw this.failed('The live feed did not send JSON.');
     }
+    this.answered();
+    return body;
+  }
+
+  /** The error for a request that got no good answer. Whoever runs the bot is told in the log, at most once an hour. */
+  private failed(message: string): LiveFeedError {
+    const now = this.now();
+    if (this.lastWarnAt === null || since(this.lastWarnAt, now) >= WARN_AGAIN_MS) {
+      this.lastWarnAt = now;
+      this.warned = true;
+      this.log.warn(`${message} Until FsHub's live feed answers (${this.base}), landing times, /monitor and live tracking cannot see flights.`);
+    }
+    return new LiveFeedError(message);
+  }
+
+  private answered(): void {
+    if (!this.warned) return;
+    this.warned = false;
+    this.log.info("FsHub's live feed is answering again");
   }
 }

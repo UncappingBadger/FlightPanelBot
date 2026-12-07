@@ -44,8 +44,8 @@ export type AddResult =
   | { kind: 'invalid' }
   | { kind: 'limit' }
   | { kind: 'already'; monitor: FlightMonitor }
-  /** `live` is how the flight stands right now, or null when it is not in the feed (or the feed could not be asked). */
-  | { kind: 'added'; monitor: FlightMonitor; live: LiveNow | null };
+  /** `live` is how the flight stands right now, or null when it is not in the feed. `asked` is false when the feed could not be asked at all, which tells nothing. */
+  | { kind: 'added'; monitor: FlightMonitor; live: LiveNow | null; asked: boolean };
 
 export const nearText = (m: Pick<FlightMonitor, 'flightNo' | 'arr'>, minutes: number | null): string =>
   `🛬 **${m.flightNo}** is about **${minutes === null || minutes <= 1 ? 'a minute' : `${Math.round(minutes)} minutes`}** from landing${m.arr ? ` at **${m.arr}**` : ''} (FsHub's estimate).`;
@@ -99,13 +99,15 @@ export class FlightMonitors {
     const monitor = this.d.store.addFlightMonitor({ discordId, flightNo: parsed.flightNo, airline: parsed.airline, now, expiresAt: now + WAIT_FOR_FLIGHT_MS });
     if (!monitor) return { kind: 'already', monitor: this.list(discordId).find((m) => m.flightNo === parsed.flightNo) as FlightMonitor };
     let live: LiveNow | null = null;
+    let asked = true;
     try {
       const f = pick(await this.d.feed.airlineFlights(parsed.airline), parsed.flightNo);
       live = f ? liveOf(f) : null;
     } catch (e) {
+      asked = false;
       this.log.debug(`Live feed (${parsed.airline}): ${e instanceof Error ? e.message : e}`);
     }
-    return { kind: 'added', monitor, live };
+    return { kind: 'added', monitor, live, asked };
   }
 
   /** Stop watching a flight (by number) for a person, or all of theirs with `'all'`. Returns how many were stopped. */

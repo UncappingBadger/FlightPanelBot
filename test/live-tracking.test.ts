@@ -250,6 +250,29 @@ describe('the live feed client', () => {
     await assert.rejects(feed.pilot(1), (e: unknown) => e instanceof LiveFeedError && /far more/.test(e.message));
   });
 
+  it('says in the log that the feed is not answering, once an hour and not once a request, and that it is back', async () => {
+    const said: string[] = [];
+    let up = false;
+    const logger = { debug: () => {}, info: (m: string) => said.push(`info ${m}`), warn: (m: string) => said.push(`warn ${m}`), error: () => {} };
+    const flaky = new LiveFeed({ logger, now: () => now, airlineCacheMs: 0, fetchFn: async () => (up ? json({ flights: [] }) : Promise.reject(new TypeError('fetch failed'))) });
+    for (let i = 0; i < 5; i++) {
+      await assert.rejects(flaky.airlineFlights('SKY'), LiveFeedError);
+      now += 60_000;
+    }
+    assert.equal(said.length, 1);
+    assert.match(said[0]!, /^warn The live feed could not be reached \(TypeError\)\. Until FsHub's live feed answers \(https:\/\/movements\.api\.fshub\.io\)/);
+    up = true;
+    await flaky.airlineFlights('SKY');
+    await flaky.airlineFlights('SKY');
+    assert.deepEqual(said.slice(1), ["info FsHub's live feed is answering again"]);
+    up = false;
+    await assert.rejects(flaky.airlineFlights('SKY'), LiveFeedError);
+    assert.equal(said.length, 2, 'a failure soon after is not written again');
+    now += 60 * 60_000;
+    await assert.rejects(flaky.airlineFlights('SKY'), LiveFeedError);
+    assert.equal(said.length, 3);
+  });
+
   it('holds itself to a ceiling of requests a minute', async () => {
     reply = () => json({ pilots: [] });
     for (let i = 0; i < 90; i++) await feed.onlinePilotIds();

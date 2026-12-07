@@ -142,7 +142,7 @@ const startButton = (purpose: SessionPurpose): string => (purpose === 'backup' ?
 const askPilotIdText = (panel: Panel, checked: boolean, purpose: SessionPurpose = 'reserve') =>
   [
     `**${purpose === 'backup' ? 'Stand by as backup' : 'Reserve a flight'} for ${panel.airlineName}.** First, what is your FsHub pilot ID?`,
-    "Your managers use it to match you to the airline's roster. It is the number in your FsHub profile address: for fshub.io/pilot/**1234**/overview it is `1234`. Reply with the number, or paste the link to your profile.",
+    "Your managers use it to match you to the airline's roster. It is the number in your FsHub profile address: for fshub.io/pilot/**1234**/profile it is `1234`. Reply with the number, or paste the link to your profile.",
     checked
       ? "I'll check it with FsHub, tell you whose profile it is and ask you to confirm it, then show the number next to your name on the flights you take. You can change it any time by sending me `fshub <your ID>`."
       : "I don't check it with FsHub, so I'll ask you to double-check it, then show it next to your name on the flights you take. You can change it any time by sending me `fshub <your ID>`.",
@@ -273,7 +273,7 @@ export async function answerPilotAsk(ctx: BotContext, user: Message['author'], a
   const waiting = session?.step === 'await_pilot' ? session : null;
   if (!yes) {
     if (waiting) ctx.store.upsertSession({ ...waiting, expiresAt: ctx.now() + SESSION_TTL_MS });
-    await say(user, `Okay, I haven't saved **${ask.id}**. Please double-check your ID and send ${waiting ? 'it again' : '`fshub <your ID>` again'}: it is the number in your profile address, fshub.io/pilot/**1234**/overview.`);
+    await say(user, `Okay, I haven't saved **${ask.id}**. Please double-check your ID and send ${waiting ? 'it again' : '`fshub <your ID>` again'}: it is the number in your profile address, fshub.io/pilot/**1234**/profile.`);
     return;
   }
   rememberPilotId(ctx, user.id, ask.id, ask.name);
@@ -298,7 +298,7 @@ async function setPilotIdFromDm(ctx: BotContext, user: Person & { send: Message[
     const current = ctx.store.getPilotId(user.id);
     await say(
       user,
-      `Tell me your FsHub pilot ID like this: \`fshub 1234\`. It is the number in your profile address, fshub.io/pilot/**1234**/overview.${current !== null ? ` I currently have **${current}** for you.` : ''}`,
+      `Tell me your FsHub pilot ID like this: \`fshub 1234\`. It is the number in your profile address, fshub.io/pilot/**1234**/profile.${current !== null ? ` I currently have **${current}** for you.` : ''}`,
     );
     return;
   }
@@ -958,7 +958,7 @@ async function completeFromFsHub(ctx: BotContext, interaction: ButtonInteraction
       await interaction.editReply({ content: `${again.content}\nThen press **Complete** again.`, components: again.components, allowedMentions: noPings });
       return;
     }
-    await reply("I don't know your FsHub pilot ID yet, so I can't tell which FsHub flights are yours. DM me `fshub <your ID>` (the number in your FsHub profile address, fshub.io/pilot/**1234**/overview), then press **Complete** again.");
+    await reply("I don't know your FsHub pilot ID yet, so I can't tell which FsHub flights are yours. DM me `fshub <your ID>` (the number in your FsHub profile address, fshub.io/pilot/**1234**/profile), then press **Complete** again.");
     return;
   }
   // An ID somebody typed is only their word. If the airline's own FsHub roster says that pilot is another Discord account, it isn't theirs to claim flights for.
@@ -1346,7 +1346,7 @@ async function handleDm(ctx: BotContext, message: Message): Promise<void> {
         return;
       }
       ctx.store.upsertSession({ ...session, attempts, expiresAt: now + SESSION_TTL_MS });
-      await say(user, 'I need your FsHub pilot ID: just the number, like `1234`, or the link to your profile (fshub.io/pilot/**1234**/overview). Try again, or say `cancel`.');
+      await say(user, 'I need your FsHub pilot ID: just the number, like `1234`, or the link to your profile (fshub.io/pilot/**1234**/profile). Try again, or say `cancel`.');
       return;
     }
     const check = await checkPilotId(ctx, id);

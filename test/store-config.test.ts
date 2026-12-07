@@ -180,7 +180,8 @@ describe('FsHub pilot IDs', () => {
     it('reads a number, a number with #, or a profile link', () => {
       assert.equal(parsePilotId('1234'), 1234);
       assert.equal(parsePilotId('  #1234 '), 1234);
-      assert.equal(parsePilotId('https://fshub.io/pilot/1234/overview'), 1234);
+      assert.equal(parsePilotId('https://fshub.io/pilot/1234/profile'), 1234);
+      assert.equal(parsePilotId('https://fshub.io/pilot/1234/overview'), 1234, 'the older form of the address, from before FsHub changed it');
       assert.equal(parsePilotId('fshub.io/pilot/77'), 77);
       assert.equal(parsePilotId('https://www.fshub.io/pilot/9?tab=flights'), 9);
     });

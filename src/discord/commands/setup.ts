@@ -1368,11 +1368,11 @@ export const setupCommand: Command = {
         if (target.bot) throw new UserError("That's a bot, not a pilot.");
         const id = parsePilotId(interaction.options.getString('id', true));
         if (id === null) {
-          throw new UserError("I couldn't read that as a FsHub pilot ID. Give the number from their profile address (fshub.io/pilot/**1234**/overview), or a link to their FsHub profile.");
+          throw new UserError("I couldn't read that as a FsHub pilot ID. Give the number from their profile address (fshub.io/pilot/**1234**/profile), or a link to their FsHub profile.");
         }
         const check = await checkPilotId(ctx, id);
         if (check.status === 'missing') {
-          throw new UserError(`FsHub has no pilot with the ID **${id}**, so it may have a typo. The number is in the pilot's profile address (fshub.io/pilot/**1234**/overview). I haven't changed anything.`);
+          throw new UserError(`FsHub has no pilot with the ID **${id}**, so it may have a typo. The number is in the pilot's profile address (fshub.io/pilot/**1234**/profile). I haven't changed anything.`);
         }
         // The airline's own FsHub roster says who a pilot is: an ID it gives to another Discord account would be refused when flights are completed.
         const owner = ctx.store.rosterOwnerOf(id, target.id);

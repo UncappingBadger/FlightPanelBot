@@ -31,7 +31,7 @@ export async function checkPilotId(ctx: BotContext, id: number): Promise<PilotCh
 }
 
 export const noSuchPilotText = (id: number) =>
-  `FsHub has no pilot with the ID **${id}**. Please double-check your ID: it is the number in your profile address, fshub.io/pilot/**1234**/overview.`;
+  `FsHub has no pilot with the ID **${id}**. Please double-check your ID: it is the number in your profile address, fshub.io/pilot/**1234**/profile.`;
 
 /** "**1234** (Name on FsHub)" or just "**1234**". */
 export const pilotLabel = (id: number, name: string | null) => (name ? `**${id}** (${plainText(truncate(name, 40))} on FsHub)` : `**${id}**`);
@@ -39,7 +39,7 @@ export const pilotLabel = (id: number, name: string | null) => (name ? `**${id}*
 /** The "is that you?" question about an ID that FsHub has, or could not be asked about. */
 export function confirmIdText(id: number, check: Exclude<PilotCheck, { status: 'missing' }>): string {
   // The address is in angle brackets so Discord does not unfold a preview of it.
-  const link = `<https://fshub.io/pilot/${id}/overview>`;
+  const link = `<https://fshub.io/pilot/${id}/profile>`;
   if (check.status === 'unchecked') {
     return [`I couldn't look **${id}** up on FsHub, so please double-check it yourself. This should be your profile:`, link, '**Is that your FsHub ID?**'].join('\n');
   }
