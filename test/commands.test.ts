@@ -49,7 +49,7 @@ describe('command definitions', () => {
   });
 
   it('every component prefix used in custom IDs has a handler', () => {
-    assert.deepEqual(componentHandlers.map((h) => h.prefix).sort(), ['banking', 'dm', 'ferry', 'mgr', 'notices', 'panel', 'payroll', 'paytest', 'pilot', 'profit', 'safety', 'weather']);
+    assert.deepEqual(componentHandlers.map((h) => h.prefix).sort(), ['ack', 'banking', 'dm', 'ferry', 'mgr', 'notices', 'panel', 'payroll', 'paytest', 'pilot', 'profit', 'safety', 'weather']);
   });
 });
 

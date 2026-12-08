@@ -435,6 +435,17 @@ The **Who can do what** section of the settings page lets the people you choose 
 - **Only the host, on the settings page:** all sign-ins and tokens, **Reset everything**, who can do what, updates, restart and logs.
 - **A role's channel** has to be one the role can see and the bot can post in. The page warns if the role cannot see it. Typing (an account number, an ID) happens in a small
   Discord pop-up, whose button Discord labels **Submit**; you then check the change and press **Apply**.
+- **Those channels tidy themselves.** What the bot posts there is one of two kinds. The task menu is neither and stays.
+  - **News** (a pilot signing up for a ferry flight, giving one back or cancelling it) is **deleted 24 hours after it was posted**; one that came due while the bot was off
+    goes when it starts. A **ferry flight waiting to be approved** stays until somebody approves or denies it (or it is cancelled), because its buttons are the only way to
+    approve it; after that it goes once it is 24 hours old.
+  - **Something for a manager to do** (a pilot giving up a flight; a pay list, or one that could not be made; pilot details or a pay account to check; a ferry flight to put
+    right by hand) **stays until somebody presses Acknowledge** on it, which removes it. The server owner and admins can press it, and so can a role ticked for what it is
+    about (*Be told when a pilot gives up a flight*, *Pay pilots* or *Manage ferry flights*) on that airline.
+  - Notices sent in a direct message are not deleted, and neither is anything posted before this was added: delete those by hand.
+- **Who acknowledged what** is written to `acknowledgements.log`, beside the bot's log (`%APPDATA%\FlightPanelBot\logs`): when it was pressed, who pressed it (name and
+  Discord ID), the airline, when the notice was posted and what it said. Times are UTC. Each line is **kept for two months** (62 days) and then deleted. If the line cannot
+  be written, the notice stays. A notice that someone deletes by hand in Discord leaves no line, and **Reset everything** deletes the file with the other logs.
 
 **Upgrading from 0.4.1.2 or earlier.** The old **Staff roles** and the profit **Who may press Write** role are carried over: staff roles keep *update the flight list now* and *correct a
 FsHub ID*, write roles keep *add profit and pay* and *pay pilots*, and both keep the hard landing reports (a role that was both covers only the airlines it could pay).

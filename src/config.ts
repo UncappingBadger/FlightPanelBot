@@ -27,6 +27,8 @@ export interface Config {
   /** When set, slash commands are registered to this one guild (instant) instead of globally. */
   discordGuildId: string | undefined;
   databasePath: string;
+  /** The file Acknowledge presses are written to. Undefined: beside the database. */
+  acknowledgementLog?: string | undefined;
   logLevel: 'debug' | 'info' | 'warn' | 'error';
   /** Path to the Google service account key, or undefined when write-back is not set up. */
   googleServiceAccountFile: string | undefined;

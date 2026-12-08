@@ -165,6 +165,11 @@ export class FakeChannel {
       this.cache.set(id, m);
       return m;
     },
+    /** Delete a message by its ID, without fetching it first. */
+    delete: async (id: string): Promise<void> => {
+      if (!this.server.has(id)) throw unknownMessage();
+      this.server.delete(id);
+    },
   };
   constructor(readonly id: string) {}
   /** Members who can't see this channel (for tests of a person losing access). */
@@ -353,7 +358,7 @@ function memberClient(o: ComponentOptions) {
 
 /** A button press (or, with `values`, a select-menu choice). Records every response. */
 export function fakeComponent(user: FakeUser, customId: string, o: ComponentOptions = {}) {
-  const calls = { defers: [] as any[], edits: [] as any[], updates: [] as any[], replies: [] as any[], modals: [] as any[], deletes: 0 };
+  const calls = { defers: [] as any[], edits: [] as any[], updates: [] as any[], replies: [] as any[], modals: [] as any[], followUps: [] as any[], deletes: 0 };
   const isMenu = o.values !== undefined;
   const i: any = {
     customId,
@@ -390,6 +395,9 @@ export function fakeComponent(user: FakeUser, customId: string, o: ComponentOpti
     },
     deleteReply: async () => {
       calls.deletes++;
+    },
+    followUp: async (p: any) => {
+      calls.followUps.push(p);
     },
     reply: async (p: any) => {
       i.replied = true;

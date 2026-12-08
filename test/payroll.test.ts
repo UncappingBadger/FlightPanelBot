@@ -1110,8 +1110,8 @@ describe('paying pilots is on unless the person running the bot switches it off'
     assert.deepEqual(names(false), ['commands', 'eta', 'fuel', 'help', 'hideunavailable']);
     assert.deepEqual(names(true), ['commands', 'eta', 'fuel', 'help', 'hideunavailable'], 'paying is done from the task menus, not a command');
     assert.deepEqual(commandSet(true, true).map((c) => c.data.name).sort(), ['commands', 'eta', 'fuel', 'help', 'hideunavailable', 'payroll', 'setup'], 'a bot without the host app can ask for them');
-    assert.deepEqual(prefixes(false), ['banking', 'dm', 'ferry', 'mgr', 'notices', 'panel', 'pilot', 'profit', 'safety', 'weather']);
-    assert.deepEqual(prefixes(true), ['banking', 'dm', 'ferry', 'mgr', 'notices', 'panel', 'payroll', 'paytest', 'pilot', 'profit', 'safety', 'weather']);
+    assert.deepEqual(prefixes(false), ['ack', 'banking', 'dm', 'ferry', 'mgr', 'notices', 'panel', 'pilot', 'profit', 'safety', 'weather']);
+    assert.deepEqual(prefixes(true), ['ack', 'banking', 'dm', 'ferry', 'mgr', 'notices', 'panel', 'payroll', 'paytest', 'pilot', 'profit', 'safety', 'weather']);
   });
 
   it('is on in the set the bot actually uses, when nobody has switched it off', () => {
@@ -1755,7 +1755,11 @@ describe('/payroll and its buttons', () => {
       assert.match(posted.content, /A pay list is ready for Test Air\*\*: 4 flights are waiting to be paid\. Choose \*\*Pay pilots\*\* from the menu/);
       assert.doesNotMatch(posted.content, /2002-|\$/, 'no account numbers or amounts');
       assert.deepEqual(posted.allowedMentions, { parse: [], roles: [ROLE] });
-      assert.equal(posted.components, undefined);
+      assert.deepEqual(
+        posted.components.flatMap((r: { toJSON(): { components: Array<{ label: string; custom_id: string }> } }) => r.toJSON().components.map((c) => [c.label, c.custom_id])),
+        [['Acknowledge', `ack:pay:${h.panel.id}`]],
+        'it stays until a payer acknowledges it, and offers no way to pay',
+      );
       assert.equal(settingsNow().lastRunDay, D11);
       h.clock.advance(HOUR);
       await daily.run();

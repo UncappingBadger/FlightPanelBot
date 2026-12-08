@@ -1,7 +1,8 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { dailyHours, type Config } from '../config.js';
+import { ACK_LOG_NAME } from '../services/ackLog.js';
 import { validClientId } from '../twitch/clientId.js';
 import { normalizeFsHubToken } from '../fshub/client.js';
 import { parseServiceAccount } from '../google/serviceAccount.js';
@@ -221,6 +222,7 @@ export function toConfig(paths: HostPaths, s: HostSettings, builtInNoteUser: str
     discordClientId: clientId,
     discordGuildId: undefined,
     databasePath: paths.database,
+    acknowledgementLog: join(paths.logsDir, ACK_LOG_NAME),
     logLevel: s.logLevel,
     googleServiceAccountFile: existsSync(paths.googleKey) ? paths.googleKey : undefined,
     fshubToken: s.fshubAccessToken || undefined,

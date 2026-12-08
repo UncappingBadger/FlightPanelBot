@@ -18,6 +18,8 @@ import { str } from '../jobs/import.js';
 import { bookingAccess } from './access.js';
 import type { BotContext, ComponentHandler, ComponentInteraction } from './context.js';
 import { mayDo, rolesFor, type Standing } from './roleAccess.js';
+import { actionNotice } from './acknowledge.js';
+import { rememberNotice } from './managerNotices.js';
 import { noPings } from './ui.js';
 
 /** `ferry`, `ferry cancel`, `ferry cancel EGLL-LSZH`. */
@@ -541,16 +543,24 @@ export class FerryDesk {
     return channels;
   }
 
-  /** Send something to the managers: their channels, or failing that the server's owner in a direct message. The messages sent. */
-  async toManagers(ctx: BotContext, panel: Panel, content: string, components: ActionRowBuilder<ButtonBuilder>[] = []): Promise<Array<{ channelId: string; messageId: string }>> {
+  /**
+   * Send something to the managers: their channels, or failing that the server's owner in a direct message. The messages sent.
+   *
+   * In a channel, news is taken down a day later. With `acknowledge` it asks them to do something, and stays until one of them says so. With
+   * `awaiting` it asks for the answer to that ferry (its own buttons), and stays at least until the ferry is no longer waiting.
+   */
+  async toManagers(ctx: BotContext, panel: Panel, content: string, how: { acknowledge?: boolean; components?: ActionRowBuilder<ButtonBuilder>[]; awaiting?: number } = {}): Promise<Array<{ channelId: string; messageId: string }>> {
     const sent: Array<{ channelId: string; messageId: string }> = [];
+    const components = how.components ?? [];
     for (const [channelId, roles] of this.channels(ctx, panel)) {
       try {
         const channel = (await this.client.channels.fetch(channelId)) as { send(p: unknown): Promise<{ id: string }> } | null;
         if (!channel) continue;
         const ping = roles.map((r) => `<@&${r}>`).join(' ');
-        const message = await channel.send({ content: ping ? `${ping}\n${content}` : content, components, allowedMentions: { parse: [], roles } });
+        const words = ping ? `${ping}\n${content}` : content;
+        const message = await channel.send({ ...(how.acknowledge ? actionNotice(words, 'ferry', panel.id) : { content: words, components }), allowedMentions: { parse: [], roles } });
         sent.push({ channelId, messageId: message.id });
+        if (!how.acknowledge) rememberNotice(ctx.store, channelId, message, this.now(), how.awaiting);
       } catch (e) {
         ctx.log.warn(`Could not post to the managers of ${panel.airlineName}`, e);
       }
@@ -581,7 +591,7 @@ export class FerryDesk {
       new ButtonBuilder().setCustomId(`ferry:approve:${ferry.id}`).setLabel('Approve').setStyle(ButtonStyle.Success),
       new ButtonBuilder().setCustomId(`ferry:deny:${ferry.id}`).setLabel('Deny').setStyle(ButtonStyle.Danger),
     );
-    const sent = await this.toManagers(ctx, panel, content, [row]);
+    const sent = await this.toManagers(ctx, panel, content, { components: [row], awaiting: ferry.id });
     if (sent.length > 0) ctx.store.updateFerry(ferry.id, { messages: sent });
     return sent.length > 0;
   }

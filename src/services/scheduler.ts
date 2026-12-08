@@ -25,6 +25,8 @@ export interface SchedulerOptions {
   monitors?: { run(): Promise<unknown> };
   /** Deletes the "pilots needed" announcements from before today (the midnight tidy-up). */
   cleanup?: { run(): Promise<unknown> };
+  /** Deletes what was posted in the managers' channels a day ago (discord/managerNotices.ts). */
+  notices?: { run(): Promise<unknown> };
   /** Redraws the panels whose list changed only because time passed (a flight came within the panel's period, a completed one aged out). */
   panels?: { run(): void };
   /** Reads the FsHub rosters and flights of linked airlines when they are due. Runs beside the main pass (see `startLane`). */
@@ -71,6 +73,7 @@ export class Scheduler {
   private bankingRun: Promise<unknown> = Promise.resolve();
   private readonly monitors: SchedulerOptions['monitors'];
   private readonly cleanup: SchedulerOptions['cleanup'];
+  private readonly notices: SchedulerOptions['notices'];
   private readonly fshub: SchedulerOptions['fshub'];
   private readonly autoComplete: SchedulerOptions['autoComplete'];
   private readonly departures: SchedulerOptions['departures'];
@@ -103,6 +106,7 @@ export class Scheduler {
     this.banking = opts.banking;
     this.monitors = opts.monitors;
     this.cleanup = opts.cleanup;
+    this.notices = opts.notices;
     this.fshub = opts.fshub;
     this.autoComplete = opts.autoComplete;
     this.departures = opts.departures;
@@ -214,6 +218,9 @@ export class Scheduler {
       if (this.stopped) return;
       // The flights pilots gave up that nobody has taken: their managers are told when the time is up.
       await this.cover?.run().catch(quiet('Telling the managers about flights given up failed'));
+      if (this.stopped) return;
+      // What has been in the managers' channels for a day is taken down.
+      await this.notices?.run().catch(quiet("Tidying the managers' channels failed"));
       if (this.stopped) return;
       // And keep any AeroDAQ market boards fresh.
       await this.markets?.run().catch(quiet('Market boards failed'));

@@ -65,6 +65,8 @@ import { DEBUG_SHEET_INTERVAL_MS, SourceRefresher } from './services/refresh.js'
 import { ReminderService } from './services/reminders.js';
 import { CoverService } from './services/cover.js';
 import { tellCoverTeam } from './discord/coverNotice.js';
+import { ManagerNoticeCleanup } from './discord/managerNotices.js';
+import { ACK_LOG_NAME, AckLog } from './services/ackLog.js';
 import { Scheduler } from './services/scheduler.js';
 import { SheetWriteBack } from './services/writeback.js';
 import { SheetRetries } from './services/sheetRetries.js';
@@ -326,6 +328,10 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   if (payroll) log.info(payroll.gateway.connected ? 'Paying pilots is available: it is set up from a task menu (Change how pay works), and nothing is paid until someone confirms it.' : 'Paying pilots is available, but there is no FsHub token, so nothing can be paid.');
   else log.info(`Paying pilots is switched off (${PAYROLL_OFF_FLAG}).`);
   let payrollDaily: PayrollDaily | null = null;
+  // Made once Discord's client exists, below.
+  let noticeCleanup: ManagerNoticeCleanup | null = null;
+  // Who acknowledged what in the managers' channels, beside the other logs.
+  const ackLog = new AckLog(config.acknowledgementLog ?? (config.databasePath === ':memory:' ? null : join(dirname(config.databasePath), ACK_LOG_NAME)));
   // The test build times every step the scheduler takes, and says how the bot is doing once a minute (see src/testbuild/perfMonitor.ts).
   const perf = TEST_BUILD
     ? new PerfMonitor(log, appNow, {
@@ -342,7 +348,8 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     logbooks: config.fshubToken ? async (panel) => (profits ? profits.companyFlightAircraft(panel) : null) : null,
     facts: fshub ? async (panel, flightId) => (panel.fshubAirlineId === null ? null : ((await fshubFlightFacts(fshub, panel.fshubAirlineId, [flightId], 1, log)).get(flightId) ?? null)) : null,
     tell: async (discordId, content) => (await notifier?.dm(discordId, content)) === true,
-    toManagers: async (panel, content) => void (await ctx.ferries?.toManagers(ctx, panel, content)),
+    // All the ferry service itself ever tells the managers is that something needs putting right by hand.
+    toManagers: async (panel, content) => void (await ctx.ferries?.toManagers(ctx, panel, content, { acknowledge: true })),
     logger: log,
   });
   const scheduler = new Scheduler(jobs, refresher, {
@@ -357,6 +364,12 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     monitors: timed('flight monitors', monitors),
     panels,
     cleanup: timed('announcement cleanup', { run: () => panels.cleanReminders() }),
+    notices: timed("managers' channel tidy-up", {
+      run: async () => {
+        await noticeCleanup?.run();
+        ackLog.prune(appNow());
+      },
+    }),
     live: timed('live tracking', live),
     etas: timed('landing times', etas),
     numbers: timed('Aeroconomy numbers', aeroNumbers),
@@ -407,6 +420,8 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   ctx.secondCopy = secondCopy;
   ctx.tellPayers = (panel, text) => tellPayers(store, client, log, panel, text);
   ctx.tellCover = (panel, text) => tellCoverTeam(store, client, log, panel, text);
+  noticeCleanup = new ManagerNoticeCleanup(store, client, log);
+  ctx.ackLog = ackLog;
   registerInteractionRouter(client, ctx);
   if (payroll) payrollDaily = new PayrollDaily(ctx, client);
 

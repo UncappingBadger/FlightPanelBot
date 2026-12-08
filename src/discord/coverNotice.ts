@@ -2,6 +2,7 @@ import type { Panel, Store } from '../db/store.js';
 import type { Logger } from '../util/log.js';
 import { noPings } from './ui.js';
 import { rolesFor } from './roleAccess.js';
+import { actionNotice } from './acknowledge.js';
 import type { NoticeClient } from './payrollUi.js';
 
 /** What is added when the notice goes to the server's owner in a direct message, because no channel is set up for it. */
@@ -35,7 +36,8 @@ export async function tellCoverTeam(store: Store, client: NoticeClient, log: Log
       const channel = (await client.channels.fetch(channelId)) as { send(p: unknown): Promise<unknown> } | null;
       if (!channel) continue;
       const ping = roles.map((r) => `<@&${r}>`).join(' ');
-      await channel.send({ content: ping ? `${ping}\n${text}` : text, allowedMentions: { parse: [], roles } });
+      // Somebody has to find a pilot for it: the notice stays until a manager acknowledges it.
+      await channel.send({ ...actionNotice(ping ? `${ping}\n${text}` : text, 'cover', panel.id), allowedMentions: { parse: [], roles } });
       told = true;
     } catch (e) {
       log.warn(`Could not tell the managers of ${panel.airlineName} that a pilot gave up a flight (channel ${channelId})`, e);

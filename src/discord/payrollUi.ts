@@ -18,6 +18,7 @@ import type { Panel, PayrollSettings, Store } from '../db/store.js';
 import { NOT_CONNECTED_TEXT } from '../services/payGateway.js';
 import { amendLine, dollarsText, FLAG_TEXT, summarise, type PayDraft, type PayLine } from '../services/payroll.js';
 import { rolesFor } from './roleAccess.js';
+import { actionNotice } from './acknowledge.js';
 import { PayrollError, type PayOutcome, type TickOutcome } from '../services/payrollService.js';
 import { plainText, truncate, ts } from '../util/format.js';
 import type { Logger } from '../util/log.js';
@@ -515,7 +516,8 @@ export async function tellPayers(store: Store, client: NoticeClient, log: Logger
       if (!channel) continue;
       const ownerId = roles.length === 0 ? (await client.guilds.fetch(panel.guildId)).ownerId : null;
       const ping = roles.length > 0 ? roles.map((r) => `<@&${r}>`).join(' ') : `<@${ownerId}>`;
-      await channel.send({ content: `${ping} ${text}`, allowedMentions: roles.length > 0 ? { parse: [], roles } : { parse: [], users: [ownerId as string] } });
+      // Everything said to the payers asks them to check or do something, so it stays until one of them acknowledges it.
+      await channel.send({ ...actionNotice(`${ping} ${text}`, 'pay', panel.id), allowedMentions: roles.length > 0 ? { parse: [], roles } : { parse: [], users: [ownerId as string] } });
       told = true;
     } catch (e) {
       log.warn(`Could not post the pay notice for ${panel.airlineName}`, e);

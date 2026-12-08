@@ -7,6 +7,7 @@ import type { BotContext } from '../src/discord/context.js';
 import { componentHandlers } from '../src/discord/commands/index.js';
 import { handleDmMessage } from '../src/discord/dm.js';
 import { ADD_FERRY_REQUEST, FERRY_REQUEST, FerryDesk, parseDeadline, REVENUE_FIRST, utcText } from '../src/discord/ferryUi.js';
+import { ManagerNoticeCleanup, NOTICE_KEPT_MS } from '../src/discord/managerNotices.js';
 import type { Cell, SheetsPort } from '../src/google/sheetsApi.js';
 import type { SheetRef } from '../src/jobs/sheet.js';
 import { FERRY_WINDOW_MS, FerryError, FerryService, type FlownAboard } from '../src/services/ferry.js';
@@ -557,6 +558,55 @@ describe('the ferry direct message', () => {
     assert.deepEqual(f.posts[0]!.roles, [ROLE]);
     assert.match(f.posts[0]!.content, /Ferry flight to approve[\s\S]*Aircraft:\*\* A320 G-AAAA[\s\S]*about \$2,000/);
     assert.equal(f.desk.hasDraft(PILOT), false);
+  });
+
+  describe('the approval request, in a channel that is tidied after a day', () => {
+    const deleted: string[] = [];
+    const tidy = () => new ManagerNoticeCleanup(w.h.store, { channels: { fetch: async () => ({ messages: { delete: async (id: string) => void deleted.push(id) } }) } }, silentLogger, () => w.h.clock.now).run();
+    const ask = async () => {
+      deleted.length = 0;
+      await f.desk.command(f.ctx, dm(f, PILOT), '');
+      for (const t of ['EGLL', 'LSZH', 'A320']) await say(t);
+      return w.h.store.listFerries(w.h.panel.id, ['pending'])[0]!;
+    };
+
+    it('stays for as long as nobody has answered it, because its buttons are the only way to approve', async () => {
+      await ask();
+      w.h.clock.advance(10 * NOTICE_KEPT_MS);
+      await tidy();
+      assert.deepEqual(deleted, []);
+    });
+
+    it('goes once it has been answered and is a day old, not before', async () => {
+      const ferry = await ask();
+      await press(f, MANAGER, 'deny', ferry.id);
+      w.h.clock.advance(NOTICE_KEPT_MS - 60_000);
+      await tidy();
+      assert.deepEqual(deleted, [], 'the answer stays readable for the rest of the day');
+      w.h.clock.advance(2 * 60_000);
+      await tidy();
+      assert.deepEqual(deleted, ['m1']);
+    });
+
+    it('is not what a warning is: that one has an Acknowledge button and stays, while news of a sign-up goes', async () => {
+      deleted.length = 0;
+      await f.desk.toManagers(f.ctx, panelOf(w), 'please fill the pay in', { acknowledge: true });
+      await f.desk.toManagers(f.ctx, panelOf(w), 'somebody signed up');
+      assert.match(f.posts[0]!.content, /please fill the pay in\n-# Press \*\*Acknowledge\*\*/);
+      assert.doesNotMatch(f.posts[1]!.content, /Acknowledge/);
+      w.h.clock.advance(10 * NOTICE_KEPT_MS);
+      await tidy();
+      assert.deepEqual(deleted, ['m2']);
+    });
+
+    it('goes at once when it is answered after more than a day', async () => {
+      const ferry = await ask();
+      w.h.clock.advance(3 * NOTICE_KEPT_MS);
+      await answerForm(f, MANAGER, ferry.id, utcText(w.h.clock.now + 48 * HOUR));
+      assert.equal(w.h.store.getFerry(ferry.id)!.status, 'approved');
+      await tidy();
+      assert.deepEqual(deleted, ['m1']);
+    });
   });
 
   it('asks which tail number when two of the type are at the airport', async () => {

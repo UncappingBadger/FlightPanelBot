@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { componentHandlers } from '../src/discord/commands/index.js';
+import { ACK_NOTE } from '../src/discord/acknowledge.js';
 import { tellCoverTeam } from '../src/discord/coverNotice.js';
 import type { NoticeClient } from '../src/discord/payrollUi.js';
 import type { Panel } from '../src/db/store.js';
@@ -390,7 +391,7 @@ describe('where the managers are told', () => {
     entry(ROLE, MANAGERS, ['cover']);
     assert.equal(await tell(), true);
     assert.equal(posts(MANAGERS).length, 1);
-    assert.equal(posts(MANAGERS)[0]!.payload.content, `<@&${ROLE}>\na flight needs a pilot`);
+    assert.equal(posts(MANAGERS)[0]!.payload.content, `<@&${ROLE}>\na flight needs a pilot\n${ACK_NOTE}`);
     assert.deepEqual(posts(MANAGERS)[0]!.payload.allowedMentions, { parse: [], roles: [ROLE] });
     assert.deepEqual(owner.dms, []);
   });
@@ -400,7 +401,7 @@ describe('where the managers are told', () => {
     entry(OTHER_ROLE, MANAGERS, ['cover', 'refresh']);
     await tell();
     assert.equal(posts(MANAGERS).length, 1);
-    assert.equal(posts(MANAGERS)[0]!.payload.content, `<@&${ROLE}> <@&${OTHER_ROLE}>\na flight needs a pilot`);
+    assert.equal(posts(MANAGERS)[0]!.payload.content, `<@&${ROLE}> <@&${OTHER_ROLE}>\na flight needs a pilot\n${ACK_NOTE}`);
   });
 
   it('is the owner and admins\' own channel when no role is ticked for it (their entry covers every task), and pings nobody', async () => {
@@ -408,7 +409,7 @@ describe('where the managers are told', () => {
     entry(ROLE, MANAGERS, ['refresh']);
     await tell();
     assert.equal(posts(OWNERS).length, 1);
-    assert.equal(posts(OWNERS)[0]!.payload.content, 'a flight needs a pilot');
+    assert.equal(posts(OWNERS)[0]!.payload.content, `a flight needs a pilot\n${ACK_NOTE}`);
     assert.deepEqual(posts(OWNERS)[0]!.payload.allowedMentions, { parse: [], roles: [] });
     assert.equal(posts(MANAGERS).length, 0);
   });

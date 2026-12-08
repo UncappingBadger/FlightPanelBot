@@ -28,6 +28,7 @@ import type { SheetRetries } from '../services/sheetRetries.js';
 import type { SheetWriteBack } from '../services/writeback.js';
 import type { Logger } from '../util/log.js';
 import type { ManagerMenus } from './manager/menu.js';
+import type { AckLog } from '../services/ackLog.js';
 import type { MarketService } from './market.js';
 import type { ManagerCheck } from './notifier.js';
 import type { PanelService } from './panel.js';
@@ -87,6 +88,8 @@ export interface BotContext {
   slot?: HourlySlot;
   /** Keeps each role's task menu posted in its channel; absent in tests that do not use it. */
   menus?: ManagerMenus | null;
+  /** Where Acknowledge presses are written down; absent in tests that do not use it. */
+  ackLog?: AckLog;
   log: Logger;
   now: () => number;
   /** For downloading admin-uploaded files; replaceable in tests. */
