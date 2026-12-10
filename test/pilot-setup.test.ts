@@ -373,6 +373,22 @@ describe('My details', () => {
     assert.match(calls.edits[0].content, /Is that you\?/);
   });
 
+  it('reserves the flight whose card opened the form, once the details are saved, and not before', async () => {
+    const jobId = h.store.listJobs(pid)[0]!.id;
+    const origin = `f${jobId}`;
+    const opened = await press(alice, `panel:book:${pid}:${jobId}`);
+    assert.equal(opened.modals[0].toJSON().custom_id, `pilot:form:${pid}:${origin}`);
+    const asked = await send(alice, `pilot:form:${pid}:${origin}`, { fshub: '4821', name: 'Alex Smith', account: ACCOUNT });
+    assert.deepEqual(ids(asked.edits[0]), [`pilot:formyes:${pid}:${origin}`, `pilot:formno:${pid}:${origin}`], 'the flight goes with the question');
+    assert.equal(h.store.getJobView(jobId)!.legs[0]!.holder, null, 'nothing before the yes');
+
+    const done = await press(alice, `pilot:formyes:${pid}:${origin}`);
+    assert.equal(h.store.getPilotId(alice.id), 4821);
+    assert.equal(h.store.getJobView(jobId)!.legs[0]!.holder?.discordId, alice.id);
+    assert.match(done.edits[0].content, /✅ \*\*TST-001\*\* \(EGLL → EGKK\) is reserved for you\./);
+    assert.equal(h.store.getSession(alice.id, h.clock.now), null, 'no DM conversation');
+  });
+
   it('does not act on a confirmation more than 30 days old', async () => {
     await fill(alice);
     h.clock.now += 31 * 24 * 3600_000;

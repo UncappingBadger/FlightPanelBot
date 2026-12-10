@@ -10,6 +10,7 @@ import type { FetchedJobs, SourceJob } from '../jobs/types.js';
 import { appNow } from '../util/clock.js';
 import { plainText, truncate } from '../util/format.js';
 import { silentLogger, type Logger } from '../util/log.js';
+import { copiedNumbers } from './aeroNumbers.js';
 import { WINDOW_GRACE_MS } from './flightMatch.js';
 import type { ManagerLookup, SendDm } from './safetyReport.js';
 
@@ -33,6 +34,8 @@ export interface RowMismatch {
   aero: { from: number; to: number; numbers: string[] };
   windowDiffers: boolean;
   numberDiffers: boolean;
+  /** The row's number is last week's, copied forward (`copiedNumbers`): the panel goes by Aeroconomy's number for this flight instead. */
+  copied?: boolean;
 }
 
 const dayOf = (t: number) => new Date(t).toISOString().slice(0, 10);
@@ -46,6 +49,8 @@ const comparable = (n: string) => n.toUpperCase().replace(/[\s-]+/g, '').replace
  * and a route and day Aeroconomy does not list says nothing.
  */
 export function rowMismatches(jobs: SourceJob[], flights: AeroFlight[], now: number): RowMismatch[] {
+  // The rows whose number the panel replaces with Aeroconomy's, as the refresh does (`AeroNumbers.enrich`), so the message says what really happens.
+  const copied = new Set(copiedNumbers(jobs, flights).flatMap((c, i) => (c ? [jobs[i]!.key] : [])));
   const usable = flights.filter((f) => f.status !== 'cancelled' && Number.isFinite(f.start) && Number.isFinite(f.end));
   const rows = jobs.flatMap((j) => {
     const leg = j.legs.length === 1 ? j.legs[0] : undefined;
@@ -83,7 +88,7 @@ export function rowMismatches(jobs: SourceJob[], flights: AeroFlight[], now: num
     if (!windowDiffers && !numberDiffers) continue;
     if (Math.max(r.to, near.end) + STILL_TOLD_MS < now) continue;
     const numbers = numberDiffers ? [...new Set([near, ...day.filter((f) => same(f.start, near.start) && same(f.end, near.end))].map((f) => f.number))] : [near.number];
-    out.push({ key: r.job.key, dep: r.dep, arr: r.arr, sheet: { from: r.from, to: r.to, number: r.cell }, aero: { from: near.start, to: near.end, numbers }, windowDiffers, numberDiffers });
+    out.push({ key: r.job.key, dep: r.dep, arr: r.arr, sheet: { from: r.from, to: r.to, number: r.cell }, aero: { from: near.start, to: near.end, numbers }, windowDiffers, numberDiffers, ...(numberDiffers && copied.has(r.job.key) ? { copied: true } : {}) });
   }
   return out.sort((a, b) => a.sheet.from - b.sheet.from);
 }
@@ -104,7 +109,10 @@ function missed(m: RowMismatch): string {
 function rowLine(m: RowMismatch, row: number | undefined): string {
   const numbers = m.aero.numbers.slice(0, 3).map(said).join(' or ');
   const wrong: string[] = [];
-  if (m.numberDiffers) wrong.push(`**Flight number:** sheet ${said(m.sheet.number ?? '')}, Aeroconomy ${numbers}.`);
+  if (m.numberDiffers && m.copied) {
+    const sheet = said(m.sheet.number ?? '');
+    wrong.push(`**Flight number:** sheet ${sheet}, Aeroconomy ${numbers}. ${sheet} was this route's number a week earlier, so the row looks copied from last week: the panel shows ${numbers} for this flight. To put the sheet right, type ${numbers} in the cell, or empty it if I fill in your sheet's flight numbers.`);
+  } else if (m.numberDiffers) wrong.push(`**Flight number:** sheet ${said(m.sheet.number ?? '')}, Aeroconomy ${numbers}.`);
   if (m.windowDiffers) wrong.push(`**Window:** sheet ${span(m.sheet.from, m.sheet.to)}, Aeroconomy ${span(m.aero.from, m.aero.to)}${m.numberDiffers ? '' : ` (${numbers})`}.${missed(m)}`);
   return `• ${row ? `Row ${row} · ` : ''}**${m.dep} → ${m.arr}** · ${date(m.sheet.from)} · ${wrong.join(' ')}`;
 }
@@ -112,8 +120,7 @@ function rowLine(m: RowMismatch, row: number | undefined): string {
 /** The message, and which of the rows it had room to list. */
 export function mismatchMessage(airline: string, found: RowMismatch[], rowOf: ReadonlyMap<string, number> | undefined): { text: string; listed: RowMismatch[] } {
   const head = [`🕘 **Sheet rows to check** · ${plainText(truncate(airline, 60))}`, `The sheet and Aeroconomy disagree about ${found.length === 1 ? 'this flight' : 'these flights'} (times in Zulu):`];
-  const foot =
-    "I go by the sheet's window (give or take an hour) and by its flight number, and fill in a blank number only when the windows agree. If Aeroconomy is right, correct the sheet. If the sheet is right, there is nothing to do: I mention a row once, unless something about it changes.";
+  const foot = `I go by the sheet's window (give or take an hour) and by its flight number${found.some((m) => m.copied) ? " (unless it is last week's, copied forward)" : ''}, and fill in a blank number only when the windows agree. If Aeroconomy is right, correct the sheet. If the sheet is right, there is nothing to do: I mention a row once, unless something about it changes.`;
   const listed: RowMismatch[] = [];
   const lines: string[] = [];
   let length = [...head, foot].join('\n').length + 80;

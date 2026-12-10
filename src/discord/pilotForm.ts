@@ -12,10 +12,16 @@ import { savedPilotInfo } from './pilotRecord.js';
 
 /** The My details form: one small form for a pilot's FsHub ID, the name the schedule shows, and the account their pay goes into. */
 
-/** What opened the form: the My details button, or a first Reserve or Backup pilot, which carries on once the form is saved. */
-export type FormOrigin = 'me' | 'reserve' | 'backup';
+/**
+ * What opened the form: the My details button; a first Reserve or Backup pilot, which carries on by DM once the form is saved; or the Reserve
+ * button on a flight's card (`f` and the flight's id), which reserves that flight once the form is saved.
+ */
+export type FormOrigin = 'me' | 'reserve' | 'backup' | `f${number}`;
 
-export const formOrigin = (raw: string | undefined): FormOrigin => (raw === 'reserve' || raw === 'backup' ? raw : 'me');
+export const formOrigin = (raw: string | undefined): FormOrigin => (raw === 'reserve' || raw === 'backup' ? raw : raw !== undefined && /^f\d{1,15}$/.test(raw) ? (raw as `f${number}`) : 'me');
+
+/** Whether the form was opened by the Reserve button on a flight's card (see `FormOrigin`). */
+export const isCardOrigin = (origin: FormOrigin): origin is `f${number}` => /^f\d+$/.test(origin);
 
 export interface FormValues {
   fshub: string;

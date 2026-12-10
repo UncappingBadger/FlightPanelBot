@@ -1,7 +1,9 @@
-import { MessageFlags, type ButtonInteraction } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, type AttachmentBuilder, type ButtonInteraction, type EmbedBuilder, type MessageActionRowComponentBuilder } from 'discord.js';
+import type { JobView, Panel } from '../db/store.js';
 import { confirmationsFor } from '../services/flightMatch.js';
 import type { BotContext, ComponentInteraction } from './context.js';
 import { UserError } from './errors.js';
+import { memberHasRole } from './guard.js';
 import { avatarIdsOf, completedCard, noPings, openCard, stampFiles } from './ui.js';
 
 /** A flight's card, shown privately, goes away by itself after this long. */
@@ -19,6 +21,41 @@ function closeDetails(key: string): void {
   void Promise.resolve()
     .then(() => open.interaction.deleteReply())
     .catch(() => undefined);
+}
+
+/**
+ * Whether a flight's card offers its Reserve button to this person: the flight is still open and can be booked now (the panel lists it), no
+ * leg of it is anybody's (in Discord or in the airline's schedule), and the person may reserve this panel's flights. Reserving checks all
+ * of it again when the button is pressed, so a card that has gone stale cannot reserve what it should not.
+ */
+function offersReserve(ctx: BotContext, panel: Panel, view: JobView, interaction: ComponentInteraction): boolean {
+  if (view.job.status !== 'open' || view.job.completedAt !== null || !ctx.jobs.isListed(panel, view)) return false;
+  if (view.legs.some((l) => l.holder || l.sheetHolder)) return false;
+  return !panel.requiredRoleId || memberHasRole(interaction, panel.requiredRoleId);
+}
+
+/** The Reserve button on a flight's card: it reserves the whole flight at once, with no DM conversation (see `bookFromCard` in dm.ts). */
+const reserveButton = (panelId: number, view: JobView): ButtonBuilder =>
+  new ButtonBuilder()
+    .setCustomId(`panel:book:${panelId}:${view.job.id}`)
+    .setLabel(view.legs.length > 1 ? 'Reserve all legs' : 'Reserve')
+    .setEmoji('🛫')
+    .setStyle(ButtonStyle.Primary);
+
+/** A flight's card as it stands, shown privately to the person who pressed it: the card, its picture, and the Reserve button when it offers one. */
+export async function flightCard(
+  ctx: BotContext,
+  panel: Panel,
+  view: JobView,
+  interaction: ComponentInteraction,
+): Promise<{ embeds: EmbedBuilder[]; files: AttachmentBuilder[]; components: Array<ActionRowBuilder<MessageActionRowComponentBuilder>>; allowedMentions: typeof noPings }> {
+  const now = ctx.now();
+  const embeds =
+    view.job.completedAt !== null
+      ? [completedCard(view, confirmationsFor(ctx.store, panel, [view], now).get(view.job.id))]
+      : [openCard(view, now, await ctx.panels.avatarsFor(avatarIdsOf([view])), { showOpened: true, eta: ctx.etas?.forPanel(panel.id).get(view.job.id) ?? null })];
+  const components = offersReserve(ctx, panel, view, interaction) ? [new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(reserveButton(panel.id, view))] : [];
+  return { embeds, files: stampFiles(embeds), components, allowedMentions: noPings };
 }
 
 /**
@@ -54,14 +91,10 @@ export async function handleGridAction(ctx: BotContext, interaction: ComponentIn
     ctx.panels.schedule(panelId);
     return;
   }
-  const now = ctx.now();
-  const embeds =
-    view.job.completedAt !== null
-      ? [completedCard(view, confirmationsFor(ctx.store, panel, [view], now).get(view.job.id))]
-      : [openCard(view, now, await ctx.panels.avatarsFor(avatarIdsOf([view])), { showOpened: true, eta: ctx.etas?.forPanel(panelId).get(view.job.id) ?? null })];
+  const card = await flightCard(ctx, panel, view, interaction);
   const key = `${interaction.user.id}:${panelId}`;
   closeDetails(key);
-  await interaction.editReply({ embeds, files: stampFiles(embeds), allowedMentions: noPings });
+  await interaction.editReply(card);
   const timer = setTimeout(() => closeDetails(key), DETAILS_SHOWN_MS);
   timer.unref?.();
   showing.set(key, { interaction, timer });

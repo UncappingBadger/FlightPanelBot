@@ -37,7 +37,8 @@ By UncappingBadger. Unofficial: not affiliated with, endorsed by, or sponsored b
    ```
 2. Press **Reserve**. The first time, this opens [**My details**](#my-details-fshub-id-name-and-pay-account) so you can give your **FsHub pilot ID** and
    name; save it and the bot DMs you. After that it DMs you straight away: *"Reply with the flight ID shown on the panel."* **Or skip the button**: DM the bot the flight ID
-   yourself (see [Reserving straight from a DM](#reserving-straight-from-a-dm)).
+   yourself (see [Reserving straight from a DM](#reserving-straight-from-a-dm)). **On a panel drawn as a grid**, press the flight and then
+   **Reserve** on its card: it is reserved at once, with no DM (see [The grid layout](#the-grid-layout)).
 3. Reply with the ID (`DMO-004`, `dmo4` and `4` all work; where your airline's schedule gives flights their own
    numbers, such as `SKY123`, that number is the ID: see [Flight numbers](#flight-numbers)).
    **To reserve several flights at once, send all their IDs in one message**: `DMO-004, DMO-007, DMO-011`, or one to a
@@ -777,7 +778,8 @@ By default anyone who can see the panel's channel can press **Reserve**, so chan
 line of control. To go further, choose a role with the `role` option on the **Add or change a panel** tab, or change it later
 with the **Who can reserve** tab (leave the role empty to remove the requirement, or pick `@everyone`). The panel then
 says "Reserving is open to members with @Role", and anyone without it who presses Reserve is told why. Server
-admins can always reserve. The role only gates *starting* a reservation; people can still see the panel, view
+admins can always reserve. On a grid panel the **Reserve** button on a flight's card is shown only to people with the role, and checked again
+when pressed. The role only gates *starting* a reservation; people can still see the panel, view
 **My flights** and give flights back. **Reserving from a DM** (`reserve DMO-004`) is held to the same rules: the bot asks Discord
 whether the person is a member of the panel's server, holds the role, and can see the panel's channel (see
 [Reserving straight from a DM](#reserving-straight-from-a-dm)), so hiding the channel or naming a role works for both ways in.
@@ -1065,7 +1067,15 @@ two airports and landing window (the end of a window may differ by up to two min
   `SKY330` when only one such flight is open; when more than one is, the bot asks which day (see
   [below](#a-flight-number-flown-on-more-than-one-day)).
 - **It never guesses.** A flight of several legs, a row with no landing window, a flight that two Aeroconomy flights could be, or two rows
-  that want the same flight keep their automatic ID. A number the sheet gives itself (a *Flight Number* column) is never replaced.
+  that want the same flight keep their automatic ID. A number the sheet gives itself (a *Flight Number* column) is kept, with one exception:
+- **A number copied forward from last week is not used.** A schedule is often made by copying last week's rows, Flight Number cells
+  and all. Aeroconomy usually flies a route under the same number every week, so the copy is right; but when it gives the new week's
+  flights new numbers, the copied cell names last week's flight. A row whose number is the one Aeroconomy gave **the same route a week
+  earlier, in the same window**, while Aeroconomy gives this row's flight (exactly one flight, as above) **another number** that no flight
+  on that route that day shares, goes by Aeroconomy's number on the panel instead. The cell is **not** changed (the bot never writes over
+  anything in a cell); the report below says what was found, and emptying the cell lets the bot fill the right number in. An airline that
+  numbers its flights itself is never affected, since its numbers are not Aeroconomy's of the week before (`copiedNumbers` in
+  `src/services/aeroNumbers.ts`).
 - **It fills the sheet's Flight Number column in.** Where the bot writes to the sheet and the sheet has a *Flight Number* column, each
   row whose cell is **empty** and that is exactly one Aeroconomy flight (the same rules as above) gets that flight's number written
   into it, as the schedule is read: every such row in the sheet, past flights as well as future ones. The number written is the plain
@@ -1078,8 +1088,9 @@ two airports and landing window (the end of a window may differ by up to two min
   reports** (the server owner when there are none), once for each such row: the row, what differs with both values, and for a window the
   landings the bot would not count (it goes by the sheet's window, give or take an hour). A published flight that another row agrees with is
   that row's, a row whose number Aeroconomy lists that day is compared with that flight, flights sharing a window are all named and any of
-  their numbers will do, and a route and day Aeroconomy does not list is left alone. A message that cannot hold every row is followed by
-  the rest at the next read. Nothing is changed in the sheet or on the panel (`src/services/windowCheck.ts`).
+  their numbers will do, and a route and day Aeroconomy does not list is left alone. A row whose number was copied forward from last week
+  (above) says so, with the number the panel shows instead. A message that cannot hold every row is followed by the rest at the next
+  read. Nothing is changed in the sheet (`src/services/windowCheck.ts`).
 - **It goes slowly, in the background.** Aeroconomy limits how fast it can be asked, so the bot reads one page every two and a half
   seconds (a first read takes a few minutes), waits as long as a "slow down" says, and reads again every six hours. What it read is kept
   in the bot's database, so a restart does not start over. Nothing else the bot does waits for it.
@@ -1452,6 +1463,14 @@ the **Layout** tab (`mode:cards` goes back; the cards stay the default and are n
   pilot's picture, the full dates and times in the reader's own timezone, the backup; plus when the flight **opened**) **to that person only**, as a private reply that closes by itself
   after 90 seconds, or when they press another flight. For a completed flight it is the completed card (who flew it, when it
   landed, FsHub's link). Discord puts a private reply at the bottom of the channel, so the buttons carry what matters at a glance.
+- **Reserve on the card.** The card of a flight that still needs a pilot has a **Reserve** button (**Reserve all legs** on a flight of
+  several legs). Pressing it reserves that flight **at once, with no DM**: the rules are those of sending its ID in the Reserve
+  conversation (the airline's sheet gets your name, a flight beyond the panel's days is turned down), the card is drawn again with
+  your name on it, and a private message under it says how it went, and stays after the card closes. The button is not there on a
+  taken, completed or not-yet-bookable flight, or for someone without the role the panel is limited to; and everything is checked
+  again when it is pressed, so a card left open while someone else took the flight reserves nothing and says who has it. **The
+  first time**, the button opens [**My details**](#my-details-fshub-id-name-and-pay-account) instead, and the flight is reserved as
+  soon as the details are saved. To take only some legs of a flight, use the panel's **Reserve** button as before.
 - **15 flights to a message** (Discord allows 5 buttons in a row and 5 rows in a message, and two rows are the panel's own
   buttons), up to ten messages. The panel's buttons (Reserve, Search, Backup pilot, My flights, Complete) are under every message.
 - **Collapse and Expand.** Every message has a **Collapse** button that folds it to one line, such as

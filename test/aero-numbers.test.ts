@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { AeroconomyClient, AeroconomyError, AEROCONOMY_API, type AeroContract, type AeroFlight } from '../src/aeroconomy/client.js';
 import { setupCommand } from '../src/discord/commands/setup.js';
 import type { SourceJob, JobSource } from '../src/jobs/types.js';
-import { AeroNumbers, flightCodes, matchNumbers, type NumberedJob } from '../src/services/aeroNumbers.js';
+import { AeroNumbers, copiedNumbers, flightCodes, matchNumbers, type NumberedJob } from '../src/services/aeroNumbers.js';
 import { matchFlight } from '../src/services/flightEtas.js';
 import type { AirlineFlight } from '../src/fshub/liveFeed.js';
 import { SourceRefresher } from '../src/services/refresh.js';
@@ -265,6 +265,73 @@ describe('finding a flight\'s number', () => {
   });
 });
 
+describe('a number copied forward from last week', () => {
+  /** A week, in hours. */
+  const WEEK = 7 * 24;
+  // Last week this route flew as TST1011; this week Aeroconomy gave the same window the number TST453.
+  const flights = [flightAt('TST1011', 'EGLL-EGKK', -WEEK, 6 - WEEK), flightAt('TST453', 'EGLL-EGKK', 0, 6)];
+  const copiedRow = job('EGLL-EGKK', 0, 6, { flightNumber: 'TST1011', numberCell: 'TST1011' });
+  const withCell = (cell: string) => ({ ...copiedRow, flightNumber: cell, numberCell: cell });
+
+  it('is last week\'s number for the same route and window, where this week\'s flight has another', () => {
+    assert.deepEqual(copiedNumbers([copiedRow], flights), [{ cell: 'TST1011', code: 'TST453', number: 'TST453' }]);
+  });
+
+  it('is found however the cell writes the number', () => {
+    assert.deepEqual(copiedNumbers([withCell(' tst-01011 ')], flights), [{ cell: 'tst-01011', code: 'TST453', number: 'TST453' }]);
+  });
+
+  it('is not a number that agrees, a number of the airline\'s own, or the number of another flight of that route the same day', () => {
+    assert.deepEqual(copiedNumbers([withCell('TST 453')], flights), [null]);
+    assert.deepEqual(copiedNumbers([withCell('TST109')], flights), [null]);
+    // Two flights of the route that day: a cell naming the other one is a swap, not last week's copy.
+    assert.deepEqual(copiedNumbers([copiedRow], [...flights, flightAt('TST1011', 'EGLL-EGKK', 8, 14)]), [null]);
+  });
+
+  it('is not a number from two weeks back, or last week\'s in another window', () => {
+    assert.deepEqual(copiedNumbers([copiedRow], [flightAt('TST1011', 'EGLL-EGKK', -2 * WEEK, 6 - 2 * WEEK), flights[1]!]), [null]);
+    assert.deepEqual(copiedNumbers([copiedRow], [flightAt('TST1011', 'EGLL-EGKK', 2 - WEEK, 8 - WEEK), flights[1]!]), [null]);
+  });
+
+  it('is never guessed for a row that is not one flight alone, has several legs, or has no number', () => {
+    assert.deepEqual(copiedNumbers([copiedRow, job('EGLL-EGKK', 0, 6)], flights), [null, null], 'two rows want this week\'s flight');
+    assert.deepEqual(copiedNumbers([job('EGLL-EGKK', 0, 6)], flights), [null]);
+    assert.deepEqual(copiedNumbers([job('EGLL-EGKK-EGCC', 0, 6, { flightNumber: 'TST1011', numberCell: 'TST1011' })], flights), [null]);
+    assert.deepEqual(copiedNumbers([copiedRow], [flights[0]!, flightAt('TST453', 'EGLL-EGKK', 0, 6, 'cancelled')]), [null], 'this week\'s flight was cancelled');
+  });
+
+  it('gives the row Aeroconomy\'s number in a panel\'s refresh, leaves the cell and every other row as they were, and is counted', async () => {
+    const h = await makeHarness();
+    h.clock.now = NOW;
+    h.store.updatePanel(h.panel.id, { flightNumbers: true, fshubAirlineId: AIRLINE });
+    const read = [...flights, flightAt('TST1012', 'EGKK-EGCC', -WEEK, 6 - WEEK), flightAt('TST1012', 'EGKK-EGCC', 0, 6)];
+    h.store.setKv(`aeronum.${AIRLINE}`, JSON.stringify({ at: NOW, contracts: 1, flights: read.map((f) => [f.number, f.dep, f.arr, f.start, f.end, f.status]) }));
+    const numbers = new AeroNumbers({ store: h.store, client: { airlineContracts: async () => [], manifests: async () => [] }, now: () => h.clock.now });
+    const at = { availableFrom: T0, deadline: T0 + 6 * HOUR };
+    const rows = [
+      sj('copied', 'EGLL-EGKK', { ...at, flightNumber: 'TST1011', numberCell: 'TST1011' }),
+      sj('same', 'EGKK-EGCC', { ...at, flightNumber: 'TST1012', numberCell: 'TST1012' }), // copied too, but the route keeps its number every week
+      sj('own', 'EGPH-EGLL', { ...at, flightNumber: 'TST777', numberCell: 'TST777' }),
+    ];
+    const panel = () => h.store.getPanel(h.panel.id)!;
+    const out = numbers.enrich(panel(), rows);
+    assert.deepEqual(
+      out.map((j) => [j.flightNumber, j.numberFrom ?? null, j.numberCell]),
+      [
+        ['TST453', 'aeroconomy', 'TST1011'],
+        ['TST1012', null, 'TST1012'],
+        ['TST777', null, 'TST777'],
+      ],
+    );
+    assert.equal(numbers.coverage(panel())!.copied, 1);
+    numbers.enrich(panel(), rows.slice(1));
+    assert.equal(numbers.coverage(panel())!.copied, 0, 'counted afresh at each read of the sheet');
+    h.store.updatePanel(h.panel.id, { flightNumbers: false });
+    assert.deepEqual(numbers.enrich(panel(), rows), rows, 'switched off: the sheet\'s numbers as they are');
+    await h.close();
+  });
+});
+
 /* ------------------------------------------------------------------ the service */
 
 describe('reading Aeroconomy\'s flight numbers for a panel', () => {
@@ -437,10 +504,10 @@ describe('reading Aeroconomy\'s flight numbers for a panel', () => {
       sj('multi', 'EGLL-EGKK-EGCC', { availableFrom: NOW, deadline: NOW + 6 * HOUR }),
     ]);
     byContract.set(7, [flt('TST290', 'EGLL', 'EGKK', NOW, NOW + 6 * HOUR - 1000), flt('TST400', 'EGKK', 'EGCC', NOW, NOW + 6 * HOUR - 1000), flt('TST401', 'EGKK', 'EGCC', NOW, NOW + 6 * HOUR - 1000)]);
-    assert.deepEqual(numbers.coverage(h.store.getPanel(pid())!), { readAt: null, flights: 0, contracts: 0, open: 3, numbered: 0, ambiguous: 0, none: 3 });
+    assert.deepEqual(numbers.coverage(h.store.getPanel(pid())!), { readAt: null, flights: 0, contracts: 0, open: 3, numbered: 0, ambiguous: 0, none: 3, copied: 0 });
     await numbers.run();
     await numbers.idle();
-    assert.deepEqual(numbers.coverage(h.store.getPanel(pid())!), { readAt: NOW, flights: 3, contracts: 1, open: 3, numbered: 1, ambiguous: 1, none: 1 });
+    assert.deepEqual(numbers.coverage(h.store.getPanel(pid())!), { readAt: NOW, flights: 3, contracts: 1, open: 3, numbered: 1, ambiguous: 1, none: 1, copied: 0 });
     h.store.updatePanel(pid(), { fshubAirlineId: null });
     assert.equal(numbers.coverage(h.store.getPanel(pid())!), null);
   });

@@ -568,6 +568,82 @@ describe('a grid panel in Discord', () => {
       assert.equal(a.deletes, 0);
     });
 
+    describe('the Reserve button on the card', () => {
+      const ROLE = '300000000000000001';
+      const ids = (reply: any): string[] => (reply.components ?? []).flatMap((r: any) => r.toJSON().components.map((c: any) => c.custom_id));
+      const card = async (key: string, user: FakeUser = alice, o: Parameters<typeof fakeComponent>[2] = {}) => (await press(`panel:flight:${pid()}:${jobId(key)}`, user, o)).edits.at(-1);
+      const book = (key: string, user: FakeUser = alice, o: Parameters<typeof fakeComponent>[2] = {}) => press(`panel:book:${pid()}:${jobId(key)}`, user, o);
+      const holder = (key: string) => h.store.getJobView(jobId(key))!.legs[0]!.holder?.discordId ?? null;
+
+      it('is on the card of a flight that needs a pilot, and not on one that is taken or flown', async () => {
+        const open = await card('k0');
+        assert.deepEqual(ids(open), [`panel:book:${pid()}:${jobId('k0')}`]);
+        assert.equal(open.components[0].toJSON().components[0].label, 'Reserve');
+        assert.deepEqual(ids(await card('k1')), [], 'taken');
+        h.jobs.reserve(jobId('k2'), [1], USER_A);
+        h.jobs.complete(jobId('k2'), USER_A.discordId);
+        await d.panels.refresh(pid());
+        assert.deepEqual(ids(await card('k2')), [], 'flown');
+      });
+
+      it('says all legs on a flight of several', async () => {
+        h.jobs.sync(pid(), [sj('k0', 'EGLL-EGKK-EGCC', { availableFrom: T0 - HOUR, deadline: T0 + 40 * HOUR, aircraft: 'A320' })]);
+        await d.panels.refresh(pid());
+        assert.equal((await card('k0')).components[0].toJSON().components[0].label, 'Reserve all legs');
+      });
+
+      it('is shown only to members with the role the panel asks for', async () => {
+        h.store.updatePanel(pid(), { requiredRoleId: ROLE });
+        assert.deepEqual(ids(await card('k0')), []);
+        assert.equal(ids(await card('k0', alice, { roles: [ROLE] })).length, 1);
+        await assert.rejects(book('k0'), /limited to members with the/, 'and checked again when it is pressed');
+        assert.equal(holder('k0'), null);
+      });
+
+      it('reserves the flight at once, with no DM, draws the card again, and says so in a message of its own', async () => {
+        await card('k0');
+        const c = await book('k0');
+        assert.equal(holder('k0'), USER_A.discordId);
+        assert.equal(alice.dms.length, 0, 'no DM');
+        assert.equal(h.store.getSession(alice.id, h.clock.now), null, 'no conversation');
+        assert.equal(c.modals.length, 0);
+        const redrawn = c.edits.at(-1);
+        const fields = Object.fromEntries(redrawn.embeds[0].toJSON().fields.map((f: any) => [f.name, f.value]));
+        assert.match(fields['PILOT'], new RegExp(`<@${USER_A.discordId}>`));
+        assert.deepEqual(ids(redrawn), [], 'the button goes once the flight is taken');
+        assert.equal(c.followUps.length, 1);
+        assert.equal(c.followUps[0].flags, 64, 'only the pilot sees it');
+        assert.match(c.followUps[0].content, /✅ \*\*TST-001\*\* \(EGLL → EGKK\) is reserved for you\./);
+        assert.match(c.followUps[0].content, /The panel has been updated with your name\./);
+      });
+
+      it('reserves nothing, and says who has it, when the flight was taken after the card was shown', async () => {
+        await card('k0');
+        h.jobs.reserve(jobId('k0'), [1], USER_B);
+        const c = await book('k0');
+        assert.equal(holder('k0'), USER_B.discordId);
+        assert.match(c.followUps[0].content, new RegExp(`already taken by <@${USER_B.discordId}>`));
+        assert.match(c.followUps[0].content, /Nothing was reserved\./);
+      });
+
+      it('says so, and takes the button off the card, for a flight that has left the panel', async () => {
+        await card('k0');
+        h.jobs.sync(pid(), []);
+        const c = await book('k0');
+        assert.match(c.followUps[0].content, /no longer open, so I haven't reserved it/);
+        assert.deepEqual(c.edits.at(-1), { components: [] });
+        assert.equal(holder('k0'), null);
+      });
+
+      it('opens the My details form first for a pilot the bot has no FsHub ID for, reserving nothing yet', async () => {
+        const dave = d.client.user(new FakeUser('444444444444444444', 'dave'));
+        const c = await book('k0', dave);
+        assert.equal(c.modals[0].toJSON().custom_id, `pilot:form:${pid()}:f${jobId('k0')}`);
+        assert.equal(c.defers.length, 0, 'a form has to be the first answer to a press');
+        assert.equal(holder('k0'), null);
+      });
+    });
+
     it('takes the card away by itself after 90 seconds', async () => {
       // Timers are faked only around the press, and nothing here waits on a real one.
       mock.timers.enable({ apis: ['setTimeout'] });

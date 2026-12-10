@@ -114,6 +114,22 @@ describe('what the managers are sent', () => {
     assert.ok(text.includes(`…and ${40 - listed.length} more, which I will send when I next read the sheet.`));
   });
 
+  it('says when a number looks copied from last week, what the panel shows instead, and how to put the sheet right', () => {
+    const f = [flight('SKY1011', 'LSZH-EGLL', at(-7, 6), at(-7, 23, 59) + 59_000), flight('SKY531', 'LSZH-EGLL', at(0, 6), at(0, 23, 59) + 59_000)];
+    const copied = rowMismatches([row('copy', 'LSZH-EGLL', at(0, 6), at(0, 23, 59), numbered('SKY1011'))], f, at(0, 3));
+    assert.equal(copied[0]?.copied, true);
+    const { text } = mismatchMessage('Test Air', copied, undefined);
+    assert.ok(
+      text.includes("**Flight number:** sheet SKY1011, Aeroconomy SKY531. SKY1011 was this route's number a week earlier, so the row looks copied from last week: the panel shows SKY531 for this flight. To put the sheet right, type SKY531 in the cell, or empty it if I fill in your sheet's flight numbers."),
+      text,
+    );
+    assert.match(text, /by its flight number \(unless it is last week's, copied forward\)/);
+
+    const own = rowMismatches([row('own', 'LSZH-EGLL', at(0, 6), at(0, 23, 59), numbered('SKY900'))], f, at(0, 3));
+    assert.equal(own[0]?.copied, undefined, 'a number that was not last week\'s is the airline\'s own');
+    assert.doesNotMatch(mismatchMessage('Test Air', own, undefined).text, /copied/);
+  });
+
   it('can say the row because the sheet reader keeps it', () => {
     const csv = 'Route,Date,Landing Window Zulu,Pilot\nLSZH-EGLL,11/12/2026,1200-0600,\n';
     const fetched = parseSheetCsv(csv, T0);

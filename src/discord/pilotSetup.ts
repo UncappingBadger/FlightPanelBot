@@ -7,11 +7,11 @@ import { RETRY_PROMISE } from '../services/sheetRetries.js';
 import { plainText, truncate } from '../util/format.js';
 import { BANKING_FORM_INTRO, tokenFromForm } from './banking.js';
 import type { BotContext, ComponentHandler, ComponentInteraction } from './context.js';
-import { answerPilotAsk, carryOnWaitingDm, continueAfterForm } from './dm.js';
+import { answerPilotAsk, carryOnWaitingDm, continueAfterForm, reserveFromCard } from './dm.js';
 import { UserError } from './errors.js';
 import { memberHasRole } from './guard.js';
 import { checkPilotId, clearAsk, confirmIdText, noSuchPilotText, noteAsk, pendingAsk, pilotLabel, rememberPilotId, yesNoRow } from './pilotCheck.js';
-import { draftKey, fixButton, formModal, formOrigin, pilotFormModal, problemWith, readDraft, saveDraft, type Draft, type FormOrigin, type FormValues } from './pilotForm.js';
+import { draftKey, fixButton, formModal, formOrigin, isCardOrigin, pilotFormModal, problemWith, readDraft, saveDraft, type Draft, type FormOrigin, type FormValues } from './pilotForm.js';
 import { applyPilotName, REFUSAL_TEXT, savedPilotInfo, savePilotInfo, syncPilotInfo, type PilotInfoOutcome } from './pilotRecord.js';
 import { noPings } from './ui.js';
 
@@ -121,6 +121,7 @@ async function finish(ctx: BotContext, interaction: ButtonInteraction | ModalSub
   const waiting = ctx.store.getSession(user.id, ctx.now());
   const same = origin === 'me' || (waiting?.panelId === panel.id && (waiting.purpose ?? 'reserve') === origin);
   if (same && (await carryOnWaitingDm(ctx, user))) notes.push("📬 I've carried on in our DM.");
+  else if (isCardOrigin(origin)) notes.push(await reserveFromCard(ctx, user, panel, Number(origin.slice(1))));
   else if (origin !== 'me') notes.push(await continueAfterForm(ctx, user, panel, origin));
 
   const payments = ctx.banking?.link(user.id)?.step === 'active';

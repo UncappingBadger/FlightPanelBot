@@ -37,9 +37,9 @@ import { COMMANDS_REQUEST, showCommands } from './commandsList.js';
 import { CONTRIBUTIONS_REQUEST, showContributions } from './contributions.js';
 import { ALREADY_ANSWERED, discordErrorCode, isDmClosed, UserError } from './errors.js';
 import { memberHasRole } from './guard.js';
-import { handleGridAction } from './gridHandlers.js';
+import { flightCard, handleGridAction } from './gridHandlers.js';
 import { askAgain, checkPilotId, clearAsk, confirmIdText, NO_ANSWER, noSuchPilotText, noteAsk, pendingAsk, pilotLabel, rememberPilotId, YES_ANSWER, yesNoRow, type PilotAsk, type PilotCheck } from './pilotCheck.js';
-import { confirmAgain, pilotFormModal } from './pilotForm.js';
+import { confirmAgain, pilotFormModal, type FormOrigin } from './pilotForm.js';
 import { applyPilotName, syncPilotInfo } from './pilotRecord.js';
 import { MAX_FOLLOWERS } from './panel.js';
 import { avatarIdsOf, flightFacts, noPings, jobBlock, searchEmbeds, stampFiles } from './ui.js';
@@ -171,7 +171,7 @@ function writesToSheet(ctx: BotContext, panel: Panel, legCount: number): boolean
  * shows the flight finished), the reservation is undone and the person is told. If the sheet can't
  * be reached the reservation stands, and the person is told it isn't in the sheet yet.
  */
-async function reserveFor(ctx: BotContext, user: Person, jobId: number, legNos: number[]): Promise<string> {
+async function reserveFor(ctx: BotContext, user: Person, jobId: number, legNos: number[], from: 'dm' | 'card' = 'dm'): Promise<string> {
   const { res, sheet } = await reserveAndClaim(ctx, user, jobId, legNos);
   const code = res.job.job.code;
   switch (sheet.kind) {
@@ -182,7 +182,7 @@ async function reserveFor(ctx: BotContext, user: Person, jobId: number, legNos: 
     case 'unreachable':
       return `${outcomeText(res)}\n⚠️ ${sheet.retrying ? `I couldn't make sure the airline's sheet was updated (${aside(sheet.message)}), so it may not show your name yet. ${RETRY_PROMISE}` : `I couldn't update the airline's sheet (${aside(sheet.message)}), so it doesn't show your name yet. Please ask a manager to add you to **${code}** there.`}`;
     case 'written':
-      return `${outcomeText(res)}\n📝 I've put **${plainText(sheet.name)}** against it in the airline's sheet. Not how you appear there? Reply \`name <your name>\` and I'll use that from now on.`;
+      return `${outcomeText(res)}\n📝 I've put **${plainText(sheet.name)}** against it in the airline's sheet. Not how you appear there? ${from === 'card' ? 'Send me \`name <your name>\` in a DM' : 'Reply \`name <your name>\`'} and I'll use that from now on.`;
   }
 }
 
@@ -369,12 +369,7 @@ async function startReservation(ctx: BotContext, interaction: ButtonInteraction,
   }
 
   const user = interaction.user;
-  // If the airline's sheet will carry this person's name, start from their server nickname (they can change it with `name …`).
-  if (ctx.writeback?.enabledFor(panel) && !ctx.store.getPilotName(user.id)) {
-    const member = interaction.member;
-    const nickname = member && 'displayName' in member ? member.displayName : null;
-    ctx.store.setPilotName(user.id, sheetNameOf(str(nickname, 40), str(user.globalName, 40), user.username), ctx.now());
-  }
+  nameFromNickname(ctx, panel, interaction);
   ctx.store.upsertSession({ discordId: user.id, panelId, step: 'await_code', expiresAt: ctx.now() + SESSION_TTL_MS });
   try {
     const dm = await user.send({ content: askCodeText(ctx, panel), allowedMentions: noPings });
@@ -386,6 +381,62 @@ async function startReservation(ctx: BotContext, interaction: ButtonInteraction,
     if (isDmClosed(e)) {
       throw new UserError("I couldn't send you a DM. Allow direct messages from server members (Server name → Privacy Settings), then press **Reserve** again.");
     }
+    throw e;
+  }
+}
+
+/** If the airline's sheet will carry this person's name and none is known yet, start from their server nickname (they can change it with `name …`). */
+function nameFromNickname(ctx: BotContext, panel: Panel, interaction: ButtonInteraction): void {
+  const user = interaction.user;
+  if (!ctx.writeback?.enabledFor(panel) || ctx.store.getPilotName(user.id)) return;
+  const member = interaction.member;
+  const nickname = member && 'displayName' in member ? member.displayName : null;
+  ctx.store.setPilotName(user.id, sheetNameOf(str(nickname, 40), str(user.globalName, 40), user.username), ctx.now());
+}
+
+/**
+ * The Reserve button on a flight's card (a grid panel shows the card privately when the flight is pressed): reserve that flight at once,
+ * with no DM conversation, just as if its ID had been sent in one (the airline's sheet included). A pilot the bot has no FsHub ID for gets the
+ * My details form first, and the flight is reserved as soon as that is saved. The card is then drawn again as the flight now stands, and
+ * what happened is said under it, in a message that stays when the card closes.
+ */
+async function bookFromCard(ctx: BotContext, interaction: ButtonInteraction, panelId: number, rawJobId: string | undefined): Promise<void> {
+  const jobId = Number(rawJobId);
+  if (!rawJobId || !Number.isInteger(jobId)) throw new UserError('That button is out of date.');
+  const panel = panelFor(ctx, interaction, panelId);
+  if (panel.requiredRoleId && !memberHasRole(interaction, panel.requiredRoleId)) {
+    throw new UserError(`Reserving flights for **${panel.airlineName}** is limited to members with the <@&${panel.requiredRoleId}> role.`);
+  }
+  if (ctx.store.getPilotId(interaction.user.id) === null) {
+    // A form has to be the very first answer to a press, so nothing is waited for before it.
+    const origin: FormOrigin = `f${jobId}`;
+    const again = confirmAgain(ctx, panel, interaction, origin);
+    if (again) await interaction.reply({ ...again, flags: MessageFlags.Ephemeral, allowedMentions: noPings });
+    else await interaction.showModal(pilotFormModal(ctx, panel, interaction, origin));
+    return;
+  }
+  await interaction.deferUpdate();
+  nameFromNickname(ctx, panel, interaction);
+  const outcome = await reserveFromCard(ctx, interaction.user, panel, jobId);
+  // The card is drawn again as the flight now stands, or loses its button when the flight has left the panel. It may have closed by itself
+  // meanwhile (it does after a minute and a half): then there is nothing to draw.
+  const view = ctx.jobs.view(jobId);
+  const onPanel = view !== null && view.job.panelId === panel.id && (view.job.status === 'open' || view.job.completedAt !== null);
+  await interaction.editReply(view && onPanel ? await flightCard(ctx, panel, view, interaction) : { components: [] }).catch(() => undefined);
+  await interaction.followUp({ content: outcome, flags: MessageFlags.Ephemeral, allowedMentions: noPings });
+}
+
+/**
+ * Reserve a flight from its card: every leg of it (the card only offers this when no leg is taken). Returns what to tell the pilot; a flight
+ * that has closed, been taken or gone beyond the bookable days meanwhile is said, not thrown.
+ */
+export async function reserveFromCard(ctx: BotContext, user: Person, panel: Panel, jobId: number): Promise<string> {
+  const view = ctx.jobs.view(jobId);
+  if (!view || view.job.panelId !== panel.id || view.job.status !== 'open') return "That flight is no longer open, so I haven't reserved it. The panel will update in a moment.";
+  try {
+    return await reserveFor(ctx, user, jobId, view.legs.map((l) => l.legNo), 'card');
+  } catch (e) {
+    if (e instanceof JobError) return `⚠️ ${e.message} I haven't reserved it.`;
     throw e;
   }
 }
@@ -2055,6 +2106,7 @@ export const panelHandler: ComponentHandler = {
     ctx.panels.touch(panelId); // a button pressed on a grid panel keeps its folded messages folded a while longer
     if (action === 'flight' || action === 'fold' || action === 'foldall' || action === 'unfoldall') return handleGridAction(ctx, interaction, action, panelId, extra);
     if (action === 'reserve' && interaction.isButton()) return startReservation(ctx, interaction, panelId);
+    if (action === 'book' && interaction.isButton()) return bookFromCard(ctx, interaction, panelId, extra);
     if (action === 'details' && interaction.isButton()) {
       const panel = panelFor(ctx, interaction, panelId);
       if (panel.requiredRoleId && !memberHasRole(interaction, panel.requiredRoleId)) {
