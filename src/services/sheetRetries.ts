@@ -3,6 +3,8 @@ import { silentLogger, type Logger } from '../util/log.js';
 import { appNow } from '../util/clock.js';
 import { plainText, truncate } from '../util/format.js';
 import { JobError, type JobService } from './jobs.js';
+import { plainName } from './pilotLabel.js';
+import { sheetLabel } from './pilotNames.js';
 import type { ManagerLookup } from './safetyReport.js';
 import { RETRYABLE, WriteBackError, type SheetWriteBack } from './writeback.js';
 
@@ -137,6 +139,15 @@ export class SheetRetries {
     }
   }
 
+  /**
+   * What the bot would write for this pilot in this panel's sheet now: the name they have given it (else the one in the change being waited for) with
+   * their FsHub ID as it is now. A name or an ID changed again since makes this a different change, and the one waiting is dropped.
+   */
+  private nameNow(panel: Panel, r: SheetRetry): string {
+    const given = this.d.store.getPilotName(r.discordId as string);
+    return sheetLabel(this.d.store, panel, r.discordId as string, given ?? plainName(r.name));
+  }
+
   private async apply(wb: RetryWriter, panel: Panel, r: SheetRetry): Promise<Outcome> {
     const store = this.d.store;
     const legs = (store.getJobView(r.jobId)?.legs ?? []).filter((l) => l.holder?.discordId === r.discordId);
@@ -173,7 +184,7 @@ export class SheetRetries {
         if (backs) return { kind: 'moot' };
         return { kind: (await wb.unclaimBackup(panel, r.sourceKey, r.name)) ? 'done' : 'moot' };
       case 'rename': {
-        if (!holds || !open || store.getPilotName(r.discordId as string) !== r.name) return { kind: 'moot' };
+        if (!holds || !open || this.nameNow(panel, r) !== r.name) return { kind: 'moot' };
         // Not the old name in the cell: the first try may have taken, or the cell is empty. Either way it should say the new one.
         if (!(await wb.rename(panel, r.sourceKey, r.oldName as string, r.name))) await wb.claim(panel, r.sourceKey, r.name);
         named(r.name);
@@ -181,7 +192,7 @@ export class SheetRetries {
         return { kind: 'done' };
       }
       case 'rename-backup':
-        if (!backs || !open || store.getPilotName(r.discordId as string) !== r.name) return { kind: 'moot' };
+        if (!backs || !open || this.nameNow(panel, r) !== r.name) return { kind: 'moot' };
         if (!(await wb.renameBackup(panel, r.sourceKey, r.oldName as string, r.name)) && !(await wb.claimBackup(panel, r.sourceKey, r.name))) return { kind: 'moot' };
         store.setBackupSheetName(r.jobId, r.discordId as string, r.name);
         return { kind: 'done' };

@@ -16,6 +16,11 @@ the sheet follows:
 
 Once an hour the bot also goes back over the backups already down for flights and writes in any that never reached the sheet.
 
+**A name goes in with the pilot's FsHub ID after it**, in brackets, like `Alex Smith (FSHub 32411)`, where the bot knows the ID. It is there for anything else
+that reads your sheet (a tool the airline keeps beside it, say). The bot treats `Alex Smith` and `Alex Smith (FSHub 32411)` as the same pilot, so names a manager
+typed still work. If your sheet has formulas that look for the plain name, switch the ID off for the airline with `/setup writeback pilot-id:off`
+(or the **Sheet write-back** tab of the settings page): names are then written alone, as before.
+
 It never writes anywhere else: no other cell, no other tab (the "Pilot Info" tab is never read or written), no
 formatting (apart from giving a *Distance (NM)* cell a plain number format when it was formatted as a date or money, so a distance shows as a distance). Before every write it reads the tab again and finds the flight's row by its route and date, so
 inserting or sorting rows is safe. If the sheet already names someone else (as pilot, or as backup), or already shows the flight

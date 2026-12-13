@@ -12,7 +12,7 @@ import { UserError } from './errors.js';
 import { memberHasRole } from './guard.js';
 import { checkPilotId, clearAsk, confirmIdText, noSuchPilotText, noteAsk, pendingAsk, pilotLabel, rememberPilotId, yesNoRow } from './pilotCheck.js';
 import { draftKey, fixButton, formModal, formOrigin, isCardOrigin, pilotFormModal, problemWith, readDraft, saveDraft, type Draft, type FormOrigin, type FormValues } from './pilotForm.js';
-import { applyPilotName, REFUSAL_TEXT, savedPilotInfo, savePilotInfo, syncPilotInfo, type PilotInfoOutcome } from './pilotRecord.js';
+import { applyPilotName, REFUSAL_TEXT, relabelPilot, savedPilotInfo, savePilotInfo, syncPilotInfo, type PilotInfoOutcome } from './pilotRecord.js';
 import { noPings } from './ui.js';
 
 /**
@@ -99,14 +99,16 @@ async function confirmForm(ctx: BotContext, interaction: ButtonInteraction, pane
 async function finish(ctx: BotContext, interaction: ButtonInteraction | ModalSubmitInteraction, panel: Panel, origin: FormOrigin, draft: Draft): Promise<void> {
   const user = interaction.user;
   const id = parsePilotId(draft.fshub) as number;
-  if (ctx.store.getPilotId(user.id) !== id) rememberPilotId(ctx, user.id, id, draft.fshubName);
+  const idChanged = ctx.store.getPilotId(user.id) !== id;
+  if (idChanged) rememberPilotId(ctx, user.id, id, draft.fshubName);
   clearAsk(ctx, user.id);
 
   const notes: string[] = [];
   const before = ctx.store.getPilotName(user.id);
   const formerNames = before && before !== draft.name ? [before] : [];
-  if (before !== draft.name) {
-    const { moved, later, failed } = await applyPilotName(ctx, user.id, draft.name);
+  // A name or an ID that has changed is changed in the sheets where the bot has already written it (the ID follows the name there).
+  if (before !== draft.name || idChanged) {
+    const { moved, later, failed } = before !== draft.name ? await applyPilotName(ctx, user.id, draft.name) : await relabelPilot(ctx, user.id);
     const flights = (n: number) => `${n} flight${n === 1 ? '' : 's'}`;
     if (moved > 0) notes.push(`I've changed your name on ${flights(moved)} you already had in the sheet.`);
     if (later > 0) notes.push(`⚠️ I couldn't change your name on ${flights(later)} yet. ${RETRY_PROMISE}`);

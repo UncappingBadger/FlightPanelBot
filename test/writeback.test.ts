@@ -13,6 +13,7 @@ import { SheetsApi, SheetsError } from '../src/google/sheetsApi.js';
 import { colLetter, parseScheduleValues } from '../src/jobs/sheet.js';
 import { backupSheetCleaner } from '../src/services/backupSheet.js';
 import { COMPLETE_AFTER_DEADLINE_MS, COMPLETION_GRACE_MS, JobError } from '../src/services/jobs.js';
+import { setSheetIdOn, sheetIdOn } from '../src/services/pilotNames.js';
 import { refreshIntervalFor, REFRESH_INTERVAL_MS, SHEET_REFRESH_INTERVAL_MS } from '../src/services/refresh.js';
 import { SheetWriteBack, WriteBackError } from '../src/services/writeback.js';
 import { AIRLINE, CHANNEL, GUILD, HOUR, makeHarness, sj, T0, USER_A, USER_B, type Harness } from './helpers.js';
@@ -737,28 +738,35 @@ describe('pilots reserving, releasing and completing flights with write-back on'
   describe('reserving', () => {
     it('puts the pilot\'s name in the sheet, remembers what it wrote, and tells them how to change it', async () => {
       await reserve(alice, 'TST-001');
-      assert.equal(g.cell('E3'), 'alice');
-      assert.equal(view(K.open).legs[0]!.holder?.sheetName, 'alice');
+      assert.equal(g.cell('E3'), 'alice (FSHub 1001)', "the pilot's FsHub ID goes after the name");
+      assert.equal(view(K.open).legs[0]!.holder?.sheetName, 'alice (FSHub 1001)');
       assert.match(alice.lastText, /reserved for you/);
-      assert.match(alice.lastText, /📝 I've put \*\*alice\*\* against it in the airline's sheet\. Not how you appear there\? Reply `name <your name>`/);
+      assert.match(alice.lastText, /📝 I've put \*\*alice \\\(FSHub 1001\\\)\*\* against it in the airline's sheet\. Not how you appear there\? Reply `name <your name>`/);
     });
 
     it('starts from their server nickname when they have one', async () => {
       await reserve(alice, 'TST-001', { nickname: 'Alice N' });
-      assert.equal(g.cell('E3'), 'Alice N');
-      assert.equal(h.store.getPilotName(alice.id), 'Alice N');
+      assert.equal(g.cell('E3'), 'Alice N (FSHub 1001)');
+      assert.equal(h.store.getPilotName(alice.id), 'Alice N', 'the name they are remembered by has no ID in it');
     });
 
     it('keeps using the name they have chosen', async () => {
       await say(alice, 'name Captain Alice');
       await reserve(alice, 'TST-001', { nickname: 'Something Else' });
-      assert.equal(g.cell('E3'), 'Captain Alice');
+      assert.equal(g.cell('E3'), 'Captain Alice (FSHub 1001)');
+    });
+
+    it('writes the name alone when an admin has turned the FsHub ID off for the panel', async () => {
+      setSheetIdOn(h.store, pid(), false);
+      await reserve(alice, 'TST-001');
+      assert.equal(g.cell('E3'), 'alice');
+      assert.equal(view(K.open).legs[0]!.holder?.sheetName, 'alice');
     });
 
     it('shows the pilot once on the panel, not twice, after the sheet is read back', async () => {
       await reserve(alice, 'TST-001');
-      syncFromSheet(); // the hourly read now sees "alice" in the Pilot column
-      assert.equal(view(K.open).legs[0]!.sheetHolder, 'alice');
+      syncFromSheet(); // the hourly read now sees "alice (FSHub 1001)" in the Pilot column
+      assert.equal(view(K.open).legs[0]!.sheetHolder, 'alice (FSHub 1001)');
       await d.panels.refresh(pid());
       assert.match(panelText(), new RegExp(`^TST-001 ·[^\\n]*\\n## [^\\n]*\\n(?:[A-Z ]+: [^\\n]*\\n)*PILOT: <@${USER_A.discordId}> · FsHub #1001$`, 'm'));
       assert.doesNotMatch(panelText(), /schedule: alice/);
@@ -781,6 +789,22 @@ describe('pilots reserving, releasing and completing flights with write-back on'
       assert.equal(g.cell('E3'), 'Sam');
       await settle();
       assert.match(panelText(), /Sam \*\(in the schedule\)\*/);
+    });
+
+    it('does not take a flight the sheet gives to another pilot of the same name, told apart by their FsHub ID', async () => {
+      g.values[2]![4] = 'alice (FSHub 9999)';
+      await reserve(alice, 'TST-001');
+      assert.match(alice.lastText, /already names \*\*alice \\?\(FSHub 9999\\?\)\*\* for that flight\. So I haven't reserved \*\*TST-001\*\* for you/);
+      assert.equal(view(K.open).legs[0]!.holder, null);
+      assert.equal(g.cell('E3'), 'alice (FSHub 9999)');
+    });
+
+    it('takes a flight whose cell has their name typed without the ID as theirs, and leaves it as typed', async () => {
+      g.values[2]![4] = 'Alice';
+      await reserve(alice, 'TST-001');
+      assert.match(alice.lastText, /reserved for you/);
+      assert.equal(view(K.open).legs[0]!.holder?.username, 'alice');
+      assert.equal(g.cell('E3'), 'Alice', 'what a manager typed is not rewritten');
     });
 
     it('does not reserve a flight the sheet shows as completed', async () => {
@@ -861,7 +885,7 @@ describe('pilots reserving, releasing and completing flights with write-back on'
       assert.equal(view(K.open).legs[0]!.sheetHolder, null);
       await reserve(bob, 'TST-001');
       assert.equal(view(K.open).legs[0]!.holder?.username, 'bob');
-      assert.equal(g.cell('E3'), 'bob');
+      assert.equal(g.cell('E3'), 'bob (FSHub 1002)');
     });
 
     it('takes the name off even when it is given back while the sheet is still being written', async () => {
@@ -943,8 +967,8 @@ describe('pilots reserving, releasing and completing flights with write-back on'
       await reserve(alice, 'TST-001');
       await reserve(alice, 'TST-004');
       await say(alice, 'name Alex Smith');
-      assert.deepEqual([g.cell('E3'), g.cell('E7')], ['Alex Smith', 'Alex Smith']);
-      assert.equal(view(K.open).legs[0]!.holder?.sheetName, 'Alex Smith');
+      assert.deepEqual([g.cell('E3'), g.cell('E7')], ['Alex Smith (FSHub 1001)', 'Alex Smith (FSHub 1001)']);
+      assert.equal(view(K.open).legs[0]!.holder?.sheetName, 'Alex Smith (FSHub 1001)');
       assert.match(alice.lastText, /changed it on 2 flights/);
     });
 
@@ -953,6 +977,60 @@ describe('pilots reserving, releasing and completing flights with write-back on'
       g.values[2]![4] = 'Sam';
       await say(alice, 'name Alex Smith');
       assert.equal(g.cell('E3'), 'Sam');
+    });
+
+    describe("when their FsHub ID changes", () => {
+      const giveId = async (id: number) => {
+        await say(alice, `fshub ${id}`);
+        await say(alice, 'yes');
+      };
+      const releaseOpen = () => press(alice, `panel:release:${pid()}`, { values: [`${job(K.open).id}:1`] });
+
+      it('changes the ID after their name in the sheet, and giving the flight back still finds it', async () => {
+        await reserve(alice, 'TST-001');
+        await reserve(alice, 'TST-004');
+        await giveId(2002);
+        assert.equal(h.store.getPilotId(alice.id), 2002);
+        assert.deepEqual([g.cell('E3'), g.cell('E7')], ['alice (FSHub 2002)', 'alice (FSHub 2002)']);
+        assert.equal(view(K.open).legs[0]!.holder?.sheetName, 'alice (FSHub 2002)', 'remembered as written');
+        syncFromSheet();
+        assert.equal(view(K.open).legs[0]!.sheetHolder, 'alice (FSHub 2002)');
+        await releaseOpen();
+        assert.equal(g.cell('E3'), '', 'taken off under the new ID');
+      });
+
+      it('does the same when a manager corrects the ID', async () => {
+        await reserve(alice, 'TST-001');
+        const f = fakeInteraction({ sub: 'id-add', userId: '555555555555555555', admin: true, options: { user: alice, id: '3003' } });
+        await setupCommand.execute(d.ctx, f.i);
+        await settle();
+        assert.equal(h.store.getPilotId(alice.id), 3003);
+        assert.equal(g.cell('E3'), 'alice (FSHub 3003)');
+      });
+
+      it('does not change a cell that someone else has named since', async () => {
+        await reserve(alice, 'TST-001');
+        g.values[2]![4] = 'Sam';
+        await giveId(2002);
+        assert.equal(g.cell('E3'), 'Sam');
+      });
+
+      it('writes nothing when the panel has the ID switched off, since the name is the same', async () => {
+        setSheetIdOn(h.store, pid(), false);
+        await reserve(alice, 'TST-001');
+        const writes = g.writes.length;
+        await giveId(2002);
+        assert.equal(h.store.getPilotId(alice.id), 2002);
+        assert.equal(g.writes.length, writes);
+        assert.equal(g.cell('E3'), 'alice');
+      });
+
+      it('is told again, after a name change, with the new ID', async () => {
+        await reserve(alice, 'TST-001');
+        await giveId(2002);
+        await say(alice, 'name Alex Smith');
+        assert.equal(g.cell('E3'), 'Alex Smith (FSHub 2002)');
+      });
     });
 
     it('says when the sheet could not be updated', async () => {
@@ -976,7 +1054,7 @@ describe('pilots reserving, releasing and completing flights with write-back on'
       await say(alice, 'name Alex Smith');
       assert.ok(h.store.getSession(alice.id, h.clock.now), 'the conversation is still open');
       await say(alice, 'TST-001');
-      assert.equal(g.cell('E3'), 'Alex Smith');
+      assert.equal(g.cell('E3'), 'Alex Smith (FSHub 1001)');
     });
   });
 
@@ -1008,7 +1086,7 @@ describe('pilots reserving, releasing and completing flights with write-back on'
 
       const done = await press(alice, confirm);
       assert.match(done.edits[0].content, /✅ \*\*TST-001\*\* is completed and ticked in the airline's sheet\. Nice flying!/);
-      assert.deepEqual([g.cell('E3'), g.cell('H3')], ['alice', 'TRUE']);
+      assert.deepEqual([g.cell('E3'), g.cell('H3')], ['alice (FSHub 1001)', 'TRUE']);
       const j = job(K.open);
       assert.deepEqual([j.status, j.completedAt, j.completedBy], ['expired', T0, alice.id]);
       assert.equal(h.jobs.open(pid()).some((v) => v.job.id === j.id), false);
@@ -1030,7 +1108,35 @@ describe('pilots reserving, releasing and completing flights with write-back on'
       h.store.updatePanel(pid(), { writeback: true });
       assert.equal(g.cell('E3'), '');
       await complete(alice, [K.open]);
-      assert.deepEqual([g.cell('E3'), g.cell('H3')], ['alice', 'TRUE']);
+      assert.deepEqual([g.cell('E3'), g.cell('H3')], ['alice (FSHub 1001)', 'TRUE']);
+    });
+
+    it('ticks a flight whose cell has the name without the ID, as written before the ID was added', async () => {
+      setSheetIdOn(h.store, pid(), false);
+      await reserve(alice, 'TST-001');
+      setSheetIdOn(h.store, pid(), true);
+      assert.equal(g.cell('E3'), 'alice');
+      await complete(alice, [K.open]);
+      assert.deepEqual([g.cell('E3'), g.cell('H3')], ['alice', 'TRUE'], 'the name that was there is left as it was');
+      assert.equal(job(K.open).completedBy, alice.id);
+    });
+
+    it('ticks a flight whose cell has their name typed by a manager, without the ID', async () => {
+      h.store.updatePanel(pid(), { writeback: false });
+      await reserve(alice, 'TST-001');
+      h.store.updatePanel(pid(), { writeback: true });
+      g.values[2]![4] = 'Alice';
+      await complete(alice, [K.open]);
+      assert.deepEqual([g.cell('E3'), g.cell('H3')], ['Alice', 'TRUE']);
+    });
+
+    it("does not tick a flight the sheet has given to another pilot of the same name, told apart by their ID", async () => {
+      await reserve(alice, 'TST-001');
+      g.values[2]![4] = 'alice (FSHub 9999)';
+      const { done } = await complete(alice, [K.open]);
+      assert.match(done!.edits[0].content, /⚠️ \*\*TST-001\*\* isn't completed: The sheet names \*\*alice [^*]*9999[^*]*\*\* for that flight, so I haven't ticked it/);
+      assert.equal(g.cell('H3'), 'FALSE');
+      assert.equal(job(K.open).completedAt, null);
     });
 
     it('does not complete a flight the sheet has given to someone else', async () => {
@@ -1378,6 +1484,22 @@ describe('/setup writeback and the sheet link', () => {
       assert.equal(panelOf().writeback, false);
       assert.match(text(await run('writeback', { options: { mode: 'on' } })), /write-back is \*\*on\*\*\./);
       assert.equal(panelOf().writeback, true);
+    });
+
+    it("switches the pilot's FsHub ID after the name off and on for a panel, and says which it is", async () => {
+      await boot(wb);
+      await link();
+      assert.match(text(await run('writeback')), /Names are written with the pilot's FsHub ID after them, like `Alex Smith \(FSHub 32411\)`/);
+      assert.match(text(await run('writeback', { options: { 'pilot-id': 'off' } })), /Names are written alone, with no FsHub ID after them/);
+      assert.equal(sheetIdOn(h.store, panelOf().id), false);
+      assert.equal(panelOf().writeback, true, 'write-back itself is not changed');
+      assert.match(text(await run('writeback', { options: { 'pilot-id': 'on' } })), /Names are written with the pilot's FsHub ID after them/);
+      assert.equal(sheetIdOn(h.store, panelOf().id), true);
+    });
+
+    it('says nothing of the ID where there is no sheet to write to', async () => {
+      await boot(wb);
+      assert.doesNotMatch(text(await run('writeback')), /FsHub ID/);
     });
 
     it('shows in /setup panels', async () => {

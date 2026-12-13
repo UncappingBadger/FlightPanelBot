@@ -153,9 +153,9 @@ const META: Record<string, Meta> = {
     scope: 'airline',
     status: 'overview',
     submit: 'Apply (empty: only check the sheet)',
-    intro: "Whether the bot writes pilots' names and completions into the selected airline's linked Google Sheet. Choose On or Off to change it. With the box empty, nothing is changed and the bot only checks that it can open the sheet.",
-    labels: { mode: 'Write-back' },
-    blanks: { mode: 'no change (only check that the sheet can be opened)' },
+    intro: "Whether the bot writes pilots' names and completions into the selected airline's linked Google Sheet, and whether a pilot's FsHub ID goes after their name there, like Alex Smith (FSHub 32411). Choose what you want to change. With both boxes empty, nothing is changed and the bot only checks that it can open the sheet. A change to the FsHub ID setting applies to names written from then on.",
+    labels: { mode: 'Write-back', 'pilot-id': 'FsHub ID after the name' },
+    blanks: { mode: 'no change (only check that the sheet can be opened)', 'pilot-id': 'no change' },
   },
   import: {
     label: 'Import flights',

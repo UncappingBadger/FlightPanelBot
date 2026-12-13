@@ -5,6 +5,7 @@ import { normalizeFlightNumber, type NumberlessRow } from '../jobs/types.js';
 import { isUnsetPay, parseMoney } from './contributions.js';
 import { colLetter, findHeader, isCancelled, isTicked, PAID_COLUMNS, parseScheduleValues, parseSheetDate, sheetRefOf, type ParsedSchedule, type SheetRef } from '../jobs/sheet.js';
 import { plainNumber } from './flightPairing.js';
+import { sameName } from './pilotLabel.js';
 import { isPilotInfoTab, type PilotInfoPlan } from './pilotInfo.js';
 import { clearFerryCells, doneFerryCells, ferryPayKey, isFerryTab, isOpenFerry, matchingRows, newFerryCells, OPEN_MARK, parseLandBy, readFerrySheet, routeChangeCells, routeKey, type FerryDone, type FerryMatch, type FerrySheet } from './ferrySheet.js';
 import { carry, differences, isRight, repair, targetOf } from './sheetCheck.js';
@@ -50,7 +51,8 @@ export class WriteBackError extends Error {
   }
 }
 
-const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+/** The same pilot: a FsHub ID after a name (`Alex Smith (FSHub 32411)`) is the bot's own addition and does not make a different name (see `pilotLabel.ts`). */
+const same = sameName;
 
 /** What the bot knows of a flight, to find its row again when rows of its route and day have been re-ordered. */
 export interface FlightHint {

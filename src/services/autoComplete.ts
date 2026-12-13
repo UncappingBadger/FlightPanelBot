@@ -4,7 +4,7 @@ import { confirmationsFor, type Confirmations } from './flightMatch.js';
 import type { FsHubSync } from './fshubSync.js';
 import { HourlySlot } from './hourlySlot.js';
 import { COMPLETE_AFTER_DEADLINE_MS, JobError, type JobService } from './jobs.js';
-import { nameKey, sheetNameOf } from './pilotNames.js';
+import { nameKey, sheetLabel, sheetNameOf } from './pilotNames.js';
 import { WriteBackError, type SheetWriteBack } from './writeback.js';
 import { appNow } from '../util/clock.js';
 
@@ -156,7 +156,8 @@ export class AutoCompleter {
       let sheetTicked = false;
       if (current.sheetId && this.d.writeback?.enabledFor(current) && view.legs.length === 1) {
         try {
-          await this.d.writeback.complete(current, view.job.sourceKey, sheetName ?? sheetNameOf(store.getPilotName(holder), view.legs[0]?.holder?.username));
+          // The name already in the cell: a sheet's own, or the one written when the pilot reserved it. Else the pilot's name, with their ID after it.
+          await this.d.writeback.complete(current, view.job.sourceKey, sheetName ?? view.legs[0]?.holder?.sheetName ?? sheetLabel(store, current, holder, sheetNameOf(store.getPilotName(holder), view.legs[0]?.holder?.username)));
           sheetTicked = true;
         } catch (e) {
           if (!(e instanceof WriteBackError)) throw e;
@@ -241,7 +242,7 @@ export class AutoCompleter {
       const legs = flown.get(view.job.id);
       if (!legs || legs.size < view.legs.length) continue; // FsHub has not shown the backup flying every leg
       const heldBy = view.legs[0]?.holder as Holder;
-      const backupName = sheetNameOf(store.getPilotName(backup.discordId), backup.username);
+      const backupName = sheetLabel(store, current, backup.discordId, sheetNameOf(store.getPilotName(backup.discordId), backup.username));
 
       // The airline's sheet first, where the bot writes to it: the backup takes the pilot's place in the Pilot cell, and the flight is ticked.
       let wroteName: string | null = null;

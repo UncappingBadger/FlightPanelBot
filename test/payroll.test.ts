@@ -134,6 +134,12 @@ describe('money and numbers', () => {
     assert.ok(!looselySame('Alex Smith', 'Sam Jones'));
     assert.ok(!looselySame('', 'Alex'));
   });
+
+  it('does not count the FsHub ID the bot may have written after a name in the schedule', () => {
+    assert.ok(looselySame('Alex Smith (FSHub 32411)', 'Alex Smith'));
+    assert.ok(looselySame('alex (FSHub 32411)', 'Alex Smith'));
+    assert.ok(!looselySame('Sam Jones (FSHub 32411)', 'Alex Smith'));
+  });
 });
 
 describe('making the list of payments', () => {
@@ -202,6 +208,14 @@ describe('making the list of payments', () => {
     assert.deepEqual(flagsFor('Alex Smith', [info({ account: '12345' })]), ['bad-account']);
     assert.deepEqual(flagsFor('alex smith', [info()]), [], 'capital letters do not matter');
     assert.equal(build(flightsOf('Pat Lee'), [info()]).lines[0]!.uniqueId, 'NOID-KORD-EGLL-111026');
+  });
+
+  it('finds the pilot on the tab when the schedule has their FsHub ID after the name, as the bot writes it', () => {
+    const { lines } = build([flight({ pilot: 'Alex Smith (FSHub 32411)' })]);
+    assert.deepEqual(lines.map((l) => [l.account, l.flags, l.uniqueId]), [['2002-0001111', [], '32411-KORD-EGLL-111026']], 'known, with the account, and nothing flagged');
+    const twice = build([flight({ pilot: 'Alex Smith (FSHub 32411)' })], [info(), info({ row: 5, account: '2002-0009999' })]).lines[0]!.flags;
+    assert.deepEqual(twice, ['ambiguous-info'], 'it is still the name on the tab that is looked for');
+    assert.deepEqual(build([flight({ pilot: 'Pat Lee (FSHub 1)' })]).lines[0]!.flags, ['no-info']);
   });
 
   it("flags an amount that is not a sensible one, whether or not the pilot is known", () => {
@@ -323,6 +337,7 @@ describe('making the list of payments', () => {
     assert.deepEqual(lineOf(info(), book({ 32411: [] })), [], 'a known ID with no name to compare');
     assert.deepEqual(lineOf(info(), book({ 32411: ['Alex Smith'] }, { 'alex smith': [11111] })), ['id-mismatch'], 'the bot ties this name to a different ID');
     assert.deepEqual(lineOf(info(), book({ 32411: ['Somebody Else'] }, { 'alex smith': [32411] })), [], 'the bot ties the sheet name to this very ID: no need to compare FsHub\'s name');
+    assert.deepEqual(lineOf(info(), book({ 32411: ['Alex Smith'] }, { 'alex smith': [11111] }), {}, 'Alex Smith (FSHub 32411)'), ['id-mismatch'], 'the same, for a name with the ID the bot wrote after it');
     assert.deepEqual(lineOf(info(), book(), { lastAccount: () => '2002-0005555' }), ['account-changed']);
     assert.deepEqual(lineOf(info(), book(), { lastAccount: () => '2002-0001111' }), []);
     assert.deepEqual(lineOf(info({ account: '' }), book(), { lastAccount: () => '2002-0001111' }), ['no-account'], 'no account is not a changed one');
@@ -447,6 +462,7 @@ describe('keeping the settings, the ledger and the lists', () => {
     store.setPilotName('d-alex', 'Alexander', T0);
     assert.deepEqual(store.fshubIdsForSheetName('alexander'), [32411]);
     assert.deepEqual(store.fshubIdsForSheetName('Nobody'), []);
+    assert.deepEqual(store.fshubIdsForSheetName('Alexander (FSHub 32411)'), [32411], 'a name the bot wrote with the ID after it is the same name');
     assert.deepEqual(store.fshubNamesForId(panelId, 32411), ['Alex Smith']);
     assert.equal(store.knowsFshubId(panelId, 32411), true);
     assert.equal(store.knowsFshubId(panelId, 777), false);

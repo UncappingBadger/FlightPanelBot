@@ -1,6 +1,7 @@
 import type { CoverWatch, Job, JobView, Panel, Store } from '../db/store.js';
 import type { GaveUpNotice } from './events.js';
 import type { JobService } from './jobs.js';
+import { sameName } from './pilotLabel.js';
 import { legList, mention, plainText, routeText, truncate, ts } from '../util/format.js';
 import { appNow } from '../util/clock.js';
 import { silentLogger, type Logger } from '../util/log.js';
@@ -22,7 +23,7 @@ export const windowIsOpen = (job: Pick<Job, 'status' | 'completedAt' | 'availabl
 /** Say something to the managers of an airline (where they asked to be told); true if somebody was told. */
 export type TellManagers = (panel: Panel, text: string) => Promise<boolean>;
 
-const same = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
+const same = sameName;
 
 /**
  * What the managers are told about a flight a pilot gave up that nobody has taken: `free` are its legs with nobody on them. With a backup pilot

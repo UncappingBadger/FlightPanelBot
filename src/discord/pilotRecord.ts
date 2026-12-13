@@ -2,7 +2,8 @@ import type { Panel, Store } from '../db/store.js';
 import type { SheetRef } from '../jobs/sheet.js';
 import { NO_PILOT_INFO_COLUMNS } from '../services/payroll.js';
 import { planPilotInfo, type PilotInfoClaims, type PilotInfoRefusal, type PilotInfoSavedRow } from '../services/pilotInfo.js';
-import { nameKey, sameName, sheetNameOf } from '../services/pilotNames.js';
+import { plainName } from '../services/pilotLabel.js';
+import { nameKey, sheetLabel, sheetNameOf } from '../services/pilotNames.js';
 import { worthRetrying } from '../services/sheetRetries.js';
 import { WriteBackError } from '../services/writeback.js';
 import { aside, plainText, truncate } from '../util/format.js';
@@ -25,39 +26,53 @@ export interface NameChange {
 /** Call this pilot `name` in airline sheets from now on, and change it where the bot has already written their name. */
 export async function applyPilotName(ctx: BotContext, discordId: string, name: string): Promise<NameChange> {
   ctx.store.setPilotName(discordId, name, ctx.now());
+  return relabelPilot(ctx, discordId, name);
+}
+
+/**
+ * Write a pilot's name again where the bot has already written it in a sheet, as it reads now: their name (`name`, or the name the bot wrote when
+ * they have given it none) and, where the panel puts it there, the FsHub ID they have now. It is for a name or an ID that has changed. A cell is
+ * only changed while it still says what the bot wrote.
+ */
+export async function relabelPilot(ctx: BotContext, discordId: string, name: string | null = ctx.store.getPilotName(discordId)): Promise<NameChange> {
   const done: NameChange = { moved: 0, later: 0, failed: 0 };
+  const sameText = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
   for (const r of ctx.store.listSheetReservationsByUser(discordId)) {
     const panel = ctx.store.getPanel(r.panelId);
-    if (sameName(r.sheetName, name) || !panel || !ctx.writeback?.enabledFor(panel)) continue;
+    if (!panel || !ctx.writeback?.enabledFor(panel)) continue;
+    const label = sheetLabel(ctx.store, panel, discordId, name ?? plainName(r.sheetName));
+    if (sameText(r.sheetName, label)) continue;
     try {
-      if (await ctx.writeback.rename(panel, r.sourceKey, r.sheetName, name)) {
-        ctx.store.setReservationSheetName(r.jobId, r.legNo, name);
+      if (await ctx.writeback.rename(panel, r.sourceKey, r.sheetName, label)) {
+        ctx.store.setReservationSheetName(r.jobId, r.legNo, label);
         // The flight shows the new name now, not only after the next read: given back before then, it must not stay "taken" under the old one.
-        ctx.jobs.sheetNameReplaced(r.jobId, r.sheetName, name);
+        ctx.jobs.sheetNameReplaced(r.jobId, r.sheetName, label);
         done.moved++;
       }
     } catch (e) {
       ctx.log.warn(`Could not rename ${r.sheetName} in the sheet: ${e instanceof Error ? e.message : e}`);
       if (ctx.sheetRetries && worthRetrying(e)) {
         done.later++;
-        ctx.sheetRetries.later({ panelId: r.panelId, kind: 'rename', jobId: r.jobId, discordId, sourceKey: r.sourceKey, code: ctx.store.getJob(r.jobId)?.code ?? r.sourceKey, name, oldName: r.sheetName });
+        ctx.sheetRetries.later({ panelId: r.panelId, kind: 'rename', jobId: r.jobId, discordId, sourceKey: r.sourceKey, code: ctx.store.getJob(r.jobId)?.code ?? r.sourceKey, name: label, oldName: r.sheetName });
       } else done.failed++;
     }
   }
   // The same for the flights they stand by as backup for, where their name is in the Backup Pilot cell.
   for (const b of ctx.store.listSheetBackupsByUser(discordId)) {
     const panel = ctx.store.getPanel(b.panelId);
-    if (sameName(b.sheetName, name) || !panel || !ctx.writeback?.enabledFor(panel)) continue;
+    if (!panel || !ctx.writeback?.enabledFor(panel)) continue;
+    const label = sheetLabel(ctx.store, panel, discordId, name ?? plainName(b.sheetName));
+    if (sameText(b.sheetName, label)) continue;
     try {
-      if (await ctx.writeback.renameBackup(panel, b.sourceKey, b.sheetName, name)) {
-        ctx.store.setBackupSheetName(b.jobId, discordId, name);
+      if (await ctx.writeback.renameBackup(panel, b.sourceKey, b.sheetName, label)) {
+        ctx.store.setBackupSheetName(b.jobId, discordId, label);
         done.moved++;
       }
     } catch (e) {
       ctx.log.warn(`Could not rename ${b.sheetName} as a backup in the sheet: ${e instanceof Error ? e.message : e}`);
       if (ctx.sheetRetries && worthRetrying(e)) {
         done.later++;
-        ctx.sheetRetries.later({ panelId: b.panelId, kind: 'rename-backup', jobId: b.jobId, discordId, sourceKey: b.sourceKey, code: ctx.store.getJob(b.jobId)?.code ?? b.sourceKey, name, oldName: b.sheetName });
+        ctx.sheetRetries.later({ panelId: b.panelId, kind: 'rename-backup', jobId: b.jobId, discordId, sourceKey: b.sourceKey, code: ctx.store.getJob(b.jobId)?.code ?? b.sourceKey, name: label, oldName: b.sheetName });
       } else done.failed++;
     }
   }

@@ -1,6 +1,7 @@
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
 import { callerPath } from '../util/debugBuild.js';
 import type { Logger } from '../util/log.js';
+import { plainName } from '../services/pilotLabel.js';
 import { ALL_TASKS, isTaskId, orderTasks, type TaskId } from '../services/roleTasks.js';
 import { safetyPolicyOf, type SafetyLimits, type SafetyPolicy } from '../services/safetyPay.js';
 import type { FlightHint } from '../services/writeback.js';
@@ -2488,12 +2489,16 @@ export class Store {
 
   /** The FsHub pilot IDs the bot ties to a name written in a sheet: by what the pilot told it, or by a flight it wrote that name on. */
   fshubIdsForSheetName(name: string): number[] {
+    // A name the bot wrote may have the pilot's FsHub ID after it (`Alex Smith (FSHub 32411)`): the name is the same with or without it.
+    const plain = plainName(name.trim());
+    const tagged = `${plain.replace(/[\\%_]/g, '\\$&')} (fshub %)`;
     return this.all(
       `SELECT DISTINCT fshub_id FROM pilot_ids WHERE discord_id IN (
-         SELECT discord_id FROM leg_reservations WHERE lower(sheet_name) = lower(?)
+         SELECT discord_id FROM leg_reservations WHERE lower(sheet_name) = lower(?) OR lower(sheet_name) LIKE lower(?) ESCAPE '\\'
          UNION SELECT discord_id FROM pilot_names WHERE lower(name) = lower(?))`,
-      name.trim(),
-      name.trim(),
+      plain,
+      tagged,
+      plain,
     ).map((r) => n(r.fshub_id));
   }
 

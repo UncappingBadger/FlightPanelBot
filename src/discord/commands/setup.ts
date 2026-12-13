@@ -21,6 +21,7 @@ import { AeroconomyError } from '../../aeroconomy/http.js';
 import { ProfitError } from '../../services/airlineProfits.js';
 import { callsignCode } from '../../services/flightEtas.js';
 import { parsePilotId } from '../../services/pilotId.js';
+import { setSheetIdOn, sheetIdOn } from '../../services/pilotNames.js';
 import type { FlightSyncResult, RosterSyncResult } from '../../services/fshubSync.js';
 import { defaultPrefix, PANEL_DAYS_MAX, PANEL_DAYS_MIN, panelHorizonMs } from '../../services/jobs.js';
 import { DEFAULT_WEATHER_AIRPORTS, MAX_TOP_AIRPORTS, parseAirportList } from '../../services/weatherAirports.js';
@@ -29,7 +30,7 @@ import { DEBUG_BUILD, dbg } from '../../util/debugBuild.js';
 import type { BotContext, Command } from '../context.js';
 import { checkPilotId, pilotLabel, rememberPilotId } from '../dm.js';
 import { isDmClosed, UserError } from '../errors.js';
-import { syncPilotInfo } from '../pilotRecord.js';
+import { relabelPilot, syncPilotInfo } from '../pilotRecord.js';
 import { requireAdmin } from '../guard.js';
 import { reachText, safetyPayCommand } from '../safetyUi.js';
 import type { PanelRefreshResult } from '../panel.js';
@@ -332,6 +333,12 @@ export const setupCommand: Command = {
             .setName('mode')
             .setDescription('Turn writing to the sheet on or off')
             .addChoices({ name: 'On: write names and completions to the sheet', value: 'on' }, { name: 'Off: only read the sheet', value: 'off' }),
+        )
+        .addStringOption((o) =>
+          o
+            .setName('pilot-id')
+            .setDescription("Put each pilot's FsHub ID after their name in the sheet, like Alex Smith (FSHub 32411)")
+            .addChoices({ name: 'On: Alex Smith (FSHub 32411)', value: 'on' }, { name: 'Off: the name alone', value: 'off' }),
         )
         .addStringOption((o) => o.setName('airline').setDescription('Which panel (optional if there is only one)').setAutocomplete(true)),
     )
@@ -801,6 +808,8 @@ export const setupCommand: Command = {
         const panel = pickPanel(ctx, guildId, airlineOpt());
         const mode = interaction.options.getString('mode');
         if (mode === 'on' || mode === 'off') ctx.store.updatePanel(panel.id, { writeback: mode === 'on' });
+        const pilotId = interaction.options.getString('pilot-id');
+        if (pilotId === 'on' || pilotId === 'off') setSheetIdOn(ctx.store, panel.id, pilotId === 'on');
         const current = ctx.store.getPanel(panel.id) as Panel;
 
         let status: string;
@@ -808,8 +817,11 @@ export const setupCommand: Command = {
         else if (!ctx.writeback) {
           status = `This bot has no Google credentials, so it can only read the sheet. To let it write, follow \`docs/WRITEBACK_SETUP.md\`${current.writeback ? '' : ' (the setting here is off as well)'}.`;
         } else status = (await writebackNote(ctx, current)).replace(/^• /, '');
+        const idLine = sheetIdOn(ctx.store, panel.id)
+          ? "Names are written with the pilot's FsHub ID after them, like `Alex Smith (FSHub 32411)` (a pilot with no ID saved gets the name alone). `/setup writeback pilot-id:off` writes the name alone."
+          : "Names are written alone, with no FsHub ID after them. `/setup writeback pilot-id:on` adds it, like `Alex Smith (FSHub 32411)`.";
         await interaction.editReply({
-          content: [`**${panel.airlineName}** write-back is **${current.writeback ? 'on' : 'off'}**.`, status].join('\n'),
+          content: [`**${panel.airlineName}** write-back is **${current.writeback ? 'on' : 'off'}**.`, status, current.sheetId ? idLine : ''].filter(Boolean).join('\n'),
           allowedMentions: noPings,
         });
         return;
@@ -1384,6 +1396,8 @@ export const setupCommand: Command = {
         const before = ctx.store.getPilotLink(target.id);
         const name = check.status === 'found' ? check.name : null;
         rememberPilotId(ctx, target.id, id, name);
+        // Where the bot has written their name in a sheet, the ID after it follows.
+        if (before?.fshubId !== id) await relabelPilot(ctx, target.id);
         const sheet = await syncPilotInfo(ctx, target);
         ctx.log.info(`FsHub pilot ID of ${target.id} set to ${id} by ${interaction.user.id} (it was ${before ? before.fshubId : 'not set'})`);
 

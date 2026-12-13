@@ -22,7 +22,7 @@ import { andList, beyondDaysManyText, beyondDaysText, JobError, MAX_IDS_AT_ONCE,
 import { switchRemarks } from '../services/hardLanding.js';
 import { looksLikeMetar } from '../services/metar.js';
 import { parsePilotId } from '../services/pilotId.js';
-import { sheetNameOf, sheetNamesFor, usableSheetName } from '../services/pilotNames.js';
+import { sheetLabel, sheetNameOf, sheetNamesFor, usableSheetName } from '../services/pilotNames.js';
 import { aliasNote, expandAircraftTypes } from '../services/aircraftAliases.js';
 import { availableFor } from '../services/availability.js';
 import { dayCode } from '../services/flightIds.js';
@@ -40,7 +40,7 @@ import { memberHasRole } from './guard.js';
 import { flightCard, handleGridAction } from './gridHandlers.js';
 import { askAgain, checkPilotId, clearAsk, confirmIdText, NO_ANSWER, noSuchPilotText, noteAsk, pendingAsk, pilotLabel, rememberPilotId, YES_ANSWER, yesNoRow, type PilotAsk, type PilotCheck } from './pilotCheck.js';
 import { confirmAgain, pilotFormModal, type FormOrigin } from './pilotForm.js';
-import { applyPilotName, syncPilotInfo } from './pilotRecord.js';
+import { applyPilotName, relabelPilot, syncPilotInfo } from './pilotRecord.js';
 import { MAX_FOLLOWERS } from './panel.js';
 import { avatarIdsOf, flightFacts, noPings, jobBlock, searchEmbeds, stampFiles } from './ui.js';
 import { MONITOR_REQUEST, showMonitor } from './monitor.js';
@@ -155,9 +155,12 @@ type Person = { id: string; username: string; globalName?: string | null };
 
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
-/** What a pilot is called in the airline's sheet: what they have told me, otherwise what Discord calls them. */
-function pilotNameFor(ctx: BotContext, user: Person): string {
-  return sheetNameOf(ctx.store.getPilotName(user.id), str(user.globalName ?? user.username, 40), user.username);
+/**
+ * What a pilot is called in this panel's sheet: what they have told me, otherwise what Discord calls them, and their FsHub ID after it
+ * (`Alex Smith (FSHub 32411)`) where the panel does that.
+ */
+function pilotNameFor(ctx: BotContext, user: Person, panel: Panel): string {
+  return sheetLabel(ctx.store, panel, user.id, sheetNameOf(ctx.store.getPilotName(user.id), str(user.globalName ?? user.username, 40), user.username));
 }
 
 /** Is this panel's sheet written to? The bot needs Google credentials, an admin must not have switched it off, and a sheet row is one leg. */
@@ -200,7 +203,7 @@ async function reserveAndClaim(ctx: BotContext, user: Person, jobId: number, leg
   if (res.reserved.length === 0 || !panel || !writesToSheet(ctx, panel, res.job.legs.length)) return { res, sheet: { kind: 'none' } };
 
   const job = res.job.job;
-  const name = pilotNameFor(ctx, user);
+  const name = pilotNameFor(ctx, user, panel);
   // Remembered before it is written, not after: the flight may be given back while Google is still answering, and the name must then
   // be taken off again (the removal waits its turn behind this write).
   const remember = (value: string | null) => {
@@ -276,7 +279,10 @@ export async function answerPilotAsk(ctx: BotContext, user: Message['author'], a
     await say(user, `Okay, I haven't saved **${ask.id}**. Please double-check your ID and send ${waiting ? 'it again' : '`fshub <your ID>` again'}: it is the number in your profile address, fshub.io/pilot/**1234**/profile.`);
     return;
   }
+  const changed = ctx.store.getPilotId(user.id) !== ask.id;
   rememberPilotId(ctx, user.id, ask.id, ask.name);
+  // Where the bot has written their name in a sheet, the ID after it follows.
+  if (changed) await relabelPilot(ctx, user.id);
   const sheet = await syncPilotInfo(ctx, user, waiting?.panelId ?? null);
   const saved = [`Thanks, I've saved your FsHub pilot ID as ${pilotLabel(ask.id, ask.name)}. It shows next to your name on your flights.`, ...sheet].join('\n');
   const panel = waiting ? ctx.store.getPanel(waiting.panelId) : null;
@@ -767,7 +773,7 @@ async function backUpFlight(ctx: BotContext, user: Message['author'], session: D
 async function backupToSheet(ctx: BotContext, user: Person, view: JobView): Promise<SheetResult> {
   const panel = ctx.store.getPanel(view.job.panelId);
   if (!panel || !writesToSheet(ctx, panel, view.legs.length)) return { kind: 'none' };
-  const name = pilotNameFor(ctx, user);
+  const name = pilotNameFor(ctx, user, panel);
   // Remembered before it is written, as a reservation's name is, so that standing down while Google is still answering takes it off again.
   ctx.store.setBackupSheetName(view.job.id, user.id, name);
   try {
@@ -1052,15 +1058,17 @@ async function completeFromFsHub(ctx: BotContext, interaction: ButtonInteraction
     // sheet names for them is ticked under the name the sheet has, which is what makes it theirs there.
     const sheetName = namedIds.has(view.job.id) ? (view.legs[0]?.sheetHolder ?? null) : null;
     const inSheet = writesToSheet(ctx, current, view.legs.length);
+    // The name the bot wrote there when it was reserved, if it did: that is what the cell says, whatever the pilot is called now.
+    const writtenName = sheetName ?? view.legs[0]?.holder?.sheetName ?? pilotNameFor(ctx, user, current);
     if (inSheet) {
       try {
-        await ctx.writeback!.complete(current, view.job.sourceKey, sheetName ?? pilotNameFor(ctx, user));
+        await ctx.writeback!.complete(current, view.job.sourceKey, writtenName);
       } catch (e) {
         if (!(e instanceof WriteBackError)) throw e;
         ctx.log.warn(`Could not complete ${code} in the sheet: ${e.message}`);
         // A flight the sheet names for them and nobody holds here is left to the hourly check, which looks again by itself.
         const later = sheetName === null && ctx.sheetRetries !== undefined && worthRetrying(e);
-        if (later) ctx.sheetRetries!.later({ panelId: current.id, kind: 'complete', jobId: view.job.id, discordId: user.id, sourceKey: view.job.sourceKey, code, name: pilotNameFor(ctx, user), flights: [...legs.values()].map((f) => f.flightId) });
+        if (later) ctx.sheetRetries!.later({ panelId: current.id, kind: 'complete', jobId: view.job.id, discordId: user.id, sourceKey: view.job.sourceKey, code, name: writtenName, flights: [...legs.values()].map((f) => f.flightId) });
         lines.push(`⚠️ **${code}** isn't completed${later ? ' yet' : ''}: ${e.message}${later ? ` ${RETRY_PROMISE}` : ''}`);
         continue;
       }
@@ -1174,13 +1182,15 @@ async function finishCompletion(ctx: BotContext, interaction: ButtonInteraction,
         lines.push(`⚠️ **${code}** has several legs, so it has to be ticked in the airline's sheet.`);
         continue;
       }
+      // The name the bot wrote there when it was reserved, if it did: that is what the cell says, whatever the pilot is called now.
+      const writtenName = view.legs[0]?.holder?.sheetName ?? pilotNameFor(ctx, user, panel);
       try {
-        await ctx.writeback!.complete(panel, view.job.sourceKey, pilotNameFor(ctx, user));
+        await ctx.writeback!.complete(panel, view.job.sourceKey, writtenName);
       } catch (e) {
         if (!(e instanceof WriteBackError)) throw e;
         ctx.log.warn(`Could not complete ${code} in the sheet: ${e.message}`);
         const later = ctx.sheetRetries !== undefined && worthRetrying(e);
-        if (later) ctx.sheetRetries!.later({ panelId: panel.id, kind: 'complete', jobId: id, discordId: user.id, sourceKey: view.job.sourceKey, code, name: pilotNameFor(ctx, user) });
+        if (later) ctx.sheetRetries!.later({ panelId: panel.id, kind: 'complete', jobId: id, discordId: user.id, sourceKey: view.job.sourceKey, code, name: writtenName });
         lines.push(`⚠️ **${code}** isn't completed${later ? ' yet' : ''}: ${e.message}${later ? ` ${RETRY_PROMISE}` : ''}`);
         continue;
       }

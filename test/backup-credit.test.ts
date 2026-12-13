@@ -339,16 +339,16 @@ describe('crediting a backup pilot in the airline\'s sheet', () => {
   it("puts the backup's name in the Pilot cell in place of the pilot's, ticks the box and takes the backup's name off the Backup Pilot cell, in one write", async () => {
     await boot(true);
     await reserveAndStandBy();
-    assert.deepEqual([g.cell('E3'), g.cell('F3'), g.cell('H3')], ['alice', 'bob', 'FALSE']);
+    assert.deepEqual([g.cell('E3'), g.cell('F3'), g.cell('H3')], ['alice (FSHub 1001)', 'bob (FSHub 1002)', 'FALSE']);
     bobFlew();
     const writes = g.writes.length;
     const [r] = await d.ctx.autoComplete!.run();
     assert.deepEqual(r!.completed.map((c) => [c.discordId, c.replaced?.discordId, c.sheetTicked]), [[bob.id, alice.id, true]]);
-    assert.deepEqual([g.cell('E3'), g.cell('F3'), g.cell('H3')], ['bob', '', 'TRUE']);
+    assert.deepEqual([g.cell('E3'), g.cell('F3'), g.cell('H3')], ['bob (FSHub 1002)', '', 'TRUE']);
     assert.equal(g.writes.length, writes + 1, 'all three cells in a single write');
     assert.deepEqual(g.writes.at(-1)!.data.map((x) => x.range.split('!')[1]).sort(), ['E3', 'F3', 'H3']);
     assert.equal(job().completedBy, bob.id);
-    assert.deepEqual(view().legs.map((l) => [l.holder?.discordId, l.holder?.sheetName]), [[bob.id, 'bob']], 'and the bot remembers it wrote his name');
+    assert.deepEqual(view().legs.map((l) => [l.holder?.discordId, l.holder?.sheetName]), [[bob.id, 'bob (FSHub 1002)']], 'and the bot remembers it wrote his name');
     assert.equal(view().backup, null);
     assert.match(bob.lastText, /· ticked in the airline's sheet · you were its backup, so it is yours now, in place of alice/);
     assert.match(alice.lastText, /The airline's sheet has their name against it now and the flight is ticked\./);
@@ -362,10 +362,10 @@ describe('crediting a backup pilot in the airline\'s sheet', () => {
     await boot(true);
     await say(bob, 'name Captain Bob');
     await reserveAndStandBy();
-    assert.equal(g.cell('F3'), 'Captain Bob');
+    assert.equal(g.cell('F3'), 'Captain Bob (FSHub 1002)');
     bobFlew();
     await d.ctx.autoComplete!.run();
-    assert.deepEqual([g.cell('E3'), g.cell('F3')], ['Captain Bob', '']);
+    assert.deepEqual([g.cell('E3'), g.cell('F3')], ['Captain Bob (FSHub 1002)', '']);
   });
 
   it('leaves everything alone when the sheet names someone else as the pilot now, and tells nobody', async () => {
@@ -376,7 +376,7 @@ describe('crediting a backup pilot in the airline\'s sheet', () => {
     const told = [alice.dms.length, bob.dms.length];
     const [r] = await d.ctx.autoComplete!.run();
     assert.equal(r!.completed.length, 0);
-    assert.deepEqual([g.cell('E3'), g.cell('F3'), g.cell('H3')], ['Sam', 'bob', 'FALSE']);
+    assert.deepEqual([g.cell('E3'), g.cell('F3'), g.cell('H3')], ['Sam', 'bob (FSHub 1002)', 'FALSE']);
     assert.equal(job().completedAt, null);
     assert.deepEqual(view().legs.map((l) => l.holder?.discordId), [alice.id], 'the pilot still holds it here');
     assert.equal(view().backup?.discordId, bob.id, 'and the backup is still down');
@@ -389,7 +389,7 @@ describe('crediting a backup pilot in the airline\'s sheet', () => {
     bobFlew();
     g.values[2]![7] = 'TRUE';
     assert.equal((await d.ctx.autoComplete!.run())[0]!.completed.length, 0);
-    assert.deepEqual([g.cell('E3'), g.cell('F3')], ['alice', 'bob']);
+    assert.deepEqual([g.cell('E3'), g.cell('F3')], ['alice (FSHub 1001)', 'bob (FSHub 1002)']);
     g.values[2]![7] = 'FALSE';
     g.values[2]![4] = 'CANCELLED';
     h.clock.now = SHEET_NOW + 2 * MIN;
@@ -404,7 +404,7 @@ describe('crediting a backup pilot in the airline\'s sheet', () => {
     bobFlew();
     const [r] = await d.ctx.autoComplete!.run();
     assert.equal(r!.completed.length, 1);
-    assert.deepEqual([g.cell('E3'), g.cell('F3'), g.cell('H3')], ['bob', 'Somebody Else', 'TRUE']);
+    assert.deepEqual([g.cell('E3'), g.cell('F3'), g.cell('H3')], ['bob (FSHub 1002)', 'Somebody Else', 'TRUE']);
   });
 
   it("changes the Pilot cell when it is empty (the pilot's name never reached the sheet)", async () => {
@@ -413,7 +413,7 @@ describe('crediting a backup pilot in the airline\'s sheet', () => {
     g.values[2]![4] = '';
     bobFlew();
     assert.equal((await d.ctx.autoComplete!.run())[0]!.completed.length, 1);
-    assert.deepEqual([g.cell('E3'), g.cell('H3')], ['bob', 'TRUE']);
+    assert.deepEqual([g.cell('E3'), g.cell('H3')], ['bob (FSHub 1002)', 'TRUE']);
   });
 
   it('still completes it here when there is no write-back, and says nothing of the sheet', async () => {

@@ -665,10 +665,10 @@ describe('reserving several flights with one message, when the airline keeps its
 
   it('puts the pilot\'s name against each flight in the sheet, and says so once', async () => {
     const text = await send('TST-001, TST-003, TST-004');
-    assert.deepEqual([g.cell('E3'), g.cell('E5'), g.cell('E7')], ['alice', 'alice', 'alice']);
+    assert.deepEqual([g.cell('E3'), g.cell('E5'), g.cell('E7')], ['alice (FSHub 1001)', 'alice (FSHub 1001)', 'alice (FSHub 1001)']);
     assert.equal(g.cell('E8'), '', 'a flight that was not named is left alone');
     assert.equal(text.split('\n').filter((l) => l.startsWith('📝')).length, 1);
-    assert.match(text, /The panel has been updated with your name\.\n📝 I've put \*\*alice\*\* against 3 of them in the airline's sheet\. Not how you appear there\? Reply `name <your name>` and I'll use that from now on\.$/);
+    assert.match(text, /The panel has been updated with your name\.\n📝 I've put \*\*alice \\\(FSHub 1001\\\)\*\* against 3 of them in the airline's sheet\. Not how you appear there\? Reply `name <your name>` and I'll use that from now on\.$/);
     assert.equal(holder('TST-001'), 'alice');
   });
 
@@ -676,7 +676,7 @@ describe('reserving several flights with one message, when the airline keeps its
     h.jobs.reserve(h.store.listJobs(pid()).find((j) => j.code === 'TST-003')!.id, [1], { discordId: USER_A.discordId, username: 'alice' });
     const text = await send('TST-001, TST-003');
     assert.match(text, /ℹ️ You already had \*\*TST-003\*\*\./);
-    assert.match(text, /📝 I've put \*\*alice\*\* against \*\*TST-001\*\* in the airline's sheet\./);
+    assert.match(text, /📝 I've put \*\*alice \\\(FSHub 1001\\\)\*\* against \*\*TST-001\*\* in the airline's sheet\./);
   });
 
   it('does not take a flight the sheet has given to someone else, says who, and reserves the rest', async () => {
@@ -734,13 +734,13 @@ describe('reserving several flights with one message, when the airline keeps its
     const text = await send('TST-006, TST-001');
     assert.match(text, /↪️ \*\*TST-006\*\* has several legs/);
     assert.deepEqual(g.writes.length, 1, 'only the one-leg flight was written');
-    assert.equal(g.cell('E3'), 'alice');
+    assert.equal(g.cell('E3'), 'alice (FSHub 1001)');
   });
 
   it('uses the name the pilot has chosen', async () => {
     await say(alice, 'name Captain Alice');
     const text = await send('TST-001, TST-003');
-    assert.deepEqual([g.cell('E3'), g.cell('E5')], ['Captain Alice', 'Captain Alice']);
-    assert.match(text, /I've put \*\*Captain Alice\*\* against 2 of them/);
+    assert.deepEqual([g.cell('E3'), g.cell('E5')], ['Captain Alice (FSHub 1001)', 'Captain Alice (FSHub 1001)']);
+    assert.match(text, /I've put \*\*Captain Alice \\\(FSHub 1001\\\)\*\* against 2 of them/);
   });
 });

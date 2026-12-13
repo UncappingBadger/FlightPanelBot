@@ -486,11 +486,11 @@ describe('completing automatically on a panel whose schedule is a Google Sheet',
   it('with write-back on, ticks the box in the sheet before completing, and says so in the DM', async () => {
     await boot(true);
     await reserve();
-    assert.equal(g.cell('E3'), 'alice');
+    assert.equal(g.cell('E3'), 'alice (FSHub 1001)');
     landed();
     const [r] = await d.ctx.autoComplete!.run();
     assert.deepEqual(r!.completed.map((c) => c.sheetTicked), [true]);
-    assert.deepEqual([g.cell('E3'), g.cell('H3')], ['alice', 'TRUE']);
+    assert.deepEqual([g.cell('E3'), g.cell('H3')], ['alice (FSHub 1001)', 'TRUE']);
     assert.equal(job().completedVia, 'fshub');
     assert.match(alice.lastText, /· ticked in the airline's sheet/);
   });

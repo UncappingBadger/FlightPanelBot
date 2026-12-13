@@ -271,7 +271,8 @@ FsHub, a completed flight also shows the aircraft FsHub recorded for it (see [Co
 When it is on, reserving a flight puts the pilot's name in the sheet's Pilot column, giving it back clears it,
 and **Complete** ticks the *Flight Completed* box. DM the bot `name <your name>` if you appear in the sheet under
 a different name than your Discord one. A name that starts with "cancel" is refused, because that is how a sheet marks a flight as cancelled (a Discord
-name or nickname that starts that way is not used either).
+name or nickname that starts that way is not used either). Where the bot knows your FsHub ID, it goes after your name in brackets, like
+`Alex Smith (FSHub 32411)`, so that anything else reading the sheet can tell pilots apart (see [Writing to the sheet](#writing-to-the-sheet)).
 
 **Flights with no pilot get listed once a day.** At **midnight UTC** the bot posts once in the panel's channel: a ping,
 the flights that start *that day* and still have nobody, and a **Reserve** button. A flight belongs to the day its landing
@@ -460,7 +461,7 @@ FsHub ID*, write roles keep *add profit and pay* and *pay pilots*, and both keep
 | **FsHub roster** tab | Link a panel to your airline's FsHub roster so pilots are matched to their pilot IDs without being asked, and completed flights show the aircraft FsHub recorded (needs a [FsHub token](#fshub-optional)). `link` is the airline's short name (e.g. `SKY`), its FsHub number or a link to its page; `link:none` stops. `confirm:off` stops reading the airline's flights, which also returns **Complete** to the pilot-picks mode. `autocomplete:off` stops the [hourly automatic completion](#completing-automatically-every-hour) (on by default); `autocomplete:on` turns it back on and checks now. With no options it reads the roster and flights now and runs the check. |
 | **Who can reserve** tab | Change which role can reserve on a panel. Leave the role empty to open it to everyone. |
 | **Google Sheet** tab | Read the panel's flights from your airline's Google Sheet schedule, every hour. `link:none` stops. |
-| **Sheet write-back** tab | Check, or switch on or off, writing pilots' names and completions to the panel's sheet (needs the [write-back setup](docs/WRITEBACK_SETUP.md)). |
+| **Sheet write-back** tab | Check, or switch on or off, writing pilots' names and completions to the panel's sheet (needs the [write-back setup](docs/WRITEBACK_SETUP.md)), and whether each pilot's FsHub ID goes after their name there (on by default). |
 | **Import flights** tab | Replace the panel's flights from a CSV or JSON file. (Not available while a sheet is linked.) |
 | **Example file** tab | Download an example flights file (itself a valid import). |
 | **Release a flight** tab | Free someone's reservation on a flight (they're told). |
@@ -1518,6 +1519,19 @@ flight that already has a pilot: when the flight's backup flew it instead, the c
 wrote for the pilot. On the schedule it never changes any other cell that has anything in it. It refuses rather than overwrite if the
 sheet already names someone else or shows the flight finished, and a *completion* is never recorded if the sheet
 can't be updated, so the two never disagree. Names are written as plain text, never as formulas.
+
+**The pilot's FsHub ID goes after their name.** Wherever the bot writes a name in the schedule (the *Pilot* and *Backup Pilot* cells), it adds the
+pilot's FsHub ID in brackets, exactly like `Alex Smith (FSHub 32411)`. It is there for anything else that reads the sheet, such as a tool the airline keeps
+beside it, which can then tell two pilots of one name apart. A pilot whose FsHub ID the bot does not know gets the name alone, and so does a name that
+would pass 40 characters with the ID on it (the name is cut short to leave room for the ID, because the bot reads a cell back at 40 characters).
+The bot itself ignores the bracket when it compares names: `Alex Smith` and `Alex Smith (FSHub 32411)` are one pilot, so a name a manager typed in a cell is
+still the pilot's, payments still find the pilot on the Pilot Info tab, and giving a flight back or completing it works as before. Two cells with
+*different* IDs are two pilots, even under one name, and the bot refuses to overwrite or tick one for the other. When a pilot's name or FsHub ID changes
+(`name`, `fshub`, **My details**, or a manager's correction), the bot changes it in the cells it wrote for their open flights, as it does for a name
+(unless someone else has since put another name there). Flights written before this was on keep what they have until then. The Pilot Info tab has its
+own FsHub ID column, and the Ferry Flights tab is written as it was. The **Sheet write-back** tab (or `/setup writeback pilot-id:off`,
+or **Change the Google Sheet connection** in a [task menu](#who-can-do-what-task-menus-for-the-people-you-trust)) switches the ID off per airline, for a sheet whose formulas depend on the plain name; a change applies to
+names written from then on.
 
 It also writes a pilot's own name, FsHub ID and bank account on the **Pilot Info** tab when they save [**My details**](#my-details-fshub-id-name-and-pay-account)
 (and keeps the name and ID there up to date after `name`, `fshub` or a manager's correction). Those are the only cells of that tab it touches.

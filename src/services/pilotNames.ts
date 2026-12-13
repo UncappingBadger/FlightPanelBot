@@ -1,6 +1,10 @@
-import type { JobView, Store } from '../db/store.js';
+import type { JobView, Panel, Store } from '../db/store.js';
 import { str } from '../jobs/import.js';
 import { isCancelled } from '../jobs/sheet.js';
+import { nameKey, sameName, withFshubId } from './pilotLabel.js';
+
+/** The name comparisons ignore a FsHub ID after the name (see `pilotLabel.ts`). */
+export { nameKey, sameName };
 
 /**
  * Can this name be written in a schedule sheet? A Pilot cell starting "cancel" is how an airline cancels a flight, so a name that starts that
@@ -11,11 +15,25 @@ export const usableSheetName = (name: string | null | undefined): name is string
 /** The first of these names that can be written in a sheet, or "Pilot" when none can. */
 export const sheetNameOf = (...names: Array<string | null | undefined>): string => names.find(usableSheetName) ?? 'Pilot';
 
-/** Are these two the same name? Capital letters and spaces at the ends don't count. */
-export const sameName = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
+/* ------------------------------------------------------------------ the FsHub ID in the schedule */
 
-/** A name as a key: the same for names that are the same by `sameName`. */
-export const nameKey = (name: string): string => name.trim().toLowerCase();
+const idKey = (panelId: number) => `sheet.pilotid.${panelId}`;
+
+/** Does this panel's sheet get a pilot's FsHub ID after their name (`Alex Smith (FSHub 32411)`)? On unless a manager switched it off. */
+export const sheetIdOn = (store: Pick<Store, 'getKv'>, panelId: number): boolean => store.getKv(idKey(panelId)) !== 'off';
+
+export function setSheetIdOn(store: Pick<Store, 'setKv' | 'deleteKv'>, panelId: number, on: boolean): void {
+  if (on) store.deleteKv(idKey(panelId));
+  else store.setKv(idKey(panelId), 'off');
+}
+
+/**
+ * What to write in this panel's sheet for a pilot called `plain`: the name, and their FsHub ID after it where the panel does that and the bot
+ * has the ID. What is written is what the bot remembers having written (and later looks for to take it off again).
+ */
+export function sheetLabel(store: Pick<Store, 'getKv' | 'getPilotId'>, panel: Pick<Panel, 'id'>, discordId: string, plain: string): string {
+  return sheetIdOn(store, panel.id) ? withFshubId(plain, store.getPilotId(discordId)) : plain;
+}
 
 /** Who is asking: enough of a Discord account to know what they may be called in a sheet. */
 export interface PilotPerson {

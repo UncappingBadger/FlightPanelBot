@@ -139,18 +139,18 @@ describe('standing by as backup with write-back on', () => {
 
   it("puts the backup's name in the Backup Pilot cell, remembers what it wrote, and tells them how to change it", async () => {
     await standBy(bob, 'TST-001');
-    assert.equal(g.cell('F3'), 'bob');
+    assert.equal(g.cell('F3'), 'bob (FSHub 1002)');
     assert.equal(g.cell('E3'), '', "the pilot's cell is the pilot's: not touched");
-    assert.deepEqual(h.store.getBackupSheetName(job(K.open).id), { name: 'bob', sourceKey: K.open, discordId: USER_B.discordId });
+    assert.deepEqual(h.store.getBackupSheetName(job(K.open).id), { name: 'bob (FSHub 1002)', sourceKey: K.open, discordId: USER_B.discordId });
     assert.match(bob.lastText, /^🛟 You're down as backup for \*\*TST-001\*\*/);
-    assert.match(bob.lastText, /📝 I've put \*\*bob\*\* as the backup in the airline's sheet\. Not how you appear there\? Reply `name <your name>` and I'll use that from now on\.$/);
+    assert.match(bob.lastText, /📝 I've put \*\*bob \\\(FSHub 1002\\\)\*\* as the backup in the airline's sheet\. Not how you appear there\? Reply `name <your name>` and I'll use that from now on\.$/);
     assert.equal(session(bob), null);
   });
 
   it('uses the name the pilot has chosen for themselves', async () => {
     await say(bob, 'name Captain Bob');
     await standBy(bob, 'TST-001');
-    assert.equal(g.cell('F3'), 'Captain Bob');
+    assert.equal(g.cell('F3'), 'Captain Bob (FSHub 1002)');
   });
 
   it('does not make them the backup when the sheet already names someone else, and lets them try another flight', async () => {
@@ -180,7 +180,7 @@ describe('standing by as backup with write-back on', () => {
     g.mode = 'ok';
     const out = await new BackupSheetCheck({ store: h.store, writeback: wb, now: () => h.clock.now }).run(true);
     assert.deepEqual([out.checked, out.written], [1, 1]);
-    assert.equal(g.cell('F3'), 'bob');
+    assert.equal(g.cell('F3'), 'bob (FSHub 1002)');
   });
 
   it("says nothing about the sheet where it has no Backup Pilot column, and the backup stands", async () => {
@@ -240,8 +240,8 @@ describe('standing by as backup with write-back on', () => {
   it('changes the name in the Backup Pilot cell when they rename themselves', async () => {
     await standBy(bob, 'TST-001');
     await say(bob, 'name Captain Bob');
-    assert.equal(g.cell('F3'), 'Captain Bob');
-    assert.equal(h.store.getBackupSheetName(job(K.open).id)?.name, 'Captain Bob');
+    assert.equal(g.cell('F3'), 'Captain Bob (FSHub 1002)');
+    assert.equal(h.store.getBackupSheetName(job(K.open).id)?.name, 'Captain Bob (FSHub 1002)');
     assert.match(bob.lastText, /I've changed it on 1 flight/);
     // and standing down then finds it under the new name
     await press(bob, `panel:release:${pid()}`, { values: [`b:${job(K.open).id}`] });
@@ -251,8 +251,8 @@ describe('standing by as backup with write-back on', () => {
 
   it("does not show the backup twice on the panel once the sheet's own note says the same", async () => {
     await standBy(bob, 'TST-001');
-    syncFromSheet(); // the hourly read now sees "bob" in the Backup Pilot column, which it reads as a note
-    assert.equal(job(K.open).notes, 'Backup: bob');
+    syncFromSheet(); // the hourly read now sees "bob (FSHub 1002)" in the Backup Pilot column, which it reads as a note
+    assert.equal(job(K.open).notes, 'Backup: bob (FSHub 1002)');
     assert.doesNotMatch(jobBlock(view(K.open), T0), /Backup: bob/, "the sheet's note repeats what the panel already shows");
     // a flight with no backup here still shows what the sheet says
     g.values[6]![5] = 'Pat'; // row 7: EGLL-EGPH
@@ -291,10 +291,11 @@ describe('checking the backups that were never written in the sheet', () => {
     h.jobs.addBackup(job(K.open).id, USER_B); // put down by an earlier version: no sheet name remembered
     h.jobs.addBackup(job(K.other).id, USER_C);
     h.store.setPilotName(USER_B.discordId, 'Captain Bob', T0);
+    h.store.setPilotId(USER_B.discordId, 1002, T0); // the other has told the bot no ID
     const out = await check.run();
     assert.deepEqual(out, { checked: 2, written: 2, left: 0, waiting: 0, noColumn: 0 });
-    assert.deepEqual(names(), ['Captain Bob', '', USER_C.username], 'the name they chose, else the one Discord knows them by');
-    assert.equal(h.store.getBackupSheetName(job(K.open).id)?.name, 'Captain Bob');
+    assert.deepEqual(names(), ['Captain Bob (FSHub 1002)', '', USER_C.username], 'the name they chose, else the one Discord knows them by; their FsHub ID after it where the bot has it');
+    assert.equal(h.store.getBackupSheetName(job(K.open).id)?.name, 'Captain Bob (FSHub 1002)');
     const writes = g.writes.length;
     assert.deepEqual((await check.run(true)).checked, 0, 'nothing is left to look at');
     assert.equal(g.writes.length, writes);
