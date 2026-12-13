@@ -1,7 +1,6 @@
 import { parseCsv, parseLegChain } from '../jobs/import.js';
 import { DEDUCTION_COLUMNS, findFlightNumberColumn, findHeader, isCancelled, isTicked, PAID_COLUMNS, parseSheetDate, PAY_COLUMNS, PROFIT_COLUMNS } from '../jobs/sheet.js';
 import { normalizeFlightNumber } from '../jobs/types.js';
-import { sameName as sameLabelName } from './pilotLabel.js';
 
 /**
  * What a pilot's completed flights made for the airline, worked out from the airline's own Google Sheet: the flights a
@@ -169,8 +168,7 @@ export function contributionPeriod(now: number, days: number = CONTRIBUTION_DAYS
   return { start: today - (days - 1) * DAY, end: today + DAY, lastDay: today };
 }
 
-// The same pilot, whether or not the bot put their FsHub ID after the name in the schedule.
-const sameName = sameLabelName;
+const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 export interface Contributions {
   /** Completed flights in the period that carry the pilot's name, oldest first. */

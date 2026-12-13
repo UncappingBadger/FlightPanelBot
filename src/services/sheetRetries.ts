@@ -3,8 +3,6 @@ import { silentLogger, type Logger } from '../util/log.js';
 import { appNow } from '../util/clock.js';
 import { plainText, truncate } from '../util/format.js';
 import { JobError, type JobService } from './jobs.js';
-import { plainName } from './pilotLabel.js';
-import { sheetLabel } from './pilotNames.js';
 import type { ManagerLookup } from './safetyReport.js';
 import { RETRYABLE, WriteBackError, type SheetWriteBack } from './writeback.js';
 
@@ -139,15 +137,6 @@ export class SheetRetries {
     }
   }
 
-  /**
-   * What the bot would write for this pilot in this panel's sheet now: the name they have given it (else the one in the change being waited for) with
-   * their FsHub ID as it is now. A name or an ID changed again since makes this a different change, and the one waiting is dropped.
-   */
-  private nameNow(panel: Panel, r: SheetRetry): string {
-    const given = this.d.store.getPilotName(r.discordId as string);
-    return sheetLabel(this.d.store, panel, r.discordId as string, given ?? plainName(r.name));
-  }
-
   private async apply(wb: RetryWriter, panel: Panel, r: SheetRetry): Promise<Outcome> {
     const store = this.d.store;
     const legs = (store.getJobView(r.jobId)?.legs ?? []).filter((l) => l.holder?.discordId === r.discordId);
@@ -160,13 +149,15 @@ export class SheetRetries {
     const named = (name: string) => {
       for (const l of legs) store.setReservationSheetName(r.jobId, l.legNo, name);
     };
+    // The pilot's FsHub ID as it is now, for the ID column beside their name (it may have been given or changed since the first try).
+    const pilotId = r.discordId === null ? null : store.getPilotId(r.discordId);
     // What was given back since is now a name to take out: the first try may have reached the sheet all the same. (The kind is changed on the
     // record itself, so that whatever is said afterwards is about taking the name out.)
     if (r.kind === 'claim' && (!holds || !open)) r.kind = 'unclaim';
     if (r.kind === 'claim-backup' && (!backs || !open)) r.kind = 'unclaim-backup';
     switch (r.kind) {
       case 'claim':
-        await wb.claim(panel, r.sourceKey, r.name);
+        await wb.claim(panel, r.sourceKey, r.name, pilotId);
         named(r.name);
         return { kind: 'done' };
       case 'unclaim':
@@ -177,28 +168,28 @@ export class SheetRetries {
         this.d.jobs.sheetNameCleared(r.jobId, r.name);
         return { kind: 'done' };
       case 'claim-backup':
-        if (!(await wb.claimBackup(panel, r.sourceKey, r.name))) return { kind: 'moot' }; // no Backup Pilot column
+        if (!(await wb.claimBackup(panel, r.sourceKey, r.name, pilotId))) return { kind: 'moot' }; // no Backup Pilot column
         store.setBackupSheetName(r.jobId, r.discordId as string, r.name);
         return { kind: 'done' };
       case 'unclaim-backup':
         if (backs) return { kind: 'moot' };
         return { kind: (await wb.unclaimBackup(panel, r.sourceKey, r.name)) ? 'done' : 'moot' };
       case 'rename': {
-        if (!holds || !open || this.nameNow(panel, r) !== r.name) return { kind: 'moot' };
+        if (!holds || !open || (store.getPilotName(r.discordId as string) ?? r.name) !== r.name) return { kind: 'moot' };
         // Not the old name in the cell: the first try may have taken, or the cell is empty. Either way it should say the new one.
-        if (!(await wb.rename(panel, r.sourceKey, r.oldName as string, r.name))) await wb.claim(panel, r.sourceKey, r.name);
+        if (!(await wb.rename(panel, r.sourceKey, r.oldName as string, r.name, pilotId))) await wb.claim(panel, r.sourceKey, r.name, pilotId);
         named(r.name);
         this.d.jobs.sheetNameReplaced(r.jobId, r.oldName as string, r.name);
         return { kind: 'done' };
       }
       case 'rename-backup':
-        if (!backs || !open || this.nameNow(panel, r) !== r.name) return { kind: 'moot' };
-        if (!(await wb.renameBackup(panel, r.sourceKey, r.oldName as string, r.name)) && !(await wb.claimBackup(panel, r.sourceKey, r.name))) return { kind: 'moot' };
+        if (!backs || !open || (store.getPilotName(r.discordId as string) ?? r.name) !== r.name) return { kind: 'moot' };
+        if (!(await wb.renameBackup(panel, r.sourceKey, r.oldName as string, r.name, pilotId)) && !(await wb.claimBackup(panel, r.sourceKey, r.name, pilotId))) return { kind: 'moot' };
         store.setBackupSheetName(r.jobId, r.discordId as string, r.name);
         return { kind: 'done' };
       case 'complete':
         if (!holds || !open) return { kind: 'moot' };
-        await wb.complete(panel, r.sourceKey, r.name);
+        await wb.complete(panel, r.sourceKey, r.name, pilotId);
         try {
           this.d.jobs.complete(r.jobId, r.discordId as string, r.flights.length > 0 ? 'fshub' : null, r.flights);
         } catch (e) {
@@ -257,7 +248,7 @@ function doneText(r: SheetRetry): string | null {
       return `✅ I've now taken your name off **${r.code}** in the airline's sheet.`;
     case 'rename':
     case 'rename-backup':
-      return `✅ **${r.code}** now shows your new name in the airline's sheet.`;
+      return r.name === r.oldName ? `✅ **${r.code}** now shows your new FsHub ID in the airline's sheet.` : `✅ **${r.code}** now shows your new name in the airline's sheet.`;
     case 'complete':
       return `✅ **${r.code}** is now completed and ticked in the airline's sheet.`;
     case 'unclaim-backup':
@@ -286,9 +277,9 @@ function managerText(panel: Panel, list: Array<{ retry: SheetRetry; why: string 
       case 'unclaim-backup':
         return `take ${name(r.name)} out of the *Backup Pilot* cell: they are no longer standing by${who}.`;
       case 'rename':
-        return `change ${name(r.oldName ?? '')} to ${name(r.name)} in the *Pilot* cell${who}.`;
+        return r.name === r.oldName ? `change the FsHub ID beside ${name(r.name)} in the *Pilot* row${who}.` : `change ${name(r.oldName ?? '')} to ${name(r.name)} in the *Pilot* cell${who}.`;
       case 'rename-backup':
-        return `change ${name(r.oldName ?? '')} to ${name(r.name)} in the *Backup Pilot* cell${who}.`;
+        return r.name === r.oldName ? `change the FsHub ID beside ${name(r.name)} in the *Backup Pilot* row${who}.` : `change ${name(r.oldName ?? '')} to ${name(r.name)} in the *Backup Pilot* cell${who}.`;
       case 'complete':
         return `put ${name(r.name)} in the *Pilot* cell and tick *Flight Completed*: they flew it${who}.`;
     }

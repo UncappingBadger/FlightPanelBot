@@ -233,10 +233,10 @@ describe('pilot names and rows in the sheet', () => {
     g.values = [HEADER, flightRow('EGLL-EGCC', '11/12/2026')];
     readSheet(h, g);
     await reserve('TST-001');
-    assert.equal(g.cell('E2'), 'alice (FSHub 1001)');
+    assert.equal(g.cell('E2'), 'alice');
     await say('name Cancelled');
     assert.match(alice.lastText, /I can't use a name that starts with "cancel"/);
-    assert.equal(g.cell('E2'), 'alice (FSHub 1001)');
+    assert.equal(g.cell('E2'), 'alice');
     assert.equal(h.store.getPilotName(alice.id), 'alice');
     await assert.rejects(wb.claim(panel(), DAY_KEY, 'Cancel Culture'), (e: unknown) => e instanceof WriteBackError && e.code === 'BAD_NAME');
     assert.equal(usableSheetName('cancelled'), false);
@@ -258,7 +258,7 @@ describe('pilot names and rows in the sheet', () => {
     readSheet(h, g); // the sheet now names alice
     await say('name Captain Alice');
     await settle();
-    assert.equal(g.cell('E2'), 'Captain Alice (FSHub 1001)');
+    assert.equal(g.cell('E2'), 'Captain Alice');
     await press(`panel:release:${h.panel.id}`, [`${jobAt(DAY_KEY).id}:1`]);
     assert.equal(g.cell('E2'), '');
     assert.equal(h.jobs.view(jobAt(DAY_KEY).id)!.legs[0]!.sheetHolder, null);

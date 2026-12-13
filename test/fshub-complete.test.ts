@@ -461,11 +461,11 @@ describe('Complete from FsHub on a panel whose schedule is a Google Sheet', () =
   it('with write-back on, completes from FsHub and ticks the box in the sheet, as completing by hand does', async () => {
     await boot(true);
     await reserve();
-    assert.equal(g.cell('E3'), 'alice (FSHub 1001)');
+    assert.equal(g.cell('E3'), 'alice');
     landed();
     const text = (await press(alice, `panel:complete:${pid()}`)).edits[0].content as string;
     assert.match(text, /✅ \*\*TST-001\*\* \(EGLL → EGCC\) is completed from FsHub: A320 \(Airbus A320\), landed <t:\d+:t> · on time and ticked in the airline's sheet\. Nice flying!/);
-    assert.deepEqual([g.cell('E3'), g.cell('H3')], ['alice (FSHub 1001)', 'TRUE']);
+    assert.deepEqual([g.cell('E3'), g.cell('H3')], ['alice', 'TRUE']);
     assert.equal(job('EGLL-EGCC').completedVia, 'fshub');
   });
 

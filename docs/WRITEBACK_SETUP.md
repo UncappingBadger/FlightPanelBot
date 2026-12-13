@@ -16,10 +16,11 @@ the sheet follows:
 
 Once an hour the bot also goes back over the backups already down for flights and writes in any that never reached the sheet.
 
-**A name goes in with the pilot's FsHub ID after it**, in brackets, like `Alex Smith (FSHub 32411)`, where the bot knows the ID. It is there for anything else
-that reads your sheet (a tool the airline keeps beside it, say). The bot treats `Alex Smith` and `Alex Smith (FSHub 32411)` as the same pilot, so names a manager
-typed still work. If your sheet has formulas that look for the plain name, switch the ID off for the airline with `/setup writeback pilot-id:off`
-(or the **Sheet write-back** tab of the settings page): names are then written alone, as before.
+**FsHub IDs.** If the schedule has a column headed **FsHub ID** (or *Pilot ID*, *Pilot FsHub ID*), the bot writes the pilot's FsHub ID in it, on the same row, whenever it writes their name in
+**Pilot**; a column headed **Backup FsHub ID** (or *Backup Pilot ID*) takes the backup's. On the **Ferry Flights** tab the column is headed **ID**. The ID is a plain number, never part of the name.
+It goes in with the name and comes out with it, follows a change of name or FsHub ID, and is left empty where the bot doesn't know the pilot's ID. Once an hour, and when it ticks a flight, the
+bot fills an *empty* ID cell beside a name it wrote earlier, and it never replaces an ID that is already there. It never adds these columns: add them to your sheet if you want them, and a sheet
+without them is written as before.
 
 It never writes anywhere else: no other cell, no other tab (the "Pilot Info" tab is never read or written), no
 formatting (apart from giving a *Distance (NM)* cell a plain number format when it was formatted as a date or money, so a distance shows as a distance). Before every write it reads the tab again and finds the flight's row by its route and date, so

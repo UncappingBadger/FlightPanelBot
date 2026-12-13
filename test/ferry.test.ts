@@ -1094,6 +1094,77 @@ describe('ferry flights the managers leave OPEN on the tab', () => {
   });
 });
 
+describe('the ID column of the Ferry Flights tab', () => {
+  let w: World;
+  /** The tab as an airline with an ID column has it: the ID is headed just ID, and goes in the column after Pilot Paid. */
+  beforeEach(async () => {
+    w = await world();
+    const grid = w.sheet.grids.get('7')!;
+    grid[0]!.push('ID');
+    for (let r = 1; r < grid.length; r++) grid[r]!.push('');
+  });
+  afterEach(() => w.h.close());
+  const idCell = (row: number) => w.sheet.grids.get('7')![row - 1]![7] ?? '';
+
+  it('puts the pilot\'s FsHub ID in the ID column beside their name when they log a ferry, and writes the name as a name', async () => {
+    await w.service.create(panelOf(w), request());
+    assert.equal(w.sheet.row(2).Pilot, 'Alex');
+    assert.equal(w.sheet.row(2).ID, '1001');
+  });
+
+  it('empties the ID with the rest of the row when the ferry is denied or cancelled', async () => {
+    const a = await w.service.create(panelOf(w), request());
+    await w.service.deny(a.id, MANAGER);
+    assert.deepEqual(w.sheet.row(2), {});
+    assert.equal(idCell(2), '');
+    const b = await w.service.create(panelOf(w), request());
+    assert.equal(idCell(2), '1001');
+    assert.equal(await w.service.cancel(b), 'cleared');
+    assert.deepEqual(w.sheet.row(2), {});
+  });
+
+  it('puts the ID with the name when a pilot takes an open ferry, and takes it off again with the name when OPEN goes back', async () => {
+    const grid = w.sheet.grids.get('7')!;
+    grid[1] = ['OPEN', '', 'EGLL-LSZH', '', 'FALSE', '', 'FALSE', '', 'A320'];
+    grid[0]!.push('Aircraft');
+    const open = { row: 2, dep: 'EGLL', arr: 'LSZH', aircraft: 'A320', tail: null, nm: null, landBy: null, lapsed: false };
+    const taken = await w.service.claim(panelOf(w), { discordId: PILOT, username: 'alex', fshubId: 1001, pilotName: 'Alex', open, aircraft: 'A320', tail: null, serial: null });
+    assert.deepEqual([w.sheet.row(2).Pilot, w.sheet.row(2).ID], ['Alex', '1001']);
+    assert.equal(await w.service.cancel(taken), 'reopened');
+    assert.deepEqual([w.sheet.row(2).Pilot, idCell(2)], ['OPEN', ''], 'OPEN has no pilot, so no ID');
+  });
+
+  it('fills the ID in when the ferry is flown, if the row was logged before the tab had the column', async () => {
+    const ferry = await w.service.create(panelOf(w), request());
+    w.sheet.grids.get('7')![1]![7] = ''; // the column was added after the ferry was logged
+    w.service.approve(ferry.id, MANAGER);
+    w.h.clock.now += 5 * HOUR;
+    flown(w);
+    w.books = inBook(11, 'G-AAAA');
+    await w.service.run();
+    assert.equal(w.h.store.getFerry(ferry.id)!.status, 'completed');
+    assert.deepEqual([w.sheet.row(2).Pilot, w.sheet.row(2).ID, w.sheet.row(2)['Flight Completed']], ['Alex', '1001', 'TRUE']);
+  });
+
+  it('leaves an ID somebody typed alone', async () => {
+    const ferry = await w.service.create(panelOf(w), request());
+    w.sheet.grids.get('7')![1]![7] = '4321';
+    w.service.approve(ferry.id, MANAGER);
+    w.h.clock.now += 5 * HOUR;
+    flown(w);
+    w.books = inBook(11, 'G-AAAA');
+    await w.service.run();
+    assert.equal(w.sheet.row(2).ID, '4321');
+  });
+
+  it('reads the column back with the row', () => {
+    const sheet = readFerrySheet([['Pilot', 'Date', 'Route', 'Flight Completed', 'ID'], ['Alex', '', 'EGLL-LSZH', 'FALSE', '1001']])!;
+    assert.equal(sheet.cols.pilotId, 4);
+    assert.equal(sheet.rows[0]!.pilotId, '1001');
+    assert.equal(readFerrySheet([['Pilot', 'Date', 'Route', 'Flight Completed'], ['Alex', '', 'EGLL-LSZH', 'FALSE']])!.cols.pilotId, -1);
+  });
+});
+
 describe('times on the tab and from managers', () => {
   it('writes a time out in full, as the tab shows a time limit', () => {
     assert.equal(fullUtc(Date.UTC(2026, 11, 1, 22, 0)), 'Tuesday 1st December 2026 22:00z');

@@ -145,9 +145,6 @@ describe('the settings page tabs (the /setup commands, one tab each)', () => {
       assert.match(field('release', 'leg').blank, /every leg/);
       assert.match(field('profit', 'action').blank, /Check: read and report only, change nothing/);
       assert.match(field('writeback', 'mode').blank, /only check/);
-      assert.equal(field('writeback', 'pilot-id').blank, 'no change');
-      assert.deepEqual(field('writeback', 'pilot-id').choices?.map((c) => c.value), ['on', 'off'], 'a plain On or Off choice for the FsHub ID after pilots\' names');
-      assert.match(by('writeback').intro, /FsHub ID goes after their name/);
     });
 
     it('says on the button, and in the words, what pressing it with everything empty does, where that is something', () => {

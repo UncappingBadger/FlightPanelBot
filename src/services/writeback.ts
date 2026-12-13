@@ -3,9 +3,8 @@ import { SheetsError, type Cell, type SheetsPort } from '../google/sheetsApi.js'
 import { parseLegChain } from '../jobs/import.js';
 import { normalizeFlightNumber, type NumberlessRow } from '../jobs/types.js';
 import { isUnsetPay, parseMoney } from './contributions.js';
-import { colLetter, findHeader, isCancelled, isTicked, PAID_COLUMNS, parseScheduleValues, parseSheetDate, sheetRefOf, type ParsedSchedule, type SheetRef } from '../jobs/sheet.js';
+import { colLetter, findHeader, findIdColumns, isCancelled, isTicked, PAID_COLUMNS, parseScheduleValues, parseSheetDate, sheetRefOf, type ParsedSchedule, type SheetRef } from '../jobs/sheet.js';
 import { plainNumber } from './flightPairing.js';
-import { sameName } from './pilotLabel.js';
 import { isPilotInfoTab, type PilotInfoPlan } from './pilotInfo.js';
 import { clearFerryCells, doneFerryCells, ferryPayKey, isFerryTab, isOpenFerry, matchingRows, newFerryCells, OPEN_MARK, parseLandBy, readFerrySheet, routeChangeCells, routeKey, type FerryDone, type FerryMatch, type FerrySheet } from './ferrySheet.js';
 import { carry, differences, isRight, repair, targetOf } from './sheetCheck.js';
@@ -51,8 +50,43 @@ export class WriteBackError extends Error {
   }
 }
 
-/** The same pilot: a FsHub ID after a name (`Alex Smith (FSHub 32411)`) is the bot's own addition and does not make a different name (see `pilotLabel.ts`). */
-const same = sameName;
+const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/** A pilot's FsHub ID, for the ID column beside their name. Null or missing: the bot does not know it. */
+export type PilotId = number | null | undefined;
+
+/** The FsHub ID an ID cell holds (`32411`, or `32,411` where the cell is formatted as a number), or null where it holds anything else. */
+export function idIn(text: string | undefined): number | null {
+  const m = /^\s*(\d{1,3}(?:,\d{3})+|\d{1,10})\s*$/.exec(text ?? '');
+  return m ? Number((m[1] as string).replace(/,/g, '')) : null;
+}
+
+/**
+ * The cells that put a pilot's FsHub ID beside a name the bot is writing now. The ID cell goes with the name: it takes the ID, and where the ID is not
+ * known it is emptied, because whatever it holds belongs to whoever was named there before. Nothing where the sheet has no ID column.
+ */
+export function idFollowsName(cell: string | null, held: string, id: PilotId): Cell[] {
+  if (cell === null) return [];
+  if (id) return idIn(held) === id ? [] : [{ a1: cell, value: id }];
+  return held === '' ? [] : [{ a1: cell, value: '' }];
+}
+
+/** The cells that put a pilot's FsHub ID in an ID cell that has nothing in it, beside a name that is already right. A cell with anything in it is left alone. */
+export function idFillsBlank(cell: string | null, held: string, id: PilotId): Cell[] {
+  return cell !== null && id && held === '' ? [{ a1: cell, value: id }] : [];
+}
+
+/** The cells that empty an ID cell when the bot takes its own name off a flight: an ID with no name beside it means nothing. */
+export function idLeavesWithName(cell: string | null, held: string): Cell[] {
+  return cell !== null && held !== '' ? [{ a1: cell, value: '' }] : [];
+}
+
+/** A flight the bot has written names for, and the FsHub IDs that belong beside them (see `fillPilotIds`). */
+export interface IdFill {
+  sourceKey: string;
+  pilot?: { name: string; id: number };
+  backup?: { name: string; id: number };
+}
 
 /** What the bot knows of a flight, to find its row again when rows of its route and day have been re-ordered. */
 export interface FlightHint {
@@ -186,6 +220,11 @@ interface Located {
   /** The flight's *Backup Pilot* cell, and what is in it. Null where the sheet has no such column. */
   backupCell: string | null;
   backup: string;
+  /** The cells that hold the FsHub ID of the pilot and of the backup (null where the sheet has no such column), and what is in them. */
+  idCell: string | null;
+  idText: string;
+  backupIdCell: string | null;
+  backupIdText: string;
   /** The whole tab as it was just read, to check a write against. */
   values: string[][];
   panel: Panel;
@@ -265,38 +304,46 @@ export class SheetWriteBack {
     }
   }
 
-  /** Put a pilot's name against a flight. Refuses if the sheet already names someone else. */
-  claim(panel: Panel, sourceKey: string, name: string): Promise<void> {
+  /**
+   * Put a pilot's name against a flight, and their FsHub ID in the ID column beside it where the sheet has one. Refuses if the sheet already names
+   * someone else. A name that is already there (the pilot's own) is left, and only a blank ID cell beside it is filled in.
+   */
+  claim(panel: Panel, sourceKey: string, name: string, id?: PilotId): Promise<void> {
     const hint = this.hint(panel, sourceKey);
     return this.serial(panel, async () => {
       this.usable(name);
       const at = await this.locate(panel, sourceKey, hint, { pilot: name });
       if (at.ticked || isCancelled(at.pilot)) throw new WriteBackError('CLOSED', 'The sheet already shows that flight as completed or cancelled.');
-      if (at.pilot === '') await this.write(at, [{ a1: at.pilotCell, value: name }]);
+      if (at.pilot === '') await this.write(at, [{ a1: at.pilotCell, value: name }, ...idFollowsName(at.idCell, at.idText, id)]);
       else if (!same(at.pilot, name)) throw new WriteBackError('CONFLICT', `The sheet already names **${at.pilot}** for that flight.`, at.pilot);
+      else await this.write(at, idFillsBlank(at.idCell, at.idText, id));
     });
   }
 
-  /** Take a pilot's name off a flight, but only if it is still the name we wrote. Returns whether it was cleared. */
+  /** Take a pilot's name (and the FsHub ID beside it) off a flight, but only if it is still the name we wrote. Returns whether it was cleared. */
   unclaim(panel: Panel, sourceKey: string, name: string): Promise<boolean> {
     const hint = this.hint(panel, sourceKey);
     return this.serial(panel, async () => {
       const at = await this.locate(panel, sourceKey, hint, { pilot: name });
       if (!same(at.pilot, name) || at.ticked) return false;
-      await this.write(at, [{ a1: at.pilotCell, value: '' }]);
+      await this.write(at, [{ a1: at.pilotCell, value: '' }, ...idLeavesWithName(at.idCell, at.idText)]);
       return true;
     });
   }
 
-  /** Change the name we wrote against a flight, but only if it is still the one we wrote. Returns whether it changed. */
-  rename(panel: Panel, sourceKey: string, oldName: string, newName: string): Promise<boolean> {
+  /**
+   * Change the name we wrote against a flight, but only if it is still the one we wrote; the FsHub ID beside it becomes `newId`. With the same name
+   * and a new ID this is how a changed FsHub ID reaches the sheet. Returns whether it changed.
+   */
+  rename(panel: Panel, sourceKey: string, oldName: string, newName: string, newId?: PilotId): Promise<boolean> {
     const hint = this.hint(panel, sourceKey);
     return this.serial(panel, async () => {
       this.usable(newName);
       const at = await this.locate(panel, sourceKey, hint, { pilot: oldName });
       if (!same(at.pilot, oldName) || at.ticked) return false;
-      await this.write(at, [{ a1: at.pilotCell, value: newName }]);
-      return true;
+      const cells = [...(at.pilot === newName ? [] : [{ a1: at.pilotCell, value: newName }]), ...idFollowsName(at.idCell, at.idText, newId)];
+      await this.write(at, cells);
+      return cells.length > 0;
     });
   }
 
@@ -304,39 +351,41 @@ export class SheetWriteBack {
    * Put a backup pilot's name in the flight's *Backup Pilot* cell. Returns false, writing nothing, where the sheet has no such column. Refuses
    * if the flight is finished or cancelled, or if the cell already names someone else; a cell already holding this name is left as it is.
    */
-  claimBackup(panel: Panel, sourceKey: string, name: string): Promise<boolean> {
+  claimBackup(panel: Panel, sourceKey: string, name: string, id?: PilotId): Promise<boolean> {
     const hint = this.hint(panel, sourceKey);
     return this.serial(panel, async () => {
       this.usable(name);
       const at = await this.locate(panel, sourceKey, hint, { backup: name });
       if (at.backupCell === null) return false;
       if (at.ticked || isCancelled(at.pilot)) throw new WriteBackError('CLOSED', 'The sheet already shows that flight as completed or cancelled.');
-      if (at.backup === '') await this.write(at, [{ a1: at.backupCell, value: name }]);
+      if (at.backup === '') await this.write(at, [{ a1: at.backupCell, value: name }, ...idFollowsName(at.backupIdCell, at.backupIdText, id)]);
       else if (!same(at.backup, name)) throw new WriteBackError('CONFLICT', `The sheet already names **${at.backup}** as the backup for that flight.`, at.backup);
+      else await this.write(at, idFillsBlank(at.backupIdCell, at.backupIdText, id));
       return true;
     });
   }
 
-  /** Take a backup pilot's name off a flight, but only if it is still the name we wrote. Returns whether it was cleared. */
+  /** Take a backup pilot's name (and the FsHub ID beside it) off a flight, but only if it is still the name we wrote. Returns whether it was cleared. */
   unclaimBackup(panel: Panel, sourceKey: string, name: string): Promise<boolean> {
     const hint = this.hint(panel, sourceKey);
     return this.serial(panel, async () => {
       const at = await this.locate(panel, sourceKey, hint, { backup: name });
       if (at.backupCell === null || !same(at.backup, name) || at.ticked) return false;
-      await this.write(at, [{ a1: at.backupCell, value: '' }]);
+      await this.write(at, [{ a1: at.backupCell, value: '' }, ...idLeavesWithName(at.backupIdCell, at.backupIdText)]);
       return true;
     });
   }
 
-  /** Change the backup pilot's name we wrote against a flight, but only if it is still the one we wrote. Returns whether it changed. */
-  renameBackup(panel: Panel, sourceKey: string, oldName: string, newName: string): Promise<boolean> {
+  /** Change the backup pilot's name we wrote against a flight, but only if it is still the one we wrote; the FsHub ID beside it becomes `newId`. Returns whether it changed. */
+  renameBackup(panel: Panel, sourceKey: string, oldName: string, newName: string, newId?: PilotId): Promise<boolean> {
     const hint = this.hint(panel, sourceKey);
     return this.serial(panel, async () => {
       this.usable(newName);
       const at = await this.locate(panel, sourceKey, hint, { backup: oldName });
       if (at.backupCell === null || !same(at.backup, oldName) || at.ticked) return false;
-      await this.write(at, [{ a1: at.backupCell, value: newName }]);
-      return true;
+      const cells = [...(at.backup === newName ? [] : [{ a1: at.backupCell, value: newName }]), ...idFollowsName(at.backupIdCell, at.backupIdText, newId)];
+      await this.write(at, cells);
+      return cells.length > 0;
     });
   }
 
@@ -345,15 +394,16 @@ export class SheetWriteBack {
    * the sheet names someone else, or shows the flight as cancelled. If the box is already ticked
    * there is nothing to write.
    */
-  complete(panel: Panel, sourceKey: string, name: string): Promise<void> {
+  complete(panel: Panel, sourceKey: string, name: string, id?: PilotId): Promise<void> {
     const hint = this.hint(panel, sourceKey);
     return this.serial(panel, async () => {
       this.usable(name);
       const at = await this.locate(panel, sourceKey, hint, { pilot: name });
       if (isCancelled(at.pilot)) throw new WriteBackError('CLOSED', 'The sheet shows that flight as cancelled.');
       const cells: Cell[] = [];
-      if (at.pilot === '') cells.push({ a1: at.pilotCell, value: name });
+      if (at.pilot === '') cells.push({ a1: at.pilotCell, value: name }, ...idFollowsName(at.idCell, at.idText, id));
       else if (!same(at.pilot, name)) throw new WriteBackError('CONFLICT', `The sheet names **${at.pilot}** for that flight, so I haven't ticked it.`, at.pilot);
+      else cells.push(...idFillsBlank(at.idCell, at.idText, id));
       if (!at.ticked) cells.push({ a1: at.doneCell, value: true });
       await this.write(at, cells);
     });
@@ -365,7 +415,7 @@ export class SheetWriteBack {
    * `from` (the name this bot wrote for the pilot); a cell that names anyone else is never replaced. Refuses if the flight is cancelled or already
    * shown as completed. Returns whether the backup's name was taken off the Backup Pilot cell (only where it still held `backupName`, the name this bot wrote).
    */
-  completeAsBackup(panel: Panel, sourceKey: string, change: { from: string | null; to: string; backupName: string | null }): Promise<{ backupCleared: boolean }> {
+  completeAsBackup(panel: Panel, sourceKey: string, change: { from: string | null; to: string; backupName: string | null; /** The backup's FsHub ID: it goes in the pilot's ID cell, and comes out of the backup's. */ toId?: PilotId }): Promise<{ backupCleared: boolean }> {
     const hint = this.hint(panel, sourceKey);
     return this.serial(panel, async () => {
       this.usable(change.to);
@@ -373,13 +423,52 @@ export class SheetWriteBack {
       if (isCancelled(at.pilot)) throw new WriteBackError('CLOSED', 'The sheet shows that flight as cancelled.');
       if (at.ticked) throw new WriteBackError('CLOSED', 'The sheet already shows that flight as completed.');
       const cells: Cell[] = [];
-      if (at.pilot === '' || (change.from !== null && same(at.pilot, change.from))) cells.push({ a1: at.pilotCell, value: change.to });
+      if (at.pilot === '' || (change.from !== null && same(at.pilot, change.from))) cells.push({ a1: at.pilotCell, value: change.to }, ...idFollowsName(at.idCell, at.idText, change.toId));
       else if (!same(at.pilot, change.to)) throw new WriteBackError('CONFLICT', `The sheet names **${at.pilot}** for that flight, so I haven't changed it.`, at.pilot);
+      else cells.push(...idFillsBlank(at.idCell, at.idText, change.toId));
       cells.push({ a1: at.doneCell, value: true });
       const backupCleared = at.backupCell !== null && change.backupName !== null && same(at.backup, change.backupName);
-      if (backupCleared) cells.push({ a1: at.backupCell as string, value: '' });
+      if (backupCleared) cells.push({ a1: at.backupCell as string, value: '' }, ...idLeavesWithName(at.backupIdCell, at.backupIdText));
       await this.write(at, cells);
       return { backupCleared };
+    });
+  }
+
+  /**
+   * Put the FsHub IDs of pilots the bot has named in the sheet into the ID cells beside their names, where those cells are empty: flights written before
+   * the sheet had ID columns, or before a pilot's ID was known. The tab is read once. Each flight's row is found as for any write, and an ID goes in only if
+   * the name beside it is still the pilot's and the ID cell has nothing in it. Nothing else is touched. Returns how many cells it wrote.
+   */
+  fillPilotIds(panel: Panel, wants: IdFill[]): Promise<{ written: number }> {
+    const hints = wants.map((w) => this.hint(panel, w.sourceKey));
+    return this.serial(panel, async () => {
+      if (wants.length === 0) return { written: 0 };
+      const ref = this.refOf(panel);
+      try {
+        const tab = await this.api.readTab(ref);
+        const parsed = parseScheduleValues(tab.values, this.now());
+        const header = findHeader(tab.values);
+        if (!parsed || !header || parsed.cols.pilot < 0) return { written: 0 };
+        const ids = findIdColumns(header.names, 'schedule');
+        const iBackup = header.names.findIndex((n) => n === 'backuppilot');
+        if (ids.pilot < 0 && (ids.backup < 0 || iBackup < 0)) return { written: 0 };
+        const cells: Cell[] = [];
+        wants.forEach((w, i) => {
+          const row = this.rowFor(parsed, tab.values, w.sourceKey, hints[i] ?? null, { ...(w.pilot ? { pilot: w.pilot.name } : {}), ...(w.backup ? { backup: w.backup.name } : {}) }, iBackup);
+          if (row === undefined) return;
+          const at = tab.values[row - 1] ?? [];
+          const blank = (c: number) => (at[c] ?? '').trim() === '';
+          if (w.pilot && ids.pilot >= 0 && blank(ids.pilot) && same(at[parsed.cols.pilot] ?? '', w.pilot.name)) cells.push({ a1: `${colLetter(ids.pilot)}${row}`, value: w.pilot.id });
+          if (w.backup && iBackup >= 0 && ids.backup >= 0 && blank(ids.backup) && same(at[iBackup] ?? '', w.backup.name)) cells.push({ a1: `${colLetter(ids.backup)}${row}`, value: w.backup.id });
+        });
+        if (cells.length > 0) {
+          await this.checkedUpdate(panel, ref, tab.title, tab.values, cells);
+          this.log.info(`Wrote ${cells.length} FsHub ID${cells.length === 1 ? '' : 's'} beside pilots' names in the airline's sheet`);
+        }
+        return { written: cells.length };
+      } catch (e) {
+        throw this.wrap(e);
+      }
     });
   }
 
@@ -819,7 +908,7 @@ export class SheetWriteBack {
   }
 
   /** Put a new ferry on the tab. */
-  addFerry(panel: Panel, gid: string, entry: { pilot: string; route: string; aircraft: string; tail: string | null; date?: string; nm?: number | null; landBy?: number }): Promise<{ row: number }> {
+  addFerry(panel: Panel, gid: string, entry: { pilot: string; pilotId?: number | null; route: string; aircraft: string; tail: string | null; date?: string; nm?: number | null; landBy?: number }): Promise<{ row: number }> {
     this.usable(entry.pilot);
     return this.ferryWrite(panel, gid, (values, sheet) => {
       const { row, cells } = newFerryCells(values, sheet, entry);
@@ -831,13 +920,14 @@ export class SheetWriteBack {
    * A pilot takes an OPEN row: their name goes in place of OPEN, if the row is still where it was (the same row number and route) and still open.
    * Read afresh first, so of two pilots taking it at once only one gets it. Nothing else on the row is touched.
    */
-  claimFerry(panel: Panel, gid: string, claim: { row: number; route: string; pilot: string }): Promise<'claimed' | 'taken' | 'gone'> {
+  claimFerry(panel: Panel, gid: string, claim: { row: number; route: string; pilot: string; /** Their FsHub ID, for the ID column where the tab has one. */ pilotId?: number | null }): Promise<'claimed' | 'taken' | 'gone'> {
     this.usable(claim.pilot);
     return this.ferryWrite(panel, gid, (_values, sheet): { cells: Cell[]; result: 'claimed' | 'taken' | 'gone' } => {
       const row = sheet.rows.find((r) => r.row === claim.row && r.route === routeKey(claim.route));
       if (!row) return { cells: [], result: 'gone' };
       if (!isOpenFerry(row)) return { cells: [], result: 'taken' };
-      return { cells: [{ a1: `${colLetter(sheet.cols.pilot)}${row.row}`, value: claim.pilot }], result: 'claimed' };
+      const idCell = sheet.cols.pilotId >= 0 ? `${colLetter(sheet.cols.pilotId)}${row.row}` : null;
+      return { cells: [{ a1: `${colLetter(sheet.cols.pilot)}${row.row}`, value: claim.pilot }, ...idFollowsName(idCell, row.pilotId, claim.pilotId)], result: 'claimed' };
     });
   }
 
@@ -879,7 +969,8 @@ export class SheetWriteBack {
       if (!row) return { cells: [], result: 'missing' };
       const limit = parseLandBy(row.landBy);
       if (limit !== null && limit <= this.now()) return { cells: clearFerryCells(sheet, row), result: 'cleared' };
-      return { cells: [{ a1: `${colLetter(sheet.cols.pilot)}${row.row}`, value: OPEN_MARK }], result: 'reopened' };
+      const idCell = sheet.cols.pilotId >= 0 ? `${colLetter(sheet.cols.pilotId)}${row.row}` : null;
+      return { cells: [{ a1: `${colLetter(sheet.cols.pilot)}${row.row}`, value: OPEN_MARK }, ...idLeavesWithName(idCell, row.pilotId)], result: 'reopened' };
     });
   }
 
@@ -1064,7 +1155,9 @@ export class SheetWriteBack {
         this.api.forgetTab?.(ref); // the sheet is not what was expected: do not trust the tab's name kept from before
         throw new WriteBackError('NO_COLUMNS', "I couldn't find the Pilot and Flight Completed columns in that sheet.");
       }
-      const iBackup = findHeader(tab.values)?.names.findIndex((n) => n === 'backuppilot') ?? -1;
+      const header = findHeader(tab.values);
+      const iBackup = header?.names.findIndex((n) => n === 'backuppilot') ?? -1;
+      const ids = header ? findIdColumns(header.names, 'schedule') : { pilot: -1, backup: -1 };
       const row = this.rowFor(parsed, tab.values, sourceKey, hint, named, iBackup);
       if (row === undefined) {
         this.api.forgetTab?.(ref);
@@ -1085,6 +1178,10 @@ export class SheetWriteBack {
         ticked: isTicked(cells[parsed.cols.done] ?? ''),
         backupCell: iBackup >= 0 ? `${colLetter(iBackup)}${row}` : null,
         backup: iBackup >= 0 ? (cells[iBackup] ?? '').trim() : '',
+        idCell: ids.pilot >= 0 ? `${colLetter(ids.pilot)}${row}` : null,
+        idText: ids.pilot >= 0 ? (cells[ids.pilot] ?? '').trim() : '',
+        backupIdCell: iBackup >= 0 && ids.backup >= 0 ? `${colLetter(ids.backup)}${row}` : null,
+        backupIdText: iBackup >= 0 && ids.backup >= 0 ? (cells[ids.backup] ?? '').trim() : '',
         values: tab.values,
         panel,
       };

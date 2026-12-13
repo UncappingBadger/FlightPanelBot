@@ -1,7 +1,6 @@
 import { canon, parseCsv } from '../jobs/import.js';
 import { formatMoney, parseMoney, type SheetFlight } from './contributions.js';
 import { parsePilotId } from './pilotId.js';
-import { plainName } from './pilotLabel.js';
 import { PAY_MINIMUM, pilotPay } from './pilotPay.js';
 
 /**
@@ -224,8 +223,7 @@ export function readPilotInfo(csv: string): PilotInfoRead {
  * names written in Cyrillic, Greek or any other script stay two names.
  */
 const words = (text: string): string[] =>
-  // A FsHub ID the bot put after the name in the schedule (`Alex Smith (FSHub 32411)`) is not part of it.
-  plainName(text)
+  text
     .normalize('NFD')
     .replace(/(\p{Script=Latin})[̀-ͯ]+/gu, '$1')
     .normalize('NFC')
@@ -481,7 +479,7 @@ export function buildPayLines(input: BuildInput): { lines: PayLine[]; waiting: n
 function identityFlags(sheetName: string, info: PilotInfoRow, who: IdentityBook, ledger: LedgerView, account: string | null): PayFlag[] {
   if (info.fshubId === null) return ['unknown-id'];
   const flags: PayFlag[] = [];
-  const tied = who.idsForName(plainName(sheetName)); // without the FsHub ID the bot may have written after it
+  const tied = who.idsForName(sheetName);
   if (tied.length > 0 && !tied.includes(info.fshubId)) flags.push('id-mismatch');
   else if (!who.knowsId(info.fshubId)) flags.push('unknown-id');
   else if (!tied.includes(info.fshubId)) {

@@ -11,7 +11,6 @@ import { menuWords } from '../src/discord/manager/words.js';
 import { RoleConsole } from '../src/discord/roleConsole.js';
 import { mayDo } from '../src/discord/roleAccess.js';
 import { FerryService, type FerrySheetWriter } from '../src/services/ferry.js';
-import { sheetIdOn } from '../src/services/pilotNames.js';
 import { ALL_TASKS, TASKS, type TaskId } from '../src/services/roleTasks.js';
 import { CHANNEL, GUILD, HOUR, makeHarness, sj, T0, type Harness } from './helpers.js';
 import { FakeChannel, FakeUser, makeDiscordHarness, settle, type DiscordHarness } from './discord-helpers.js';
@@ -686,26 +685,6 @@ describe('the task screens', () => {
     const done = await click(check, 'Apply');
     assert.match(done.content, /⚠️ That isn't a Google Sheets link/);
     assert.equal(panel().sheetId, null);
-  });
-
-  it("switches the FsHub ID after pilots' names in the sheet off and on, only where names are written to a sheet", async () => {
-    const bare = await choose('sheet');
-    assert.doesNotMatch(bare.content, /FsHub ID after each name/, 'no sheet, nothing to say');
-    h.store.updatePanel(pid(), { sheetId: 'sheet-1', sheetGid: '0' });
-    (d.ctx as { writeback: unknown }).writeback = { enabledFor: () => true, accountEmail: 'bot@example.test' };
-    const home = await choose('sheet');
-    assert.match(home.content, /FsHub ID after each name, like Alex Smith \(FSHub 32411\): \*\*On\*\*/);
-    assert.deepEqual(labels(home).slice(0, 4), ['Link a different sheet', 'Stop writing to it', 'Stop using the sheet', 'Names without the FsHub ID']);
-    const asked = await click(home, 'Names without the FsHub ID');
-    assert.match(asked.content, /without the FsHub ID from now on/);
-    assert.equal(sheetIdOn(h.store, pid()), true, 'nothing changes until it is applied');
-    const off = await click(asked, 'Apply');
-    clean(off, 'sheet id off');
-    assert.equal(sheetIdOn(h.store, pid()), false);
-    const again = await choose('sheet');
-    assert.match(again.content, /FsHub ID after each name, like Alex Smith \(FSHub 32411\): \*\*Off\*\*/);
-    await click(await click(again, 'Add the FsHub ID after names'), 'Apply');
-    assert.equal(sheetIdOn(h.store, pid()), true);
   });
 
   it('changes the hard landing pay cuts and limits, by airline and by aircraft', async () => {

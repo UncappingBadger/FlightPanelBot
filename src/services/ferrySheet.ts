@@ -6,7 +6,7 @@
  */
 import type { Cell } from '../google/sheetsApi.js';
 import { canon, parseLegChain } from '../jobs/import.js';
-import { colLetter, DEDUCTION_COLUMNS, DISTANCE_COLUMNS, isTicked, PAID_COLUMNS, PAY_COLUMNS, parseSheetDate } from '../jobs/sheet.js';
+import { colLetter, DEDUCTION_COLUMNS, DISTANCE_COLUMNS, findIdColumns, isTicked, PAID_COLUMNS, PAY_COLUMNS, parseSheetDate } from '../jobs/sheet.js';
 
 /** The tab's name, matched whatever its capitals. */
 export const FERRY_TAB = 'Ferry Flights';
@@ -14,6 +14,8 @@ export const isFerryTab = (title: string): boolean => title.trim().toLowerCase()
 
 export interface FerryColumns {
   pilot: number;
+  /** The column headed ID (or FsHub ID): the FsHub ID of the pilot named beside it. -1 where the tab has none. */
+  pilotId: number;
   date: number;
   route: number;
   distance: number;
@@ -31,6 +33,8 @@ export interface FerryRow {
   /** The sheet's own row number (1 is the first). */
   row: number;
   pilot: string;
+  /** What the ID cell says, or an empty string. */
+  pilotId: string;
   date: string;
   /** `EGLL-LSZH`, as far as the cell can be read; otherwise what it says. */
   route: string;
@@ -120,6 +124,7 @@ export function readFerrySheet(values: string[][]): FerrySheet | null {
     const at = (test: (n: string) => boolean) => names.findIndex(test);
     const cols: FerryColumns = {
       pilot: at((n) => n === 'pilot' || n === 'pilotname'),
+      pilotId: findIdColumns(names, 'ferry').pilot,
       date: at((n) => n === 'date' || n === 'dateofferry'),
       route: at((n) => n === 'route'),
       distance: at((n) => DISTANCE_COLUMNS.includes(n)),
@@ -138,7 +143,7 @@ export function readFerrySheet(values: string[][]): FerrySheet | null {
       const cells = values[r] ?? [];
       const cell = (c: number) => (c >= 0 ? (cells[c] ?? '').trim() : '');
       if (!cell(cols.pilot) && !cell(cols.route)) continue;
-      rows.push({ row: r + 1, pilot: cell(cols.pilot), date: cell(cols.date), route: routeKey(cell(cols.route)), aircraft: cell(cols.aircraft).toUpperCase(), tail: cell(cols.tail).toUpperCase(), done: isTicked(cell(cols.done)), pay: cell(cols.pay), paid: cell(cols.paid), distance: cell(cols.distance), deduction: cell(cols.deduction), landBy: cell(cols.landBy) });
+      rows.push({ row: r + 1, pilot: cell(cols.pilot), pilotId: cell(cols.pilotId), date: cell(cols.date), route: routeKey(cell(cols.route)), aircraft: cell(cols.aircraft).toUpperCase(), tail: cell(cols.tail).toUpperCase(), done: isTicked(cell(cols.done)), pay: cell(cols.pay), paid: cell(cols.paid), distance: cell(cols.distance), deduction: cell(cols.deduction), landBy: cell(cols.landBy) });
     }
     return { header: i, headings, cols, rows };
   }
@@ -148,7 +153,7 @@ export function readFerrySheet(values: string[][]): FerrySheet | null {
 /** The first row below the headings with nothing in it but unticked boxes. */
 export function freeRow(values: string[][], sheet: FerrySheet): number {
   const { cols } = sheet;
-  const data = [cols.pilot, cols.date, cols.route, cols.distance, cols.pay, cols.aircraft, cols.tail].filter((c) => c >= 0);
+  const data = [cols.pilot, cols.pilotId, cols.date, cols.route, cols.distance, cols.pay, cols.aircraft, cols.tail].filter((c) => c >= 0);
   for (let r = sheet.header + 1; r < values.length; r++) {
     const cells = values[r] ?? [];
     if (data.every((c) => (cells[c] ?? '').trim() === '') && !isTicked(cells[cols.done] ?? '') && !(cols.paid >= 0 && isTicked(cells[cols.paid] ?? ''))) return r + 1;
@@ -188,7 +193,7 @@ export function matchingRows(sheet: FerrySheet, match: FerryMatch): FerryRow[] {
  * The cells of a new ferry: who, the route, the aircraft, the day it was asked for and the straight-line distance, where the tab has those columns. The
  * day and the distance are put right once it is flown; its pay follows then.
  */
-export function newFerryCells(values: string[][], sheet: FerrySheet, entry: { pilot: string; route: string; aircraft: string; tail: string | null; date?: string; nm?: number | null; landBy?: number }): { row: number; cells: Cell[] } {
+export function newFerryCells(values: string[][], sheet: FerrySheet, entry: { pilot: string; /** Their FsHub ID, for the ID column where the tab has one. */ pilotId?: number | null; route: string; aircraft: string; tail: string | null; date?: string; nm?: number | null; landBy?: number }): { row: number; cells: Cell[] } {
   const row = freeRow(values, sheet);
   const cells: Cell[] = [];
   // A column the tab does not have yet is added after the last heading.
@@ -204,6 +209,7 @@ export function newFerryCells(values: string[][], sheet: FerrySheet, entry: { pi
   const landBy = entry.landBy === undefined ? -1 : column(sheet.cols.landBy, 'Land By');
   const date = entry.date ? column(sheet.cols.date, 'Date') : -1;
   cells.push({ a1: `${colLetter(sheet.cols.pilot)}${row}`, value: entry.pilot });
+  if (sheet.cols.pilotId >= 0 && entry.pilotId) cells.push({ a1: `${colLetter(sheet.cols.pilotId)}${row}`, value: entry.pilotId });
   if (landBy >= 0 && entry.landBy !== undefined) cells.push({ a1: `${colLetter(landBy)}${row}`, value: fullUtc(entry.landBy) });
   cells.push({ a1: `${colLetter(sheet.cols.route)}${row}`, value: routeKey(entry.route) });
   cells.push({ a1: `${colLetter(aircraft)}${row}`, value: entry.aircraft.toUpperCase() });
@@ -232,6 +238,7 @@ export function clearFerryCells(sheet: FerrySheet, row: FerryRow): Cell[] {
     { a1: `${colLetter(cols.pilot)}${row.row}`, value: '' },
     { a1: `${colLetter(cols.route)}${row.row}`, value: '' },
   ];
+  if (cols.pilotId >= 0 && row.pilotId) cells.push({ a1: `${colLetter(cols.pilotId)}${row.row}`, value: '' });
   if (cols.aircraft >= 0 && row.aircraft) cells.push({ a1: `${colLetter(cols.aircraft)}${row.row}`, value: '' });
   if (cols.tail >= 0 && row.tail) cells.push({ a1: `${colLetter(cols.tail)}${row.row}`, value: '' });
   if (cols.date >= 0 && row.date) cells.push({ a1: `${colLetter(cols.date)}${row.row}`, value: '' });
@@ -243,6 +250,8 @@ export function clearFerryCells(sheet: FerrySheet, row: FerryRow): Cell[] {
 
 /** What a flown ferry puts on the tab. `deduction` is what a hard landing took off the pay, where the airline has that written down. */
 export interface FerryDone {
+  /** The pilot's FsHub ID: put in the row's ID cell if that is empty (a ferry logged before the tab had an ID column). */
+  pilotId?: number | null;
   date: string;
   nm: number | null;
   pay: number | null;
@@ -259,6 +268,7 @@ export function doneFerryCells(values: string[][], sheet: FerrySheet, row: Ferry
   const { cols } = sheet;
   const at = (c: number) => (values[row.row - 1]?.[c] ?? '').trim();
   const cells: Cell[] = [];
+  if (cols.pilotId >= 0 && done.pilotId && at(cols.pilotId) === '') cells.push({ a1: `${colLetter(cols.pilotId)}${row.row}`, value: done.pilotId });
   // A tab with no Date column gets one, after the last heading: the pay list needs the day a ferry was flown.
   let dateCol = cols.date;
   if (dateCol < 0) {

@@ -86,8 +86,8 @@ describe('a change to the sheet that did not take', () => {
     await retries.run();
     assert.equal(g.cell('E3'), '', 'not before its time');
     await later();
-    assert.equal(g.cell('E3'), 'alice (FSHub 1001)');
-    assert.equal(holder()!.sheetName, 'alice (FSHub 1001)');
+    assert.equal(g.cell('E3'), 'alice');
+    assert.equal(holder()!.sheetName, 'alice');
     assert.deepEqual(to(alice.id), ["✅ **TST-001** now shows your name in the airline's sheet."]);
     assert.deepEqual(to(MANAGER), []);
     assert.equal(waiting(), 0);
@@ -98,7 +98,7 @@ describe('a change to the sheet that did not take', () => {
     await reserve(alice);
     await later();
     assert.equal(to(MANAGER).length, 1);
-    assert.match(to(MANAGER)[0]!, /even after trying again\. Please do this by hand:\n• \*\*TST-001\*\*: put \*\*alice \\\(FSHub 1001\\\)\*\* in the \*Pilot\* cell: they reserved it/);
+    assert.match(to(MANAGER)[0]!, /even after trying again\. Please do this by hand:\n• \*\*TST-001\*\*: put \*\*alice\*\* in the \*Pilot\* cell: they reserved it/);
     assert.match(to(alice.id)[0]!, /I still couldn't update the airline's sheet for \*\*TST-001\*\*\. I've asked a manager to do it\./);
     await later();
     assert.equal(to(MANAGER).length, 1, 'not asked over and over');
@@ -119,7 +119,7 @@ describe('a change to the sheet that did not take', () => {
     g.mode = 'ok';
     retries = make(); // as after a restart: only the database remembers
     await later();
-    assert.equal(g.cell('E3'), 'alice (FSHub 1001)');
+    assert.equal(g.cell('E3'), 'alice');
   });
 
   it('takes the name out again if the flight was given back in the meantime', async () => {
@@ -129,7 +129,7 @@ describe('a change to the sheet that did not take', () => {
     };
     await reserve(alice);
     g.mode = 'ok';
-    assert.equal(g.cell('E3'), 'alice (FSHub 1001)');
+    assert.equal(g.cell('E3'), 'alice');
     h.jobs.release(job().id, alice.id);
     await later();
     assert.equal(g.cell('E3'), '');
@@ -142,42 +142,10 @@ describe('a change to the sheet that did not take', () => {
     const calls = await press(alice, `panel:release:${pid()}`, [`${job().id}:1`]);
     assert.match(calls.edits.at(-1)!.content, /I couldn't make sure your name is off the airline's sheet\. I'll check and try again/);
     g.mode = 'ok';
-    assert.equal(g.cell('E3'), 'alice (FSHub 1001)');
+    assert.equal(g.cell('E3'), 'alice');
     await later();
     assert.equal(g.cell('E3'), '');
     assert.deepEqual(to(alice.id), ["✅ I've now taken your name off **TST-001** in the airline's sheet."]);
-  });
-
-  const giveId = async (user: FakeUser, id: number) => {
-    await handleDmMessage(d.ctx, fakeDm(user, `fshub ${id}`));
-    await handleDmMessage(d.ctx, fakeDm(user, 'yes'));
-  };
-
-  it('changes the FsHub ID after the name a few minutes later when the sheet could not be reached', async () => {
-    await reserve(alice);
-    g.mode = 'down';
-    await giveId(alice, 2002);
-    assert.equal(g.cell('E3'), 'alice (FSHub 1001)', 'not changed yet');
-    assert.equal(waiting(), 1);
-    g.mode = 'ok';
-    await later();
-    assert.equal(g.cell('E3'), 'alice (FSHub 2002)');
-    assert.equal(holder()!.sheetName, 'alice (FSHub 2002)');
-    assert.equal(waiting(), 0);
-    assert.deepEqual(to(MANAGER), []);
-  });
-
-  it('drops that change when the ID was changed again in the meantime, and the newer change stands', async () => {
-    await reserve(alice);
-    g.mode = 'down';
-    await giveId(alice, 2002);
-    assert.equal(waiting(), 1);
-    g.mode = 'ok';
-    await giveId(alice, 3003); // the sheet is reachable again, so this one lands at once
-    assert.equal(g.cell('E3'), 'alice (FSHub 3003)');
-    await later();
-    assert.equal(g.cell('E3'), 'alice (FSHub 3003)', 'the older change does not come back');
-    assert.equal(waiting(), 0);
   });
 
   it('gives the sheet the last word: a name that got there first ends the reservation', async () => {

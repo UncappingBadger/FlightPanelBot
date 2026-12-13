@@ -29,7 +29,6 @@ import { sheetViewUrl } from '../../jobs/sheet.js';
 import { AirlineSettings, SettingsError, type FleetView, type SafetyView } from '../../services/airlineSettings.js';
 import { DEPART_WARNING_DEFAULT_MINUTES, DEPART_WARNING_MAX_MINUTES, DEPART_WARNING_MIN_MINUTES } from '../../services/departureWarnings.js';
 import { PANEL_DAYS_MAX, PANEL_DAYS_MIN } from '../../services/jobs.js';
-import { sheetIdOn } from '../../services/pilotNames.js';
 import { PayrollError } from '../../services/payrollService.js';
 import { planTestTransfer, TEST_MAX_CENTS, TestTransferError } from '../../services/payTest.js';
 import { taskOf, type TaskDef, type TaskId } from '../../services/roleTasks.js';
@@ -571,7 +570,6 @@ const importScreen: Screen = {
 const sheetNow = (c: Cx, panel: Panel): string[] => [
   `Google Sheet: ${panel.sheetId ? `**linked** ([open it](${sheetViewUrl({ id: panel.sheetId, gid: panel.sheetGid })}))` : '**none**'}`,
   panel.sheetId ? `Writing pilots' names and completions into it: ${c.ctx.writeback ? onOff(panel.writeback) : '**not available** (the bot has no Google key)'}` : '',
-  panel.sheetId && c.ctx.writeback && panel.writeback ? `FsHub ID after each name, like Alex Smith (FSHub 32411): ${onOff(sheetIdOn(c.ctx.store, panel.id))}` : '',
 ];
 
 const sheetScreen: Screen = {
@@ -581,12 +579,7 @@ const sheetScreen: Screen = {
     if (panel.sheetId) {
       buttons.push(button(c, panel.writeback ? 'wb-off' : 'wb-on', panel.writeback ? 'Stop writing to it' : 'Write names to it'), button(c, 'unlink', 'Stop using the sheet'));
     }
-    const rows = [row(...buttons)];
-    if (panel.sheetId && c.ctx.writeback && panel.writeback) {
-      const idOn = sheetIdOn(c.ctx.store, panel.id);
-      rows.push(row(button(c, idOn ? 'id-off' : 'id-on', idOn ? 'Names without the FsHub ID' : 'Add the FsHub ID after names')));
-    }
-    return view(c, sheetNow(c, panel), [...rows, row(closeButton(c))]);
+    return view(c, sheetNow(c, panel), [row(...buttons), row(closeButton(c))]);
   },
   async press(c, action, i) {
     if (action === 'link') return void (await i.showModal(modal(c, 'link', 'Link a Google Sheet', textField('link', 'Link to the sheet tab', { placeholder: 'https://docs.google.com/spreadsheets/d/…' }))));
@@ -594,10 +587,6 @@ const sheetScreen: Screen = {
     if (action === 'wb-on' || action === 'wb-off') {
       const mode = action === 'wb-on' ? 'on' : 'off';
       return ask(c, i, [mode === 'on' ? "Write pilots' names and completions into the sheet?" : 'Stop writing into the sheet? It is still read.'], (p) => savedResult(c, p, 'writeback', { mode }, (panel) => sheetNow(c, panel)));
-    }
-    if (action === 'id-on' || action === 'id-off') {
-      const mode = action === 'id-on' ? 'on' : 'off';
-      return ask(c, i, [mode === 'on' ? "Put each pilot's FsHub ID after their name in the sheet, like Alex Smith (FSHub 32411)? It applies to names written from now on." : 'Write pilots\' names in the sheet without the FsHub ID from now on?'], (p) => savedResult(c, p, 'writeback', { 'pilot-id': mode }, (panel) => sheetNow(c, panel)));
     }
   },
   async submit(c, _form, i) {

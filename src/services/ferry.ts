@@ -353,7 +353,7 @@ export class FerryService {
     const ferry = this.d.store.createFerry({ panelId: panel.id, discordId: entry.discordId, username: entry.username, fshubId: entry.fshubId, pilotName: entry.pilotName, dep: open.dep, arr: open.arr, aircraft: entry.aircraft, tail: entry.tail, serial: entry.serial, requestedAt: now });
     let outcome: 'claimed' | 'taken' | 'gone';
     try {
-      outcome = await this.d.writeback!.claimFerry(panel, gid, { row: open.row, route: `${open.dep}-${open.arr}`, pilot: ferry.pilotName });
+      outcome = await this.d.writeback!.claimFerry(panel, gid, { row: open.row, route: `${open.dep}-${open.arr}`, pilot: ferry.pilotName, pilotId: ferry.fshubId });
     } catch (e) {
       this.d.store.deleteFerry(ferry.id);
       throw new FerryError(`I couldn't write your name on the sheet (${e instanceof Error ? e.message : 'something went wrong'}), so nothing was changed. Please try again.`);
@@ -409,7 +409,7 @@ export class FerryService {
     const ferry = this.d.store.createFerry({ ...entry, panelId: panel.id, requestedAt: this.now() });
     try {
       // The day it was asked for and the straight-line distance go in at once; both are put right once it is flown.
-      await this.d.writeback!.addFerry(panel, gid, { pilot: ferry.pilotName, route: `${ferry.dep}-${ferry.arr}`, aircraft: ferry.aircraft, tail: ferry.tail, date: sheetDate(ferry.requestedAt), nm });
+      await this.d.writeback!.addFerry(panel, gid, { pilot: ferry.pilotName, pilotId: ferry.fshubId, route: `${ferry.dep}-${ferry.arr}`, aircraft: ferry.aircraft, tail: ferry.tail, date: sheetDate(ferry.requestedAt), nm });
     } catch (e) {
       this.d.store.deleteFerry(ferry.id);
       throw new FerryError(`I couldn't write your ferry into the sheet (${e instanceof Error ? e.message : 'something went wrong'}), so nothing was logged. Please try again.`);
@@ -636,7 +636,7 @@ export class FerryService {
       // What the bot wrote when it logged the ferry may be put right now: the day it was asked for and the straight-line distance. A ferry taken from an OPEN
       // row has no day of the bot's, and a distance only where `add ferry` wrote it (a distance a manager typed is left as it is).
       const logged = { date: isFromSheet(ferry) ? '' : sheetDate(ferry.requestedAt), nm: await this.distance(ferry.dep, ferry.arr).catch(() => null) };
-      written = await this.d.writeback!.completeFerry(panel, gid, matchOf(ferry), { date: sheetDate(f.arrivedAt), nm, pay, deduction, logged });
+      written = await this.d.writeback!.completeFerry(panel, gid, matchOf(ferry), { pilotId: ferry.fshubId, date: sheetDate(f.arrivedAt), nm, pay, deduction, logged });
     } catch (e) {
       this.log.warn(`Could not fill in a flown ferry of ${panel.airlineName}; it is tried again: ${e instanceof Error ? e.message : String(e)}`);
       return false;

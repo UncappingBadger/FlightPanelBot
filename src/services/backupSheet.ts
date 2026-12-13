@@ -1,6 +1,6 @@
 import type { Store } from '../db/store.js';
-import { sheetLabel, sheetNameOf } from './pilotNames.js';
-import { WriteBackError, type SheetWriteBack } from './writeback.js';
+import { sheetNameOf } from './pilotNames.js';
+import { WriteBackError, type IdFill, type SheetWriteBack } from './writeback.js';
 import type { JobListener } from './events.js';
 import { silentLogger, type Logger } from '../util/log.js';
 import { worthRetrying, type SheetRetries } from './sheetRetries.js';
@@ -47,6 +47,8 @@ export interface BackupCheckResult {
   waiting: number;
   /** The sheet has no Backup Pilot column: nothing to write, looked at again with the next hourly pass in case one is added. */
   noColumn: number;
+  /** FsHub IDs put in ID cells beside names the bot wrote earlier. */
+  idsWritten: number;
 }
 
 /**
@@ -63,7 +65,7 @@ export class BackupSheetCheck {
   constructor(
     private readonly d: {
       store: Store;
-      writeback: Pick<SheetWriteBack, 'enabledFor' | 'claimBackup'> | null;
+      writeback: (Pick<SheetWriteBack, 'enabledFor' | 'claimBackup'> & Partial<Pick<SheetWriteBack, 'fillPilotIds'>>) | null;
       logger?: Logger;
       now?: () => number;
     },
@@ -72,9 +74,26 @@ export class BackupSheetCheck {
     this.log = d.logger ?? silentLogger;
   }
 
+  /** The flights of a panel whose pilot or backup the bot named in the sheet, with the FsHub IDs it knows for them. */
+  private idsToFill(panelId: number): IdFill[] {
+    const store = this.d.store;
+    const written = store.listSheetWrittenByPanel(panelId);
+    const byKey = new Map<string, IdFill>();
+    const entry = (sourceKey: string) => byKey.get(sourceKey) ?? byKey.set(sourceKey, { sourceKey }).get(sourceKey)!;
+    for (const p of written.pilots) {
+      const id = store.getPilotId(p.discordId);
+      if (id !== null) entry(p.sourceKey).pilot = { name: p.sheetName, id };
+    }
+    for (const b of written.backups) {
+      const id = store.getPilotId(b.discordId);
+      if (id !== null) entry(b.sourceKey).backup = { name: b.sheetName, id };
+    }
+    return [...byKey.values()];
+  }
+
   /** The hourly pass: does nothing until an hour has passed since the last one. */
   async run(force = false): Promise<BackupCheckResult> {
-    const out: BackupCheckResult = { checked: 0, written: 0, left: 0, waiting: 0, noColumn: 0 };
+    const out: BackupCheckResult = { checked: 0, written: 0, left: 0, waiting: 0, noColumn: 0, idsWritten: 0 };
     const writeback = this.d.writeback;
     if (!writeback) return out;
     const now = this.now();
@@ -87,9 +106,9 @@ export class BackupSheetCheck {
       for (const b of this.d.store.listUnloggedBackups(panel.id)) {
         if (budget-- <= 0) break;
         out.checked++;
-        const name = sheetLabel(this.d.store, panel, b.discordId, sheetNameOf(this.d.store.getPilotName(b.discordId), b.username));
+        const name = sheetNameOf(this.d.store.getPilotName(b.discordId), b.username);
         try {
-          if (await writeback.claimBackup(panel, b.sourceKey, name)) {
+          if (await writeback.claimBackup(panel, b.sourceKey, name, this.d.store.getPilotId(b.discordId))) {
             this.d.store.setBackupSheetName(b.jobId, b.discordId, name);
             out.written++;
           } else out.noColumn++;
@@ -107,9 +126,22 @@ export class BackupSheetCheck {
         }
       }
     }
+    // The same pass puts FsHub IDs beside names the bot wrote earlier, in sheets that have ID columns now.
+    for (const panel of this.d.store.listAllPanels()) {
+      if (!writeback.enabledFor(panel) || !writeback.fillPilotIds) continue;
+      const wants = this.idsToFill(panel.id);
+      if (wants.length === 0) continue;
+      try {
+        out.idsWritten += (await writeback.fillPilotIds(panel, wants)).written;
+      } catch (e) {
+        // Not counted as waiting: the next hourly pass looks again, and a failure here must not make the whole pass repeat every minute.
+        this.log.warn(`Could not put FsHub IDs beside names in the sheet of ${panel.airlineName} yet: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
     // Only a pass that had nothing left waiting counts as done for the hour; otherwise it is tried again on the next tick.
     if (out.waiting === 0 && budget > 0) this.d.store.setKv(KV_LAST, String(now));
     else if (out.checked > 0) this.d.store.setKv(KV_LAST, String(now - BACKUP_CHECK_EVERY_MS + 10 * 60_000)); // try again in ten minutes
+    if (out.idsWritten > 0) this.log.info(`Put ${out.idsWritten} FsHub ID${out.idsWritten === 1 ? '' : 's'} beside pilots' names in the airlines' sheets`);
     if (out.checked > 0) this.log.info(`Checked ${out.checked} backup pilot${out.checked === 1 ? '' : 's'} against the airlines' sheets: ${out.written} written, ${out.left} left as the sheet has them, ${out.noColumn} with no Backup Pilot column, ${out.waiting} to try again`);
     return out;
   }

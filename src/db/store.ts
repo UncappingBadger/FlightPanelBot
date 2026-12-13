@@ -1,7 +1,6 @@
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
 import { callerPath } from '../util/debugBuild.js';
 import type { Logger } from '../util/log.js';
-import { plainName } from '../services/pilotLabel.js';
 import { ALL_TASKS, isTaskId, orderTasks, type TaskId } from '../services/roleTasks.js';
 import { safetyPolicyOf, type SafetyLimits, type SafetyPolicy } from '../services/safetyPay.js';
 import type { FlightHint } from '../services/writeback.js';
@@ -1390,6 +1389,21 @@ export class Store {
     ).map((r) => ({ jobId: n(r.job_id), legNo: n(r.leg_no), panelId: n(r.panel_id), sourceKey: s(r.source_key), sheetName: s(r.sheet_name) }));
   }
 
+  /** The names the bot has written in a panel's sheet for pilots and for backups, on its open flights, with who they are (to see which have no FsHub ID beside them yet). */
+  listSheetWrittenByPanel(panelId: number): { pilots: Array<{ sourceKey: string; discordId: string; sheetName: string }>; backups: Array<{ sourceKey: string; discordId: string; sheetName: string }> } {
+    const pilots = this.all(
+      `SELECT j.source_key, r.discord_id, r.sheet_name FROM leg_reservations r JOIN jobs j ON j.id = r.job_id
+       WHERE j.panel_id = ? AND j.status = 'open' AND r.sheet_name IS NOT NULL AND r.sheet_name <> '' ORDER BY j.id`,
+      panelId,
+    ).map((r) => ({ sourceKey: s(r.source_key), discordId: s(r.discord_id), sheetName: s(r.sheet_name) }));
+    const backups = this.all(
+      `SELECT j.source_key, b.discord_id, b.sheet_name FROM job_backups b JOIN jobs j ON j.id = b.job_id
+       WHERE j.panel_id = ? AND j.status = 'open' AND b.sheet_name IS NOT NULL AND b.sheet_name <> '' ORDER BY j.id`,
+      panelId,
+    ).map((r) => ({ sourceKey: s(r.source_key), discordId: s(r.discord_id), sheetName: s(r.sheet_name) }));
+    return { pilots, backups };
+  }
+
   /** Every name the bot has written into a sheet for this person (a name they later changed is still on the flights it was written to). */
   listSheetNamesByUser(discordId: string): string[] {
     return this.all('SELECT DISTINCT sheet_name FROM leg_reservations WHERE discord_id = ? AND sheet_name IS NOT NULL ORDER BY sheet_name', discordId).map((r) => s(r.sheet_name));
@@ -2489,16 +2503,12 @@ export class Store {
 
   /** The FsHub pilot IDs the bot ties to a name written in a sheet: by what the pilot told it, or by a flight it wrote that name on. */
   fshubIdsForSheetName(name: string): number[] {
-    // A name the bot wrote may have the pilot's FsHub ID after it (`Alex Smith (FSHub 32411)`): the name is the same with or without it.
-    const plain = plainName(name.trim());
-    const tagged = `${plain.replace(/[\\%_]/g, '\\$&')} (fshub %)`;
     return this.all(
       `SELECT DISTINCT fshub_id FROM pilot_ids WHERE discord_id IN (
-         SELECT discord_id FROM leg_reservations WHERE lower(sheet_name) = lower(?) OR lower(sheet_name) LIKE lower(?) ESCAPE '\\'
+         SELECT discord_id FROM leg_reservations WHERE lower(sheet_name) = lower(?)
          UNION SELECT discord_id FROM pilot_names WHERE lower(name) = lower(?))`,
-      plain,
-      tagged,
-      plain,
+      name.trim(),
+      name.trim(),
     ).map((r) => n(r.fshub_id));
   }
 

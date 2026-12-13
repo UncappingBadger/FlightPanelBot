@@ -214,6 +214,25 @@ export function findFlightNumberColumn(cells: string[]): { index: number; own: b
   return { index: prefixed, own: prefixed >= 0 };
 }
 
+/**
+ * A heading (as `canon` writes it) that names a pilot's FsHub ID: "FsHub ID", "Pilot ID", "Backup FsHub ID", "Backup Pilot ID", "Primary Pilot FsHub ID"
+ * and the like, or a bare "ID". Not "Pilot Paid" or "Flight ID".
+ */
+const ID_HEADING = /^(?:(?:backup|primary|pilot)+)?(?:fshub)?(?:pilot)?id$|^fshubid(?:backup|primary|pilot|backuppilot)$/;
+
+/**
+ * Where the pilots' FsHub IDs go: the zero-based columns that hold the ID of the flight's pilot and of its backup, or -1 where the tab has none. Each ID column
+ * is headed for the ID it holds ("FsHub ID" or "Pilot ID" for the pilot, "Backup FsHub ID" or "Backup Pilot ID" for the backup). On the schedule a bare "ID"
+ * is not taken for one (it could be anything); on the Ferry Flights tab, which has no backup, it is the pilot's.
+ */
+export function findIdColumns(names: string[], tab: 'schedule' | 'ferry'): { pilot: number; backup: number } {
+  const is = (n: string) => ID_HEADING.test(n);
+  return {
+    pilot: names.findIndex((n) => is(n) && !n.includes('backup') && (tab === 'ferry' || n !== 'id')),
+    backup: tab === 'ferry' ? -1 : names.findIndex((n) => is(n) && n.includes('backup')),
+  };
+}
+
 /** Column titles (as `canon` writes them) that hold a flight's profit: the airline's own, not a pilot's pay. */
 export const PROFIT_COLUMNS = ['profitmade', 'profit', 'flightprofit', 'netprofit'];
 
