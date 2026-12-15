@@ -24,6 +24,7 @@ import { parsePilotId } from '../../services/pilotId.js';
 import type { FlightSyncResult, RosterSyncResult } from '../../services/fshubSync.js';
 import { defaultPrefix, PANEL_DAYS_MAX, PANEL_DAYS_MIN, panelHorizonMs } from '../../services/jobs.js';
 import { DEFAULT_WEATHER_AIRPORTS, MAX_TOP_AIRPORTS, parseAirportList } from '../../services/weatherAirports.js';
+import { addedWords } from '../hubsBoard.js';
 import { airlineLabel, aside, legList, plainText, truncate, ts } from '../../util/format.js';
 import { DEBUG_BUILD, dbg } from '../../util/debugBuild.js';
 import type { BotContext, Command } from '../context.js';
@@ -564,6 +565,20 @@ export const setupCommand: Command = {
         .addStringOption((o) =>
           o.setName('airports').setDescription('Airports to follow, four-letter codes, up to 8 (KBOS KMIA SKBO EGLL). "default" resets').setMaxLength(100),
         ),
+    )
+    .addSubcommand((s) =>
+      s
+        .setName('hubs')
+        .setDescription('A board of your hubs with their passengers and cargo, airport flags and route ideas')
+        .addStringOption((o) =>
+          o
+            .setName('mode')
+            .setDescription('Turn the hubs board on or off')
+            .addChoices({ name: 'On: post the hubs board and keep it up to date', value: 'on' }, { name: 'Off: remove the board (your hubs are kept)', value: 'off' }),
+        )
+        .addChannelOption((o) => o.setName('channel').setDescription('Channel for the board').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))
+        .addStringOption((o) => o.setName('add').setDescription('Hubs to add, four-letter codes, as many as you like').setMaxLength(1500))
+        .addStringOption((o) => o.setName('remove').setDescription('Hubs to remove, four-letter codes').setMaxLength(1500)),
     )
     .addSubcommand((s) =>
       s
@@ -1248,6 +1263,83 @@ export const setupCommand: Command = {
           ]
             .filter(Boolean)
             .join('\n'),
+          allowedMentions: noPings,
+        });
+        return;
+      }
+
+      case 'hubs': {
+        const mode = interaction.options.getString('mode');
+        const picked = interaction.options.getChannel('channel');
+        const codesOf = (name: string) => parseAirportList(interaction.options.getString(name)?.trim() ?? '');
+        const [adding, removing] = [codesOf('add'), codesOf('remove')];
+        const board = ctx.store.getHubBoard(guildId);
+
+        if (mode === 'off') {
+          if (!board || board.channelId === null) {
+            await interaction.editReply({ content: 'The hubs board is already off.' });
+            return;
+          }
+          await ctx.hubs.deleteMessages(board);
+          ctx.store.updateHubBoard(guildId, { channelId: null, messageIds: [], lastError: null });
+          await interaction.editReply({ content: 'Removed the hubs board. Your hubs are kept; turn it back on with `/setup hubs mode:on`.' });
+          return;
+        }
+
+        const said: string[] = [];
+        if (removing.codes.length > 0) {
+          const r = ctx.economy.removeHubs(guildId, removing.codes);
+          if (r.removed.length > 0) said.push(`✅ Removed ${r.removed.map((c) => `\`${c}\``).join(', ')}.`);
+          if (r.missing.length > 0) said.push(`Not one of your hubs: ${r.missing.map((c) => `\`${c}\``).join(', ')}.`);
+        }
+        const refused = [...adding.refused, ...removing.refused];
+        if (adding.codes.length > 0) said.push(...addedWords(await ctx.economy.addHubs(guildId, adding.codes), refused));
+        else if (refused.length > 0) said.push(`⚠️ I skipped ${refused.map((c) => `\`${c}\``).join(', ')}: not four-letter airport codes.`);
+
+        let channelId = ctx.store.getHubBoard(guildId)?.channelId ?? null;
+        if (mode === 'on' || picked) {
+          const guild = interaction.guild;
+          if (!guild) throw new UserError('This only works inside a server.');
+          const wanted = picked?.id ?? channelId;
+          if (!wanted) throw new UserError('Choose the channel for the board with the `channel` option.');
+          const channel = await guild.channels.fetch(wanted);
+          if (!channel) throw new UserError("I can't see that channel.");
+          const me = guild.members.me ?? (await guild.members.fetchMe());
+          const perms = channel.permissionsFor(me);
+          const missing = REQUIRED_CHANNEL_PERMS.filter((p) => !perms?.has(p));
+          if (missing.length > 0) {
+            throw new UserError(`I'm missing permissions in <#${channel.id}>: ${new PermissionsBitField(missing).toArray().join(', ')}. Grant those and run this again.`);
+          }
+          const current = ctx.store.ensureHubBoard(guildId, ctx.now());
+          if (current.channelId !== channel.id) {
+            await ctx.hubs.deleteMessages(current);
+            ctx.store.updateHubBoard(guildId, { channelId: channel.id, messageIds: [], lastError: null });
+          }
+          channelId = channel.id;
+        }
+
+        const saved = ctx.store.getHubBoard(guildId);
+        const hubList = saved && saved.hubs.length > 0 ? `Hubs (${saved.hubs.length}): **${truncate(saved.hubs.join(' '), 900)}**` : 'Which airports are your hubs? Press **Add hubs** on the board, or give their codes with `/setup hubs add:`.';
+        if (channelId === null) {
+          await interaction.editReply({
+            content: [...said, hubList, 'The hubs board is **off**. Turn it on with `/setup hubs mode:on channel:#your-channel`.'].filter(Boolean).join('\n'),
+            allowedMentions: noPings,
+          });
+          return;
+        }
+
+        const changed = mode === 'on' || picked !== null || said.length > 0;
+        const result = changed ? await ctx.hubs.refresh(guildId) : null;
+        const after = ctx.store.getHubBoard(guildId)!;
+        let line: string;
+        if (result === 'no-access') line = `⚠️ I couldn't post in <#${channelId}>: ${after.lastError ?? 'no access'} I need View Channel, Send Messages, Embed Links and Read Message History there.`;
+        else if (result === 'failed') line = "⚠️ I couldn't draw the board because of an unexpected error (it's in my log). It will be tried again in 10 minutes.";
+        else line = `${changed ? '✅ ' : ''}The hubs board is in <#${channelId}>. It shows each hub's passengers and cargo, read from Aeroconomy once a day, with buttons to look up any airport, flag airports you fly to that can't fill a flight, and suggest new routes (route ideas are for admins and roles allowed the hubs board).`;
+        const progress = ctx.economy.progress();
+        const reading = progress.total === 0 || progress.read < progress.total ? "I read the airports within 1,000 nm of your hubs first, usually within an hour, then the rest of the world over a few more. Flags and route ideas fill in as it goes." : '';
+        const later = ctx.economy.worldRead() ? '' : 'A **Most productive airports** button joins the board once the whole world has been read.';
+        await interaction.editReply({
+          content: [...said, line, hubList, reading, later, after.lastError && result === null ? `⚠️ The last try failed: ${after.lastError}` : ''].filter(Boolean).join('\n'),
           allowedMentions: noPings,
         });
         return;

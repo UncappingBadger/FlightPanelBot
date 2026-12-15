@@ -27,6 +27,10 @@ export interface AeroAircraft {
    * to tell it is the airline's to fly, since its `owner` is whoever leases it out. Absent when the aircraft names no airline.
    */
   pilotAirlineId?: number | null;
+  /** How many passengers and how much cargo (kg) it takes, and how it is fitted out, when Aeroconomy says. */
+  maxPassengers?: number;
+  maxCargoKg?: number;
+  configuration?: 'pax' | 'cargo';
 }
 
 /** One flight in an aircraft's logbook. */
@@ -48,6 +52,10 @@ export interface LogFlight {
   distanceNm: number | null;
   /** The type (ICAO code) of the aircraft whose logbook the entry is in, when known: set by whoever reads the logbook, not by Aeroconomy's entry. */
   aircraftType?: string | null;
+  /** What the flight's manifest paid, when the entry says. */
+  payment?: number;
+  /** What the flight cost (fuel, landing fee, tie-down, slot fine and interest added up), when the entry names at least its fuel. */
+  cost?: number;
 }
 
 const objectOrMissing = (v: unknown): unknown => (v !== null && typeof v === 'object' && !Array.isArray(v) ? v : undefined);
@@ -61,6 +69,9 @@ const AircraftRow = z
     owner: z.preprocess(objectOrMissing, z.object({ type: z.string().nullish(), fshub_airline_id: z.number().nullish(), business_id: z.number().nullish() }).passthrough().optional()),
     // Read by hand below, never strictly: an odd value here must not cost an aircraft its place in the list.
     pilot_access: z.unknown().optional(),
+    max_passengers: z.unknown().optional(),
+    max_cargo_kg: z.unknown().optional(),
+    configuration: z.unknown().optional(),
   })
   .passthrough();
 
@@ -80,6 +91,19 @@ const LogRow = z
     occurred_at: z.string(),
   })
   .passthrough();
+
+/** A sum of money or a capacity as Aeroconomy writes it (a number, or text like `1250.50`), or null when it is none. */
+function amount(value: unknown): number | null {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && /^\s*-?\d+(\.\d+)?\s*$/.test(value) ? Number(value) : NaN;
+  return Number.isFinite(n) ? n : null;
+}
+
+/** What a logbook entry says the flight cost: its fuel and its fees added up, or null when it does not even name the fuel. */
+function costOf(entry: Record<string, unknown>): number | null {
+  const fuel = amount(entry.fuel_cost);
+  if (fuel === null) return null;
+  return ['landing_fee', 'tie_down_fee', 'slot_fine', 'credit_interest'].reduce((sum, key) => sum + Math.abs(amount(entry[key]) ?? 0), Math.abs(fuel));
+}
 
 /** A distance as the logbook gives it (a number, or text like `392.00`), or null when it is not a sensible one. */
 function nauticalMiles(value: unknown): number | null {
@@ -110,6 +134,9 @@ function aircraftFrom(raw: unknown): AeroAircraft | null {
     ownerAirlineId: row.data.owner?.fshub_airline_id ?? null,
     businessId: row.data.owner?.business_id ?? null,
     ...(pilotAirline(row.data.pilot_access) !== null ? { pilotAirlineId: pilotAirline(row.data.pilot_access) } : {}),
+    ...((amount(row.data.max_passengers) ?? 0) > 0 ? { maxPassengers: amount(row.data.max_passengers) as number } : {}),
+    ...((amount(row.data.max_cargo_kg) ?? 0) > 0 ? { maxCargoKg: amount(row.data.max_cargo_kg) as number } : {}),
+    ...(row.data.configuration === 'pax' || row.data.configuration === 'cargo' ? { configuration: row.data.configuration } : {}),
   };
 }
 
@@ -188,6 +215,8 @@ export class AeroconomyAccountClient extends AeroHttp {
         profit: Math.round(profit * 100) / 100,
         landedAt,
         distanceNm: nauticalMiles(row.data.distance_nm),
+        ...(amount((row.data as Record<string, unknown>).midpoint_payment) !== null ? { payment: amount((row.data as Record<string, unknown>).midpoint_payment) as number } : {}),
+        ...(costOf(row.data as Record<string, unknown>) !== null ? { cost: costOf(row.data as Record<string, unknown>) as number } : {}),
       });
     }
     return out;

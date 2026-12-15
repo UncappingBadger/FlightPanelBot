@@ -20,6 +20,9 @@ import type { BankAccount, BankTransaction, TransactionPage } from '../src/aeroc
 import { AeroconomyError } from '../src/aeroconomy/http.js';
 import type { JobSource } from '../src/jobs/types.js';
 import { sourceSelector } from '../src/jobs/sheet.js';
+import type { AirportEconomy } from '../src/aeroconomy/airports.js';
+import { HubBoardService } from '../src/discord/hubsBoard.js';
+import { EconomyService, type EconomyDeps } from '../src/services/economy.js';
 import type { SheetWriteBack } from '../src/services/writeback.js';
 import { SourceRefresher } from '../src/services/refresh.js';
 import { silentLogger } from '../src/util/log.js';
@@ -694,6 +697,9 @@ export interface DiscordHarness {
   metar: FakeMetar;
   market: MarketService;
   weather: WeatherBoardService;
+  economy: EconomyService;
+  hubs: HubBoardService;
+  airportsApi: FakeAirportsApi;
   banking: BankingService;
   bank: FakeBank;
   monitors: FlightMonitors;
@@ -703,9 +709,24 @@ export interface DiscordHarness {
   fshub: FakeFsHub | null;
 }
 
+/** Made-up airport pages: what each airport generates, and how often each was asked for. An airport not listed generates nothing. */
+export class FakeAirportsApi {
+  readonly figures = new Map<string, Partial<AirportEconomy>>();
+  readonly calls: string[] = [];
+  fail: Error | null = null;
+  /** Airports there is no page for. */
+  readonly missing = new Set<string>();
+  async airport(icao: string): Promise<AirportEconomy | null> {
+    this.calls.push(icao);
+    if (this.fail) throw this.fail;
+    if (this.missing.has(icao)) return null;
+    return { icao, ogs: 0, pax: 0, cargoT: 0, gates: 0, gatesFree: 0, pads: 0, padsFree: 0, fbos: 0, fbosFree: 0, houses: 0, mansions: 0, hotels: 0, ...this.figures.get(icao) };
+  }
+}
+
 export function makeDiscordHarness(
   h: Harness,
-  opts: { source?: JobSource | null; fetchFn?: typeof fetch; writeback?: SheetWriteBack | null; pilotIds?: boolean; aerodaq?: FakeAeroDaq; metar?: FakeMetar; fshub?: boolean | FakeFsHub } = {},
+  opts: { source?: JobSource | null; fetchFn?: typeof fetch; writeback?: SheetWriteBack | null; pilotIds?: boolean; aerodaq?: FakeAeroDaq; metar?: FakeMetar; fshub?: boolean | FakeFsHub; economy?: Partial<EconomyDeps> } = {},
 ): DiscordHarness {
   const client = new FakeClient();
   const now = () => h.clock.now;
@@ -739,6 +760,23 @@ export function makeDiscordHarness(
     ? new AutoCompleter({ store: h.store, jobs: h.jobs, sync: fshubSync, writeback: opts.writeback ?? null, logger: silentLogger, now, onCompleted: (discordId, done) => notifier.autoCompleted(discordId, done), onReplaced: (done) => notifier.backupTookOver(done) })
     : null;
   panels.fshubEnabled = fshub !== null;
+  // The airport figures come from the made-up pages, and the airport positions from whatever the test has put in the database.
+  const airportsApi = new FakeAirportsApi();
+  const economy = new EconomyService({
+    store: h.store,
+    client: airportsApi,
+    near: airportsApi,
+    quick: airportsApi,
+    airports: { coords: async (codes) => h.store.getAirportCoords(codes), majorAirports: async () => [] },
+    publicClient: {},
+    profits: null,
+    fetchFn: opts.fetchFn,
+    now,
+    logger: silentLogger,
+    ...opts.economy,
+  });
+  const hubs = new HubBoardService(h.store, economy, silentLogger, now);
+  hubs.attach(client as unknown as Client);
   const ctx: BotContext = {
     config: CONFIG,
     store: h.store,
@@ -749,6 +787,8 @@ export function makeDiscordHarness(
     market,
     metar: metar as unknown as MetarClient,
     weather,
+    economy,
+    hubs,
     banking: null as unknown as BankingService,
     monitors: null as unknown as FlightMonitors,
     writeback: opts.writeback ?? null,
@@ -765,7 +805,7 @@ export function makeDiscordHarness(
   ctx.banking = banking;
   ctx.monitors = monitors;
   notifier.subscribe(h.events);
-  return { ctx, client, panels, refresher, aerodaq, metar, market, weather, banking, bank, monitors, live, notifier, fshub };
+  return { ctx, client, panels, refresher, aerodaq, metar, market, weather, economy, hubs, airportsApi, banking, bank, monitors, live, notifier, fshub };
 }
 
 /** Let fire-and-forget event listeners and debounce timers finish. */

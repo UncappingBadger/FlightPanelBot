@@ -12,7 +12,10 @@ import type { BotContext } from './discord/context.js';
 import { Notifier } from './discord/notifier.js';
 import { MarketService } from './discord/market.js';
 import { PanelService } from './discord/panel.js';
+import { AeroAirportClient } from './aeroconomy/airports.js';
+import { HubBoardService } from './discord/hubsBoard.js';
 import { WeatherBoardService } from './discord/weatherBoard.js';
+import { EconomyService } from './services/economy.js';
 import { AeroconomyBankingClient } from './aeroconomy/banking.js';
 import { BankingService } from './services/banking.js';
 import { FlightMonitors } from './services/flightMonitor.js';
@@ -240,6 +243,21 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   // airline's own FsHub flights of the route when there are some, and from the distance between the airports (their positions read
   // from the public OurAirports list) otherwise.
   const airports = new AirportDirectory(store, { logger: log, userAgent: `FlightPanelBot/${process.env.FPB_VERSION ?? 'dev'}` });
+  // What each airport generates, from Aeroconomy's public airport pages (no token): every large and medium airport once a day while some server has
+  // its hubs board on (`/setup hubs`), with the airline's own airports, aircraft and past flights looked over once a day for flags and route ideas.
+  const userAgent = `FlightPanelBot/${process.env.FPB_VERSION ?? 'dev'}`;
+  const economy = new EconomyService({
+    store,
+    client: new AeroAirportClient({ logger: log, userAgent, gapMs: 3_000 }),
+    near: new AeroAirportClient({ logger: log, userAgent, gapMs: 1_500 }),
+    quick: new AeroAirportClient({ logger: log, userAgent, gapMs: 1_000 }),
+    airports,
+    publicClient: aeroPublic,
+    profits: config.fshubToken ? { companyHistory: async (panel) => (profits ? profits.companyHistory(panel) : []) } : null,
+    logger: log,
+    now: appNow,
+  });
+  const hubBoards = new HubBoardService(store, economy, log);
   distances = new DistanceFiller({ writeback, airports, positions: (codes) => store.getAirportCoords(codes), getPanel: (id) => store.getPanel(id), logger: log });
   flightNumbers = new FlightNumberFiller({ writeback, numbers: aeroNumbers, logger: log });
   windows = new WindowCheck({ store, numbers: aeroNumbers, send: async (discordId, content) => (await notifier?.dm(discordId, content)) === true, managers: managersOf, logger: log });
@@ -360,6 +378,12 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     cover: timed('flights given up', cover),
     markets: timed('market boards', market),
     weather: timed('weather boards', weather),
+    hubs: timed('hubs boards', {
+      run: async () => {
+        await economy.run();
+        await hubBoards.run();
+      },
+    }),
     banking: timed('payment messages', banking),
     monitors: timed('flight monitors', monitors),
     panels,
@@ -397,7 +421,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     ? new AirlineProfits({ store, account: new AeroconomyAccountClient(config.fshubToken, { logger: log, userAgent: `FlightPanelBot/${process.env.FPB_VERSION ?? 'dev'}` }), publicClient: aeroPublic, ...(fshub ? { fshub } : {}), onHeld: (panel, held) => tellDoubts({ store, send: async (discordId, content) => (await notifier?.dm(discordId, content)) === true, managers: managersOf, now: appNow, log }, panel, held), logger: log })
     : null;
 
-  const ctx: BotContext = { ...(sheetRetries ? { sheetRetries } : {}), config, store, jobs, panels, refresher, aerodaq, market, metar, weather, banking, monitors, writeback, fshub, fshubSync, autoComplete, dailyNote, etas, numbers: aeroNumbers, slot, profits, payroll, managerCheck: async (panel) => (await notifier?.managerCheck(panel.guildId, managerRoles(store, panel))) ?? { ids: [], found: 0, readable: true }, log, now: appNow, fetchFn: fetch };
+  const ctx: BotContext = { ...(sheetRetries ? { sheetRetries } : {}), config, store, jobs, panels, refresher, aerodaq, market, metar, weather, economy, hubs: hubBoards, banking, monitors, writeback, fshub, fshubSync, autoComplete, dailyNote, etas, numbers: aeroNumbers, slot, profits, payroll, managerCheck: async (panel) => (await notifier?.managerCheck(panel.guildId, managerRoles(store, panel))) ?? { ids: [], found: 0, readable: true }, log, now: appNow, fetchFn: fetch };
 
   // Slash commands, buttons and the DM conversation need no privileged intents.
   const client = new Client({
@@ -410,6 +434,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   ctx.ferries = new FerryDesk(ferries, client);
   market.attach(client);
   weather.attach(client);
+  hubBoards.attach(client);
   notifier = new Notifier(client, panels, log);
   notifier.subscribe(events);
   events.subscribe(backupSheetCleaner({ store, writeback, logger: log, retries: sheetRetries }));
@@ -547,6 +572,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     scheduler.stop();
     // Nothing new starts from here: no new reads or redraws, and the slow Aeroconomy read stops at its next step.
     aeroNumbers.stop();
+    economy.stop();
     panels.stop();
     // The FsHub lane, any redraw and any write to a sheet may be mid-request; give them a moment to finish rather than closing the database under
     // them (a sheet write cut off half way is a reservation the sheet never heard of). The host waits about eight seconds for the bot, so this stays under that.

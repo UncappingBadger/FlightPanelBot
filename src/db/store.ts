@@ -3,6 +3,7 @@ import { callerPath } from '../util/debugBuild.js';
 import type { Logger } from '../util/log.js';
 import { ALL_TASKS, isTaskId, orderTasks, type TaskId } from '../services/roleTasks.js';
 import { safetyPolicyOf, type SafetyLimits, type SafetyPolicy } from '../services/safetyPay.js';
+import type { AirportEconomy } from '../aeroconomy/airports.js';
 import type { FlightHint } from '../services/writeback.js';
 import { installReservationAudit, type AuditRow } from './debugAudit.js';
 
@@ -216,6 +217,27 @@ export interface WeatherBoard {
   lastError: string | null;
   createdAt: number;
 }
+
+/** A server's hubs, and its hubs board when that is on (`/setup hubs`). */
+export interface HubBoard {
+  guildId: string;
+  /** The channel the board is in; null while it is off (the hubs are kept). */
+  channelId: string | null;
+  /** The Discord messages it is drawn in, in order. */
+  messageIds: string[];
+  /** The airline's hubs (ICAO codes), in the order they were added. There is no limit. */
+  hubs: string[];
+  createdAt: number;
+  lastAttemptAt: number | null;
+  lastOkAt: number | null;
+  lastError: string | null;
+  /** What the last daily look at the airline's sheet, aircraft and past flights found, as JSON, and when. */
+  model: string | null;
+  modelAt: number | null;
+}
+
+/** An airport's figures as last read from Aeroconomy. */
+export type StoredAirport = AirportEconomy & { checkedAt: number };
 
 /** Where a pilot is in setting up payment messages (`/banking`): waiting for their API token, choosing accounts, or watching the ones they chose. */
 export type BankingStep = 'await_token' | 'choose' | 'active';
@@ -621,6 +643,36 @@ const toWeatherBoard = (r: Row): WeatherBoard => ({
   lastOkAt: nn(r.last_ok_at),
   lastError: sn(r.last_error),
   createdAt: n(r.created_at),
+});
+
+const toHubBoard = (r: Row): HubBoard => ({
+  guildId: s(r.guild_id),
+  channelId: sn(r.channel_id),
+  messageIds: parseJsonArray<string>(r.message_ids, []).map(String),
+  hubs: parseJsonArray<string>(r.hubs, []).map(String),
+  createdAt: n(r.created_at),
+  lastAttemptAt: nn(r.last_attempt_at),
+  lastOkAt: nn(r.last_ok_at),
+  lastError: sn(r.last_error),
+  model: sn(r.model),
+  modelAt: nn(r.model_at),
+});
+
+const toStoredAirport = (r: Row): StoredAirport => ({
+  icao: s(r.icao),
+  ogs: n(r.ogs ?? 0),
+  pax: n(r.pax ?? 0),
+  cargoT: n(r.cargo_t ?? 0),
+  gates: n(r.gates ?? 0),
+  gatesFree: n(r.gates_free ?? 0),
+  pads: n(r.pads ?? 0),
+  padsFree: n(r.pads_free ?? 0),
+  fbos: n(r.fbos ?? 0),
+  fbosFree: n(r.fbos_free ?? 0),
+  houses: n(r.houses ?? 0),
+  mansions: n(r.mansions ?? 0),
+  hotels: n(r.hotels ?? 0),
+  checkedAt: n(r.checked_at),
 });
 
 const toBankingLink = (r: Row): BankingLink => ({
@@ -2243,6 +2295,121 @@ export class Store {
 
   deleteWeatherBoard(guildId: string): boolean {
     return this.run('DELETE FROM weather_boards WHERE guild_id = ?', guildId).changes > 0;
+  }
+
+  /* ------------------------------------------------------------------ hubs and airport figures */
+
+  getHubBoard(guildId: string): HubBoard | null {
+    const r = this.get('SELECT * FROM hub_boards WHERE guild_id = ?', guildId);
+    return r ? toHubBoard(r) : null;
+  }
+
+  listHubBoards(): HubBoard[] {
+    return this.all('SELECT * FROM hub_boards ORDER BY created_at, guild_id').map(toHubBoard);
+  }
+
+  /** The server's record of hubs, made (with the board off and no hubs) if it has none yet. */
+  ensureHubBoard(guildId: string, now: number): HubBoard {
+    this.run('INSERT OR IGNORE INTO hub_boards(guild_id, created_at) VALUES (?,?)', guildId, now);
+    return this.getHubBoard(guildId) as HubBoard;
+  }
+
+  updateHubBoard(guildId: string, patch: Partial<Pick<HubBoard, 'channelId' | 'messageIds' | 'hubs' | 'lastAttemptAt' | 'lastOkAt' | 'lastError' | 'model' | 'modelAt'>>): void {
+    const sets: string[] = [];
+    const params: SQLInputValue[] = [];
+    if (patch.channelId !== undefined) (sets.push('channel_id = ?'), params.push(patch.channelId));
+    if (patch.messageIds !== undefined) (sets.push('message_ids = ?'), params.push(JSON.stringify(patch.messageIds)));
+    if (patch.hubs !== undefined) (sets.push('hubs = ?'), params.push(JSON.stringify(patch.hubs)));
+    if (patch.lastAttemptAt !== undefined) (sets.push('last_attempt_at = ?'), params.push(patch.lastAttemptAt));
+    if (patch.lastOkAt !== undefined) (sets.push('last_ok_at = ?'), params.push(patch.lastOkAt));
+    if (patch.lastError !== undefined) (sets.push('last_error = ?'), params.push(patch.lastError));
+    if (patch.model !== undefined) (sets.push('model = ?'), params.push(patch.model));
+    if (patch.modelAt !== undefined) (sets.push('model_at = ?'), params.push(patch.modelAt));
+    if (sets.length === 0) return;
+    this.run(`UPDATE hub_boards SET ${sets.join(', ')} WHERE guild_id = ?`, ...params, guildId);
+  }
+
+  /** Say which airports are read every day: these, and no others. What is already known about an airport is kept. */
+  setSweepAirports(codes: string[]): void {
+    this.tx(() => {
+      this.run('UPDATE airport_economy SET sweep = 0 WHERE sweep = 1');
+      for (const code of codes) this.run('INSERT INTO airport_economy(icao, sweep) VALUES (?, 1) ON CONFLICT(icao) DO UPDATE SET sweep = 1', code.toUpperCase());
+    });
+  }
+
+  /** The daily airports whose position is known, with when each was last read and last asked for. */
+  sweepPositions(): Array<{ icao: string; lat: number; lon: number; checkedAt: number | null; triedAt: number | null }> {
+    return this.all('SELECT e.icao, c.lat, c.lon, e.checked_at, e.tried_at FROM airport_economy e JOIN airport_coords c ON c.code = e.icao WHERE e.sweep = 1 ORDER BY e.icao').map(
+      (r) => ({ icao: s(r.icao), lat: n(r.lat), lon: n(r.lon), checkedAt: nn(r.checked_at), triedAt: nn(r.tried_at) }),
+    );
+  }
+
+  /** How many airports are read every day, and how many of them have been read since a moment. */
+  sweepCounts(since: number): { total: number; read: number } {
+    const r = this.get('SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN checked_at > ? THEN 1 ELSE 0 END), 0) AS read FROM airport_economy WHERE sweep = 1', since);
+    return { total: n(r?.total ?? 0), read: n(r?.read ?? 0) };
+  }
+
+  /** How many of the daily airports have been asked about at least once. */
+  sweepTried(): { total: number; read: number } {
+    const r = this.get('SELECT COUNT(*) AS total, COUNT(tried_at) AS tried FROM airport_economy WHERE sweep = 1');
+    return { total: n(r?.total ?? 0), read: n(r?.tried ?? 0) };
+  }
+
+  /**
+   * The airports to read next: those not read since `before` and not asked for since `retryBefore`. The ones named (hubs, the airline's own airports) come
+   * first, in the order given; then the daily ones, those that generated something last time first, then those never read.
+   */
+  dueAirports(before: number, retryBefore: number, first: string[], limit: number): string[] {
+    const due = (checked: number | null, tried: number | null) => (checked === null || checked <= before) && (tried === null || tried <= retryBefore);
+    const out: string[] = [];
+    for (const code of new Set(first.map((c) => c.toUpperCase()))) {
+      if (out.length >= limit) return out;
+      const r = this.get('SELECT checked_at, tried_at FROM airport_economy WHERE icao = ?', code);
+      if (!r || due(nn(r.checked_at), nn(r.tried_at))) out.push(code);
+    }
+    const rows = this.all(
+      `SELECT icao FROM airport_economy
+       WHERE sweep = 1 AND (checked_at IS NULL OR checked_at <= ?) AND (tried_at IS NULL OR tried_at <= ?)
+       ORDER BY CASE WHEN COALESCE(pax, 0) + COALESCE(cargo_t, 0) > 0 THEN 0 WHEN checked_at IS NULL THEN 1 ELSE 2 END, COALESCE(checked_at, 0), icao
+       LIMIT ?`,
+      before,
+      retryBefore,
+      limit,
+    );
+    for (const r of rows) if (out.length < limit && !out.includes(s(r.icao))) out.push(s(r.icao));
+    return out;
+  }
+
+  saveAirportEconomy(a: AirportEconomy, now: number): void {
+    this.run(
+      `INSERT INTO airport_economy(icao, ogs, pax, cargo_t, gates, gates_free, pads, pads_free, fbos, fbos_free, houses, mansions, hotels, checked_at, tried_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+       ON CONFLICT(icao) DO UPDATE SET ogs = excluded.ogs, pax = excluded.pax, cargo_t = excluded.cargo_t, gates = excluded.gates, gates_free = excluded.gates_free,
+         pads = excluded.pads, pads_free = excluded.pads_free, fbos = excluded.fbos, fbos_free = excluded.fbos_free, houses = excluded.houses,
+         mansions = excluded.mansions, hotels = excluded.hotels, checked_at = excluded.checked_at, tried_at = excluded.tried_at`,
+      a.icao.toUpperCase(), a.ogs, a.pax, a.cargoT, a.gates, a.gatesFree, a.pads, a.padsFree, a.fbos, a.fbosFree, a.houses, a.mansions, a.hotels, now, now,
+    );
+  }
+
+  /** An airport was asked for and no figures came back. */
+  noteAirportTried(icao: string, now: number): void {
+    this.run('INSERT INTO airport_economy(icao, tried_at) VALUES (?, ?) ON CONFLICT(icao) DO UPDATE SET tried_at = excluded.tried_at', icao.toUpperCase(), now);
+  }
+
+  /** The figures of these airports, those that have been read. */
+  getAirportEconomy(codes: string[]): Map<string, StoredAirport> {
+    const out = new Map<string, StoredAirport>();
+    for (const code of new Set(codes.map((c) => c.toUpperCase()))) {
+      const r = this.get('SELECT * FROM airport_economy WHERE icao = ? AND checked_at IS NOT NULL', code);
+      if (r) out.set(code, toStoredAirport(r));
+    }
+    return out;
+  }
+
+  /** Every airport that generated passengers or cargo when last read. */
+  listGeneratingAirports(): StoredAirport[] {
+    return this.all('SELECT * FROM airport_economy WHERE checked_at IS NOT NULL AND (pax > 0 OR cargo_t > 0) ORDER BY icao').map(toStoredAirport);
   }
 
   /* ------------------------------------------------------------------ payment messages (`/banking`) */

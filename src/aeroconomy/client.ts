@@ -31,6 +31,10 @@ export interface AeroFlight {
   status: string;
   /** The serial of the aircraft attached to the flight (a flight that has been taken has one), when Aeroconomy says. */
   aircraftSerial?: number;
+  /** What it carries: passengers, or kilograms of cargo. */
+  payload?: { type: 'passengers' | 'cargo'; units: number };
+  /** What it pays when landed in the middle of its window. */
+  payment?: number;
 }
 
 const ContractsPage = z
@@ -86,9 +90,20 @@ const ManifestRow = z
     destination_icao: z.string(),
     status: z.string().nullish(),
     aircraft_serial: z.union([z.string(), z.number()]).nullish(),
+    // Read by hand below: an odd value here must not cost the flight its place in the list.
+    payload: z.unknown().optional(),
+    midpoint_payment: z.unknown().optional(),
     arrival_window: z.object({ starts_at: iso, ends_at: iso }).passthrough(),
   })
   .passthrough();
+
+/** A manifest's payload: how many passengers, or how many kilograms of cargo. Null when it says neither sensibly. */
+function payloadOf(v: unknown): AeroFlight['payload'] | null {
+  const p = v as { type?: unknown; count?: unknown; kg?: unknown } | null | undefined;
+  const type = p?.type === 'passengers' || p?.type === 'cargo' ? p.type : null;
+  const units = Number(type === 'passengers' ? p?.count : p?.kg);
+  return type && Number.isFinite(units) && units > 0 ? { type, units } : null;
+}
 
 export type AeroconomyOptions = AeroHttpOptions;
 
@@ -109,10 +124,10 @@ export class AeroconomyClient extends AeroHttp {
    * The contracts awarded to an airline (by its FsHub airline number) that still have flights to fly. The list of published contracts
    * is read a page at a time, filtered by Aeroconomy to the live ones, and the airline's are picked out here.
    */
-  async airlineContracts(airlineId: number): Promise<AeroContract[]> {
+  async airlineContracts(airlineId: number, statuses: readonly string[] = LIVE_CONTRACT_STATUSES): Promise<AeroContract[]> {
     if (!Number.isSafeInteger(airlineId) || airlineId <= 0) return [];
     const out: AeroContract[] = [];
-    for (const status of LIVE_CONTRACT_STATUSES) {
+    for (const status of statuses) {
       let cursor: string | null = null;
       for (let page = 1; page <= MAX_PAGES; page++) {
         const body = await this.fetchJson(`/contracts?status=${status}&limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
@@ -131,6 +146,16 @@ export class AeroconomyClient extends AeroHttp {
     }
     const seen = new Set<number>();
     return out.filter((c) => (seen.has(c.id) ? false : (seen.add(c.id), true))).slice(0, MAX_CONTRACTS);
+  }
+
+  /** The first page of finished public contracts, whoever flew them: enough flights to see what a passenger or a kilogram of cargo pays. */
+  async completedContracts(): Promise<number[]> {
+    const parsed = ContractsPage.safeParse(await this.fetchJson('/contracts?status=completed&limit=100'));
+    if (!parsed.success) throw new AeroconomyError('Aeroconomy sent a list of contracts in a form I do not understand.');
+    return parsed.data.data.flatMap((raw) => {
+      const row = ContractRow.safeParse(raw);
+      return row.success ? [row.data.id] : [];
+    });
   }
 
   /**
@@ -168,6 +193,8 @@ export class AeroconomyClient extends AeroHttp {
           end: m.data.arrival_window.ends_at,
           status: (m.data.status ?? '').toLowerCase(),
           ...(serialOf(m.data.aircraft_serial) !== null ? { aircraftSerial: serialOf(m.data.aircraft_serial) as number } : {}),
+          ...(payloadOf(m.data.payload) ? { payload: payloadOf(m.data.payload)! } : {}),
+          ...(Number(m.data.midpoint_payment) > 0 ? { payment: Number(m.data.midpoint_payment) } : {}),
         });
       }
     }

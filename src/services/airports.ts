@@ -87,6 +87,30 @@ export class AirportDirectory {
     return known;
   }
 
+  /**
+   * The world's large and medium airports (by ICAO code), from the downloaded list, keeping every airport's position on the way. Null when the list
+   * could not be read just now. The caller keeps what it is given, so this is asked for rarely.
+   */
+  async majorAirports(): Promise<string[] | null> {
+    try {
+      const res = await this.fetchFn(this.url, { headers: { 'user-agent': this.userAgent, accept: 'text/csv,*/*' }, signal: AbortSignal.timeout(TIMEOUT_MS) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const text = await readTextCapped(res, MAX_BYTES);
+      if (text === null) throw new Error('the list is larger than expected');
+      const majors = pickMajorAirports(text);
+      const everything = pickEveryAirport(text);
+      if (!majors || !everything) throw new Error('the list is not in the expected format');
+      this.store.saveAirportCoords(everything);
+      this.store.setKv(KV_FULL, String(this.now()));
+      this.store.setKv(KV_FETCHED, String(this.now()));
+      this.store.setKv(KV_FAILED, '0');
+      return majors;
+    } catch (e) {
+      this.log.warn(`Could not read the airport list (${e instanceof Error ? e.message : e})`);
+      return null;
+    }
+  }
+
   private mayRead(): { read: boolean; why: string } {
     const now = this.now();
     const failed = Number(this.store.getKv(KV_FAILED) ?? 0);
@@ -165,6 +189,27 @@ export function pickAirports(csv: string, wanted: Set<string>): Picked | null {
 /** Every airport of a kind a flight could use (large, medium and small airports) out of an OurAirports `airports.csv`, or null if the file is not that. */
 export function pickEveryAirport(csv: string): Picked | null {
   return readAirports(csv, (code, type) => CODE.test(code) && KEPT_TYPES.has(type));
+}
+
+/**
+ * The code of every open large and medium airport in an OurAirports `airports.csv` that has a four-letter ICAO code, one code to an airport, or null
+ * if the file is not that. These are the airports whose Aeroconomy figures are read every day.
+ */
+export function pickMajorAirports(csv: string): string[] | null {
+  const rows = parseCsv(csv);
+  const header = rows[0]?.map((h) => h.trim().toLowerCase());
+  if (!header) return null;
+  const col = (name: string) => header.indexOf(name);
+  const [iIdent, iType, iGps, iIcao] = [col('ident'), col('type'), col('gps_code'), col('icao_code')];
+  if (iIdent < 0 || iType < 0) return null;
+  const out = new Set<string>();
+  for (let r = 1; r < rows.length; r++) {
+    const row = rows[r] as string[];
+    if (row[iType] !== 'large_airport' && row[iType] !== 'medium_airport') continue;
+    const code = [iIcao >= 0 ? row[iIcao] : '', row[iIdent], iGps >= 0 ? row[iGps] : ''].map((c) => (c ?? '').trim().toUpperCase()).find((c) => /^[A-Z]{4}$/.test(c));
+    if (code) out.add(code);
+  }
+  return [...out];
 }
 
 const EARTH_RADIUS_NM = 3440.065;

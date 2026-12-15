@@ -923,6 +923,42 @@ const weatherScreen: Screen = {
   },
 };
 
+const hubsScreen: Screen = {
+  async home(c) {
+    const board = c.ctx.store.getHubBoard(c.guild.id);
+    const on = board !== null && board.channelId !== null;
+    const hubs = board?.hubs ?? [];
+    const buttons = [button(c, 'set', on ? 'Change it' : 'Turn on', ButtonStyle.Primary), button(c, 'edit', 'Add or remove hubs')];
+    if (on) buttons.push(button(c, 'off', 'Turn off'));
+    return view(
+      c,
+      [on ? `Hubs board: **On**, in <#${board.channelId}>` : 'Hubs board: **Off**', hubs.length > 0 ? `Hubs (${hubs.length}): ${truncate(hubs.join(' '), 600)}` : 'Which airports are your hubs? None are set yet.'],
+      [row(...buttons, closeButton(c, 'Cancel'))],
+    );
+  },
+  async press(c, action, i) {
+    const board = c.ctx.store.getHubBoard(c.guild.id);
+    if (action === 'set') return void (await i.showModal(modal(c, 'set', 'Hubs board', channelField('channel', 'Channel for the board', !board?.channelId, board?.channelId))));
+    if (action === 'edit') {
+      return void (await i.showModal(modal(c, 'edit', 'Hubs', textField('add', 'Hubs to add (optional)', { required: false, max: 1000, placeholder: 'Four-letter codes, like EGLL KJFK' }), textField('remove', 'Hubs to remove (optional)', { required: false, max: 1000 }))));
+    }
+    if (action === 'off') return ask(c, i, ['Remove the hubs board? Your hubs are kept.'], (p) => fullResult(c, p, 'hubs', { mode: 'off' }));
+  },
+  async submit(c, form, i) {
+    if (form === 'edit') {
+      const add = textOf(i, 'add');
+      const remove = textOf(i, 'remove');
+      if (!add && !remove) throw new UserError('Type at least one airport code.');
+      const lines = [add ? `Add: ${plainText(truncate(add, 300))}` : null, remove ? `Remove: ${plainText(truncate(remove, 300))}` : null].filter((l): l is string => l !== null);
+      return ask(c, i, lines, (p) => fullResult(c, p, 'hubs', { add, remove }));
+    }
+    const channel = channelOf(i, 'channel');
+    const current = c.ctx.store.getHubBoard(c.guild.id)?.channelId;
+    if (!channel && !current) throw new UserError('Choose the channel for the board.');
+    await ask(c, i, [`Show the hubs board in <#${channel?.id ?? current}>.`], (p) => fullResult(c, p, 'hubs', { mode: 'on', channel }));
+  },
+};
+
 /* ------------------------------------------------------------------ landing safety */
 
 const safetySettings = (c: Cx): AirlineSettings => new AirlineSettings({ store: c.ctx.store, profits: c.ctx.profits ?? null, fshub: c.ctx.fshub !== null, now: c.ctx.now });
@@ -1207,6 +1243,7 @@ const SCREENS: Partial<Record<TaskId, Screen>> = {
   reminders: remindersScreen,
   market: marketScreen,
   weather: weatherScreen,
+  hubs: hubsScreen,
 };
 
 /* ------------------------------------------------------------------ opening and routing */

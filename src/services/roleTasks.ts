@@ -26,7 +26,8 @@ export type TaskId =
   | 'departures'
   | 'reminders'
   | 'market'
-  | 'weather';
+  | 'weather'
+  | 'hubs';
 
 export interface TaskDef {
   id: TaskId;
@@ -71,6 +72,7 @@ export const TASKS: readonly TaskDef[] = [
 
   task('market', 'Server boards', 'Change the market price board', 'Turn it on, move it or remove it', 'server'),
   task('weather', 'Server boards', 'Change the airport weather board', 'Turn it on, move it, choose airports', 'server'),
+  task('hubs', 'Server boards', 'Change the hubs board', 'Turn it on, move it, add or remove hubs, see route ideas', 'server'),
 ];
 
 const BY_ID = new Map<string, TaskDef>(TASKS.map((t) => [t.id, t]));

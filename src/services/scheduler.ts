@@ -19,6 +19,11 @@ export interface SchedulerOptions {
    * so it goes on beside the main pass, not inside it, and an overlapping run is skipped.
    */
   weather?: { run(): Promise<void> };
+  /**
+   * Reads the airport figures that are due (a few a pass, so that each is read once a day) and redraws the servers' hubs boards. Beside the
+   * main pass, like the weather boards.
+   */
+  hubs?: { run(): Promise<void> };
   /** Looks at the bank accounts pilots chose to be told about (`/banking`), when due (every five minutes). Beside the main pass, like the weather boards. */
   banking?: { run(): Promise<void> };
   /** Looks at the flights people asked to be told about (`/monitor`) in FsHub's live feed. Runs in the same lane, after the expected landing times. */
@@ -69,6 +74,8 @@ export class Scheduler {
   private readonly markets: SchedulerOptions['markets'];
   private readonly weather: SchedulerOptions['weather'];
   private weatherRun: Promise<unknown> = Promise.resolve();
+  private readonly hubs: SchedulerOptions['hubs'];
+  private hubsRun: Promise<unknown> = Promise.resolve();
   private readonly banking: SchedulerOptions['banking'];
   private bankingRun: Promise<unknown> = Promise.resolve();
   private readonly monitors: SchedulerOptions['monitors'];
@@ -103,6 +110,7 @@ export class Scheduler {
     this.cover = opts.cover;
     this.markets = opts.markets;
     this.weather = opts.weather;
+    this.hubs = opts.hubs;
     this.banking = opts.banking;
     this.monitors = opts.monitors;
     this.cleanup = opts.cleanup;
@@ -187,7 +195,7 @@ export class Scheduler {
 
   /** Resolves once the FsHub lane, and the weather boards' redraw, have finished what they are doing (for tests, and for a tidy shutdown). */
   async idle(): Promise<void> {
-    await Promise.all([this.lane, this.weatherRun, this.bankingRun]);
+    await Promise.all([this.lane, this.weatherRun, this.hubsRun, this.bankingRun]);
   }
 
   /** One pass of background work. Overlapping passes are skipped rather than queued. */
@@ -227,6 +235,8 @@ export class Scheduler {
       if (this.stopped) return;
       // The weather boards, beside this pass for the same reason as FsHub's work: they ask VATSIM once for each airport.
       if (this.weather) this.weatherRun = this.weather.run().catch(quiet('Weather boards failed'));
+      // The airport figures and the hubs boards, the same way: the airports are read from Aeroconomy a few at a time.
+      if (this.hubs) this.hubsRun = this.hubs.run().catch(quiet('Hubs boards failed'));
       // Pilots' bank accounts, the same way: each is a request to Aeroconomy, which is asked slowly.
       if (this.banking) this.bankingRun = this.banking.run().catch(quiet('Payment messages failed'));
       // FsHub's work goes on beside this pass, not inside it.

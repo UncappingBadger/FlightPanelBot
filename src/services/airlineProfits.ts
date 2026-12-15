@@ -661,6 +661,27 @@ export class AirlineProfits {
     return out;
   }
 
+  /**
+   * The airline's aircraft, owned and leased, with what each takes and the flights in its logbook. A leased aircraft whose logbook this account may
+   * not see has no flights. Reads only.
+   */
+  async companyHistory(panel: Panel): Promise<Array<{ aircraft: AeroAircraft; flights: LogFlight[] }>> {
+    const out: Array<{ aircraft: AeroAircraft; flights: LogFlight[] }> = [];
+    for (let aircraft of await this.companyAircraft(panel)) {
+      let flights: LogFlight[] = [];
+      try {
+        // The list of a business's aircraft may leave out what each takes: the aircraft's own page has it.
+        if (aircraft.maxPassengers === undefined && aircraft.maxCargoKg === undefined) aircraft = (await this.d.account.aircraft?.(aircraft.serial)) ?? aircraft;
+        flights = await this.d.account.logbook(aircraft.serial);
+      } catch (e) {
+        if (!(e instanceof AeroconomyError) || e.status !== 403) throw e;
+        this.log.debug(`Aeroconomy would not show aircraft ${aircraft.serial}`);
+      }
+      out.push({ aircraft, flights });
+    }
+    return out;
+  }
+
   /** What both a profit check and a look for missing deductions start from: the airline's logbooks, and its sheet read as a schedule. */
   private async gather(panel: Panel, business: number | undefined): Promise<Gathered> {
     const ref = sheetRefOf(panel);

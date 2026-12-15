@@ -29,6 +29,7 @@ const TASK_OF_SUB: Record<string, TaskId> = {
   profit: 'write',
   market: 'market',
   weather: 'weather',
+  hubs: 'hubs',
   release: 'release',
 };
 

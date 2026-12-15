@@ -94,16 +94,16 @@ describe('the settings page tabs (the /setup commands, one tab each)', () => {
     const tabs = setupTabs();
     const full = (setupCommand.data.toJSON().options ?? []).filter((o) => o.type === 1).map((o) => o.name);
 
-    it('are one for every /setup subcommand (23 of them), in the order the page lists them, so none is left off', () => {
-      assert.equal(full.length, 23);
+    it('are one for every /setup subcommand (24 of them), in the order the page lists them, so none is left off', () => {
+      assert.equal(full.length, 24);
       assert.deepEqual([...tabs.map((t) => t.id)].sort(), [...full].sort());
-      assert.equal(new Set(tabs.map((t) => t.label)).size, 23, 'each has a name of its own');
+      assert.equal(new Set(tabs.map((t) => t.label)).size, 24, 'each has a name of its own');
     });
 
     it('are grouped, and each says what it applies to: one airline, or the server', () => {
       assert.deepEqual([...new Set(tabs.map((t) => t.group))], ['Panels', 'Flights', 'Pilots and FsHub', 'Pay and safety', 'Server boards']);
       const server = tabs.filter((t) => t.scope === 'server').map((t) => t.id).sort();
-      assert.deepEqual(server, ['id-add', 'market', 'panel-add', 'panels', 'template', 'weather']);
+      assert.deepEqual(server, ['hubs', 'id-add', 'market', 'panel-add', 'panels', 'template', 'weather']);
     });
 
     it('make their boxes from the command\'s own options, with its choices and limits, and leave the airline to the top of the page', () => {
@@ -459,7 +459,7 @@ describe('setting up is not done with commands in Discord', () => {
     assert.equal(FULL_SETUP_FLAG, 'FPB_FULL_SETUP');
     for (const [v, on] of [[undefined, false], ['', false], ['0', false], ['no', false], ['1', true], ['true', true], ['YES', true], [' on ', true]] as const) assert.equal(fullSetupCommand({ FPB_FULL_SETUP: v }), on, String(v));
     const setup = commandSet(true, true).find((c) => c.data.name === 'setup')!.data.toJSON();
-    assert.equal(setup.options?.length, 23);
+    assert.equal(setup.options?.length, 24);
     assert.equal(setup.default_member_permissions, '32', 'for admins only');
   });
 
@@ -532,7 +532,7 @@ describe('the tabs on the setup page', () => {
   it('lists the tabs without the bot running (they come from the commands, not from Discord)', async () => {
     const r = await get('/api/setup/tabs');
     assert.equal(r.status, 200);
-    assert.equal(r.body.tabs.length, 23);
+    assert.equal(r.body.tabs.length, 24);
     assert.equal(r.body.tabs[0].id, 'panel-add');
   });
 

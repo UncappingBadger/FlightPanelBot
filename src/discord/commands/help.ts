@@ -66,6 +66,11 @@ export const helpCommand: Command = {
                 "DM me `metar EGLL` (any airport code, up to 3 at once) and I fetch the current report from VATSIM and explain it in plain language. Paste a METAR after `metar`, or on its own, and I translate that instead.",
             },
             {
+              name: 'Hubs and airport demand',
+              value:
+                "Where this server has a hubs board, it shows what each hub generates in passengers and cargo per hour on Aeroconomy. Press **Search airport** on it for any airport, or **Airport flags** for airports on the schedule that can't fill a flight. Once the whole world has been read, **Most productive airports** lists the top ten for passengers and for cargo, each from a different city area.",
+            },
+            {
               name: 'Fuel prices',
               value:
                 "Type `/fuel airport:EGLL` to see the current fuel prices at an airport, from AeroDAQ (Aeroconomy's in-game market, so the prices are game money). Add `share:True` to show everyone in the channel.",

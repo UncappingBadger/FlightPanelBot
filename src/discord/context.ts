@@ -33,7 +33,9 @@ import type { MarketService } from './market.js';
 import type { ManagerCheck } from './notifier.js';
 import type { PanelService } from './panel.js';
 import type { SecondCopyWatch } from './secondCopy.js';
+import type { HubBoardService } from './hubsBoard.js';
 import type { WeatherBoardService } from './weatherBoard.js';
+import type { EconomyService } from '../services/economy.js';
 
 /** Everything a command handler needs, created once at startup. */
 export interface BotContext {
@@ -54,6 +56,10 @@ export interface BotContext {
   monitors: FlightMonitors;
   /** Keeps each server's weather board (METARs for the chosen airports and the airports of the next 24 hours' flights) up to date. */
   weather: WeatherBoardService;
+  /** Aeroconomy's figures for airports, the airline's airports that cannot fill a flight, and route ideas. */
+  economy: EconomyService;
+  /** Keeps each server's hubs board up to date (`/setup hubs`). */
+  hubs: HubBoardService;
   /** Writes pilots' names and completions into a linked Google Sheet; null when the bot has no Google credentials. */
   writeback: SheetWriteBack | null;
   /** Tries a change to the sheet again when it did not take; absent without a Google key, and in tests that do not use it. */

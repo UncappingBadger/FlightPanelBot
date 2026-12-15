@@ -888,6 +888,45 @@ export const MIGRATIONS: string[] = [
     backup_id  TEXT
   );
   `,
+  // v52: airport demand and hubs (services/economy.ts). What Aeroconomy says each airport generates and has, and each server's hubs with the channel its
+  // hubs board is in (none while the board is off: the hubs are kept).
+  `
+  CREATE TABLE airport_economy (
+    icao       TEXT PRIMARY KEY,
+    -- 1: one of the world's large and medium airports, read every day whether or not anyone asked for it.
+    sweep      INTEGER NOT NULL DEFAULT 0,
+    ogs        INTEGER,
+    pax        INTEGER,
+    cargo_t    INTEGER,
+    gates      INTEGER,
+    gates_free INTEGER,
+    pads       INTEGER,
+    pads_free  INTEGER,
+    fbos       INTEGER,
+    fbos_free  INTEGER,
+    houses     INTEGER,
+    mansions   INTEGER,
+    hotels     INTEGER,
+    -- When it was last read, and when it was last asked for (a failed read waits before the next try).
+    checked_at INTEGER,
+    tried_at   INTEGER
+  );
+  CREATE INDEX airport_economy_checked ON airport_economy(checked_at);
+
+  CREATE TABLE hub_boards (
+    guild_id        TEXT PRIMARY KEY,
+    channel_id      TEXT,
+    message_ids     TEXT NOT NULL DEFAULT '[]',
+    hubs            TEXT NOT NULL DEFAULT '[]',
+    created_at      INTEGER NOT NULL,
+    last_attempt_at INTEGER,
+    last_ok_at      INTEGER,
+    last_error      TEXT,
+    -- What the last daily look at the airline's sheet, aircraft and past flights found (JSON), and when.
+    model           TEXT,
+    model_at        INTEGER
+  );
+  `,
 ];
 
 export function openDatabase(path: string): DatabaseSync {

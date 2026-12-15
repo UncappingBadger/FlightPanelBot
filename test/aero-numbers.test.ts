@@ -121,8 +121,8 @@ describe('the Aeroconomy client', () => {
           : json({ data: [manifest('TST330', 'EGKK', 'EGLL', '2026-11-18T06:00:00Z', '2026-11-18T23:59:59Z', { status: 'COMPLETED' })], meta: { last_page: 2 } });
       const got = await client.manifests(55);
       assert.deepEqual(got, [
-        { number: 'TST290', dep: 'EGLL', arr: 'EGKK', start: Date.UTC(2026, 10, 17, 6), end: Date.UTC(2026, 10, 17, 23, 59, 59), status: 'planned' },
-        { number: 'TST330', dep: 'EGKK', arr: 'EGLL', start: Date.UTC(2026, 10, 18, 6), end: Date.UTC(2026, 10, 18, 23, 59, 59), status: 'completed' },
+        { number: 'TST290', dep: 'EGLL', arr: 'EGKK', start: Date.UTC(2026, 10, 17, 6), end: Date.UTC(2026, 10, 17, 23, 59, 59), status: 'planned', payload: { type: 'passengers', units: 100 } },
+        { number: 'TST330', dep: 'EGKK', arr: 'EGLL', start: Date.UTC(2026, 10, 18, 6), end: Date.UTC(2026, 10, 18, 23, 59, 59), status: 'completed', payload: { type: 'passengers', units: 100 } },
       ]);
       assert.deepEqual(calls.map((c) => c.url.replace(AEROCONOMY_API, '')), ['/contracts/55/manifests?page=1', '/contracts/55/manifests?page=2']);
     });

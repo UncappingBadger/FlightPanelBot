@@ -258,6 +258,16 @@ const META: Record<string, Meta> = {
     labels: { airports: 'Airports to follow (4-letter codes, up to 8; or default)' },
     blanks: { mode: 'no change', channel: 'no change (On needs a channel unless the board already has one)', airports: 'no change' },
   },
+  hubs: {
+    label: 'Hubs board',
+    group: 'Server boards',
+    scope: 'server',
+    status: 'self',
+    submit: 'Save',
+    intro: "A board of the airline's hubs with the passengers and cargo Aeroconomy says each generates, and buttons to look up any airport, flag airports flown to that cannot fill a flight, and suggest new routes. There is no limit on hubs. Choosing a channel or mode On turns the board on. Mode Off removes the board; the hubs are kept. With everything empty, nothing is changed.",
+    labels: { add: 'Hubs to add (4-letter codes)', remove: 'Hubs to remove (4-letter codes)' },
+    blanks: { mode: 'no change', channel: 'no change (On needs a channel unless the board already has one)', add: 'add none', remove: 'remove none' },
+  },
 };
 
 /** What the page shows when the airline has a line in the list of panels, from the `/setup panels` text. */
