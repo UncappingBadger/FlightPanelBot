@@ -1559,7 +1559,9 @@ number, on the same row whenever it writes their name in the **Pilot** cell; a c
 with it (when the bot takes a name off, or puts **OPEN** back on a ferry, the ID goes too), and it follows a pilot's change of name or FsHub ID (`name`, `fshub`, **My details**, or a
 manager's correction). Where the bot doesn't know a pilot's FsHub ID the cell is left empty. Once an hour, and when it ticks a flight, the bot also fills an *empty* ID cell
 beside a name it wrote earlier (a flight reserved before the column was added); an ID that is already in a cell is never replaced. The bot never adds these columns itself, and a
-sheet without them is written exactly as before. The **Pilot Info** tab has its own FsHub ID column and is not affected.
+sheet without them is written exactly as before. **Where your sheet fills an ID column itself with a formula** (an `ARRAYFORMULA` beside the first row, or a formula on each row), the
+bot leaves that column to the sheet: it writes the name and no ID. (A value typed into what an `ARRAYFORMULA` spreads would stop the whole formula.) The same goes for the ID column on
+the **Ferry Flights** and **Pilot Info** tabs.
 
 It also writes a pilot's own name, FsHub ID and bank account on the **Pilot Info** tab when they save [**My details**](#my-details-fshub-id-name-and-pay-account)
 (and keeps the name and ID there up to date after `name`, `fshub` or a manager's correction). Those are the only cells of that tab it touches.

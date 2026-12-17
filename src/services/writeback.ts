@@ -5,6 +5,7 @@ import { normalizeFlightNumber, type NumberlessRow } from '../jobs/types.js';
 import { isUnsetPay, parseMoney } from './contributions.js';
 import { colLetter, findHeader, findIdColumns, isCancelled, isTicked, PAID_COLUMNS, parseScheduleValues, parseSheetDate, sheetRefOf, type ParsedSchedule, type SheetRef } from '../jobs/sheet.js';
 import { plainNumber } from './flightPairing.js';
+import { findPilotInfoColumns } from './payroll.js';
 import { isPilotInfoTab, type PilotInfoPlan } from './pilotInfo.js';
 import { clearFerryCells, doneFerryCells, ferryPayKey, isFerryTab, isOpenFerry, matchingRows, newFerryCells, OPEN_MARK, parseLandBy, readFerrySheet, routeChangeCells, routeKey, type FerryDone, type FerryMatch, type FerrySheet } from './ferrySheet.js';
 import { carry, differences, isRight, repair, targetOf } from './sheetCheck.js';
@@ -79,6 +80,15 @@ export function idFillsBlank(cell: string | null, held: string, id: PilotId): Ce
 /** The cells that empty an ID cell when the bot takes its own name off a flight: an ID with no name beside it means nothing. */
 export function idLeavesWithName(cell: string | null, held: string): Cell[] {
   return cell !== null && held !== '' ? [{ a1: cell, value: '' }] : [];
+}
+
+/**
+ * Those of `columns` that the sheet fills itself: a column with a formula anywhere in it from its heading row down (`stored` is the tab as it is stored,
+ * `header` the heading row's index, 0 for the first row). The bot writes no FsHub ID into such a column. A value typed where an ARRAYFORMULA spreads
+ * stops the whole formula, and every ID in the column goes; and a cell whose formula shows nothing looks empty.
+ */
+export function formulaColumns(stored: string[][], columns: readonly number[], header: number): Set<number> {
+  return new Set(columns.filter((c) => c >= 0 && stored.slice(header).some((row) => (row[c] ?? '').startsWith('='))));
 }
 
 /** A flight the bot has written names for, and the FsHub IDs that belong beside them (see `fillPilotIds`). */
@@ -225,6 +235,9 @@ interface Located {
   idText: string;
   backupIdCell: string | null;
   backupIdText: string;
+  /** Where the ID columns are, and the heading row's index: a write into one of them first looks whether the sheet fills it itself. */
+  idColumns: number[];
+  header: number;
   /** The whole tab as it was just read, to check a write against. */
   values: string[][];
   panel: Panel;
@@ -262,6 +275,8 @@ export class SheetWriteBack {
    * of one airline is never kept waiting behind another airline's write, or behind a long fill of somebody else's sheet.
    */
   private readonly queues = new Map<string, Promise<unknown>>();
+  /** The ID columns already said (in the log) to be the sheet's own to fill: once is enough. */
+  private readonly saidFormulaIds = new Set<string>();
 
   /** Says what the bot knows of the flight with a key. Without it a row is found by its key alone. */
   private readonly flightOf: ((panelId: number, sourceKey: string) => FlightHint | null) | null;
@@ -342,8 +357,7 @@ export class SheetWriteBack {
       const at = await this.locate(panel, sourceKey, hint, { pilot: oldName });
       if (!same(at.pilot, oldName) || at.ticked) return false;
       const cells = [...(at.pilot === newName ? [] : [{ a1: at.pilotCell, value: newName }]), ...idFollowsName(at.idCell, at.idText, newId)];
-      await this.write(at, cells);
-      return cells.length > 0;
+      return (await this.write(at, cells)) > 0;
     });
   }
 
@@ -384,8 +398,7 @@ export class SheetWriteBack {
       const at = await this.locate(panel, sourceKey, hint, { backup: oldName });
       if (at.backupCell === null || !same(at.backup, oldName) || at.ticked) return false;
       const cells = [...(at.backup === newName ? [] : [{ a1: at.backupCell, value: newName }]), ...idFollowsName(at.backupIdCell, at.backupIdText, newId)];
-      await this.write(at, cells);
-      return cells.length > 0;
+      return (await this.write(at, cells)) > 0;
     });
   }
 
@@ -461,11 +474,12 @@ export class SheetWriteBack {
           if (w.pilot && ids.pilot >= 0 && blank(ids.pilot) && same(at[parsed.cols.pilot] ?? '', w.pilot.name)) cells.push({ a1: `${colLetter(ids.pilot)}${row}`, value: w.pilot.id });
           if (w.backup && iBackup >= 0 && ids.backup >= 0 && blank(ids.backup) && same(at[iBackup] ?? '', w.backup.name)) cells.push({ a1: `${colLetter(ids.backup)}${row}`, value: w.backup.id });
         });
-        if (cells.length > 0) {
-          await this.checkedUpdate(panel, ref, tab.title, tab.values, cells);
-          this.log.info(`Wrote ${cells.length} FsHub ID${cells.length === 1 ? '' : 's'} beside pilots' names in the airline's sheet`);
+        const writing = await this.withoutFormulaIds(ref, cells, [ids.pilot, ids.backup], header.index);
+        if (writing.length > 0) {
+          await this.checkedUpdate(panel, ref, tab.title, tab.values, writing);
+          this.log.info(`Wrote ${writing.length} FsHub ID${writing.length === 1 ? '' : 's'} beside pilots' names in the airline's sheet`);
         }
-        return { written: cells.length };
+        return { written: writing.length };
       } catch (e) {
         throw this.wrap(e);
       }
@@ -843,9 +857,10 @@ export class SheetWriteBack {
           throw new WriteBackError('NO_COLUMNS', 'I couldn\'t find the Pilot, Date, Route and Flight Completed columns in the Ferry Flights tab.');
         }
         const { cells, result } = work(tab.values, sheet);
-        if (cells.length > 0) {
-          await this.checkedUpdate(panel, ref, tab.title, tab.values, cells);
-          this.log.info(`Wrote ${cells.map((c) => c.a1).join(', ')} in the airline's Ferry Flights tab`);
+        const writing = await this.withoutFormulaIds(ref, cells, [sheet.cols.pilotId], sheet.header);
+        if (writing.length > 0) {
+          await this.checkedUpdate(panel, ref, tab.title, tab.values, writing);
+          this.log.info(`Wrote ${writing.map((c) => c.a1).join(', ')} in the airline's Ferry Flights tab`);
         }
         return result;
       } catch (e) {
@@ -1046,8 +1061,13 @@ export class SheetWriteBack {
         const made = plan(tab.values);
         if (made.kind === 'no-columns') this.api.forgetTab?.(ref);
         if (made.kind === 'save' && made.cells.length > 0) {
-          await this.checkedUpdate(panel, ref, tab.title, tab.values, made.cells);
-          this.log.info(`Wrote ${made.cells.map((c) => c.a1).join(', ')} in the airline's Pilot Info tab`);
+          const { columns } = findPilotInfoColumns(tab.values);
+          const writing = columns ? await this.withoutFormulaIds(ref, made.cells, [columns.fshubId], columns.header) : made.cells;
+          if (writing.length > 0) {
+            await this.checkedUpdate(panel, ref, tab.title, tab.values, writing);
+            this.log.info(`Wrote ${writing.map((c) => c.a1).join(', ')} in the airline's Pilot Info tab`);
+          }
+          return { ...made, cells: writing };
         }
         return made;
       } catch (e) {
@@ -1182,6 +1202,8 @@ export class SheetWriteBack {
         idText: ids.pilot >= 0 ? (cells[ids.pilot] ?? '').trim() : '',
         backupIdCell: iBackup >= 0 && ids.backup >= 0 ? `${colLetter(ids.backup)}${row}` : null,
         backupIdText: iBackup >= 0 && ids.backup >= 0 ? (cells[ids.backup] ?? '').trim() : '',
+        idColumns: [ids.pilot, ids.backup],
+        header: header?.index ?? 0,
         values: tab.values,
         panel,
       };
@@ -1289,12 +1311,38 @@ export class SheetWriteBack {
     }
   }
 
-  private async write(at: Located, cells: Cell[]): Promise<void> {
-    if (cells.length === 0) return;
+  /**
+   * `cells` without those bound for an FsHub ID column the sheet fills with formulas (see `formulaColumns`). The formulas are read only when an ID is
+   * about to be written; a heading the bot is adding is not an ID.
+   */
+  private async withoutFormulaIds(ref: SheetRef, cells: Cell[], idColumns: readonly number[], header: number): Promise<Cell[]> {
+    const isId = (c: Cell, columns: ReadonlySet<number>) => {
+      const t = targetOf(c);
+      return t.row > header + 1 && columns.has(t.col);
+    };
+    const wanted = new Set(idColumns.filter((col) => col >= 0));
+    const bound = [...new Set(cells.filter((c) => isId(c, wanted)).map((c) => targetOf(c).col))];
+    if (bound.length === 0) return cells;
+    const filled = formulaColumns((await this.api.readTab(ref, 'FORMULA')).values, bound, header);
+    if (filled.size === 0) return cells;
+    const said = `${ref.id}#${ref.gid ?? ''}#${[...filled].join(',')}`;
+    if (!this.saidFormulaIds.has(said)) {
+      this.saidFormulaIds.add(said);
+      this.log.info(`The airline's sheet fills column ${[...filled].map(colLetter).join(' and ')} with formulas, so I leave the FsHub IDs there to it`);
+    }
+    return cells.filter((c) => !isId(c, filled));
+  }
+
+  /** Write a flight's cells, leaving out any FsHub ID the sheet fills in itself. Returns how many cells were written. */
+  private async write(at: Located, cells: Cell[]): Promise<number> {
+    if (cells.length === 0) return 0;
     try {
-      await this.checkedUpdate(at.panel, at.ref, at.title, at.values, cells);
-      this.log.info(`Wrote ${cells.map((c) => c.a1).join(', ')} in the airline's sheet`);
-      if (DEBUG_BUILD) dbg(this.log, `write-back: ${at.title} ${cells.map((c) => `${c.a1}=${JSON.stringify(c.value)}`).join(', ')} (was pilot "${at.pilot}", ticked ${at.ticked}) via ${callerPath(2, 5)}`);
+      const writing = await this.withoutFormulaIds(at.ref, cells, at.idColumns, at.header);
+      if (writing.length === 0) return 0;
+      await this.checkedUpdate(at.panel, at.ref, at.title, at.values, writing);
+      this.log.info(`Wrote ${writing.map((c) => c.a1).join(', ')} in the airline's sheet`);
+      if (DEBUG_BUILD) dbg(this.log, `write-back: ${at.title} ${writing.map((c) => `${c.a1}=${JSON.stringify(c.value)}`).join(', ')} (was pilot "${at.pilot}", ticked ${at.ticked}) via ${callerPath(2, 5)}`);
+      return writing.length;
     } catch (e) {
       throw this.wrap(e);
     }

@@ -20,7 +20,8 @@ Once an hour the bot also goes back over the backups already down for flights an
 **Pilot**; a column headed **Backup FsHub ID** (or *Backup Pilot ID*) takes the backup's. On the **Ferry Flights** tab the column is headed **ID**. The ID is a plain number, never part of the name.
 It goes in with the name and comes out with it, follows a change of name or FsHub ID, and is left empty where the bot doesn't know the pilot's ID. Once an hour, and when it ticks a flight, the
 bot fills an *empty* ID cell beside a name it wrote earlier, and it never replaces an ID that is already there. It never adds these columns: add them to your sheet if you want them, and a sheet
-without them is written as before.
+without them is written as before. If your sheet fills one of these columns itself with a formula (an `ARRAYFORMULA` beside the first row, or a formula on each row), the bot leaves the whole
+column to the sheet and writes the name with no ID.
 
 It never writes anywhere else: no other cell, no other tab (the "Pilot Info" tab is never read or written), no
 formatting (apart from giving a *Distance (NM)* cell a plain number format when it was formatted as a date or money, so a distance shows as a distance). Before every write it reads the tab again and finds the flight's row by its route and date, so

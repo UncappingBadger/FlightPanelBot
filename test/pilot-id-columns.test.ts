@@ -8,7 +8,8 @@ import { SheetsApi } from '../src/google/sheetsApi.js';
 import { findIdColumns, parseScheduleValues } from '../src/jobs/sheet.js';
 import { BackupSheetCheck, backupSheetCleaner } from '../src/services/backupSheet.js';
 import { canon } from '../src/jobs/import.js';
-import { idIn, SheetWriteBack } from '../src/services/writeback.js';
+import { planPilotInfo } from '../src/services/pilotInfo.js';
+import { formulaColumns, idIn, SheetWriteBack } from '../src/services/writeback.js';
 import { makeHarness, T0, USER_A, USER_B, USER_C, type Harness } from './helpers.js';
 import { FakeGoogle, HEADER, makeServiceAccount, SHEET_ID, TAB_GID } from './fake-google.js';
 import { fakeComponent, fakeDm, FakeUser, makeDiscordHarness, settle, type DiscordHarness } from './discord-helpers.js';
@@ -351,5 +352,109 @@ describe('the hourly pass that puts IDs beside names the bot wrote earlier', () 
     h.store.updatePanel(h.panel.id, { writeback: false });
     assert.equal((await check.run(true)).idsWritten, 0);
     assert.equal(panel().writeback, false);
+  });
+});
+
+/* ------------------------------------------------------------------ ID columns the sheet fills itself */
+
+/** The shape of the formula a real sheet had beside its first flight: it looks each pilot's ID up and spreads down the column. */
+const SPREADING = '=ARRAYFORMULA(IF(E2:E="","",IFERROR(VLOOKUP(TRIM(E2:E),\'Pilot Info\'!A:B,2,FALSE),"")))';
+
+describe('an ID column the sheet fills with its own formulas', () => {
+  let h: Harness;
+  let g: FakeGoogle;
+  let wb: SheetWriteBack;
+  const panel = () => h.store.getPanel(h.panel.id)!;
+  const written = () => g.writes.flatMap((w) => w.data.map((d) => d.range.split('!')[1]!)).sort();
+  const formulaReads = () => g.calls.filter((c) => c.url.includes('valueRenderOption=FORMULA')).length;
+
+  beforeEach(async () => {
+    h = await makeHarness();
+    g = new FakeGoogle(publicKey);
+    g.values[0] = [...HEADER, 'FsHub ID', 'Backup FsHub ID'];
+    wb = new SheetWriteBack(new SheetsApi(tokenProvider(account, g.fetchFn, () => h.clock.now), g.fetchFn), account.email, { now: () => h.clock.now, settleMs: 0 });
+    h.store.updatePanel(h.panel.id, { sheetId: SHEET_ID, sheetGid: String(TAB_GID) });
+  });
+  afterEach(() => h.close());
+
+  it('gets no ID from a reservation: a typed value would stop the formula, and every ID in the column would go', async () => {
+    g.formulas.set(`${ID_COL}2`, SPREADING);
+    await wb.claim(panel(), K.open, 'Alex Smith', 32411);
+    assert.equal(g.cell('E3'), 'Alex Smith');
+    assert.deepEqual(written(), ['E3'], 'the name only');
+  });
+
+  it('is judged column by column: the backup column can be the sheet\'s while the pilot column is the bot\'s', async () => {
+    g.formulas.set(`${BACKUP_ID_COL}2`, SPREADING);
+    await wb.claim(panel(), K.open, 'Alex Smith', 32411);
+    await wb.claimBackup(panel(), K.open, 'Bob Jones', 20202);
+    assert.deepEqual(written(), ['E3', 'F3', `${ID_COL}3`]);
+    assert.equal(g.cell(`${BACKUP_ID_COL}3`), '');
+  });
+
+  it('keeps a formula that shows nothing, where each row has its own', async () => {
+    g.formulas.set(`${ID_COL}3`, '=IFERROR(VLOOKUP(E3,\'Pilot Info\'!A:B,2,FALSE),"")');
+    await wb.complete(panel(), K.open, 'Alex Smith', 32411);
+    assert.deepEqual(written(), ['E3', 'H3']);
+  });
+
+  it('counts a formula in the heading cell, and not one above the headings', async () => {
+    g.formulas.set(`${ID_COL}1`, '={"FsHub ID";ARRAYFORMULA(IF(E2:E="","",1))}');
+    await wb.claim(panel(), K.open, 'Alex Smith', 32411);
+    assert.deepEqual(written(), ['E3']);
+    assert.deepEqual([...formulaColumns([['=TODAY()', ''], ['FsHub ID', 'Backup FsHub ID'], ['', '=A3']], [0, 1], 1)], [1]);
+  });
+
+  it('is left alone when a name is taken off, changed or handed to the backup', async () => {
+    g.formulas.set(`${ID_COL}2`, SPREADING);
+    g.formulas.set(`${BACKUP_ID_COL}2`, SPREADING);
+    // What the formulas show beside the names.
+    g.values[2] = ['EGLL-EGCC', '11/12/2026', '0600-2359z', 'x', 'Alex Smith', 'Bob Jones', 'A320', 'FALSE', 'FALSE', '32411', '20202'];
+    assert.equal(await wb.rename(panel(), K.open, 'Alex Smith', 'Alex Smith', 50001), false, 'only the ID would change, and that is the sheet\'s to do');
+    assert.equal(g.writes.length, 0);
+    assert.equal(await wb.rename(panel(), K.open, 'Alex Smith', 'Captain Alex', 32411), true);
+    assert.equal(await wb.unclaim(panel(), K.open, 'Captain Alex'), true);
+    await wb.completeAsBackup(panel(), K.open, { from: 'Captain Alex', to: 'Bob Jones', backupName: 'Bob Jones', toId: 20202 });
+    assert.deepEqual(written().filter((a1) => /^[JK]/.test(a1)), []);
+  });
+
+  it('gets nothing from the hourly pass', async () => {
+    g.formulas.set(`${ID_COL}2`, SPREADING);
+    g.formulas.set(`${BACKUP_ID_COL}2`, SPREADING);
+    g.values[2]![4] = 'Alice';
+    const out = await wb.fillPilotIds(panel(), [{ sourceKey: K.open, pilot: { name: 'Alice', id: 1001 } }]);
+    assert.equal(out.written, 0);
+    assert.equal(g.writes.length, 0);
+  });
+
+  it('asks the sheet for its formulas only when there is an ID to write', async () => {
+    await wb.claim(panel(), K.open, 'Alex Smith'); // no ID known
+    assert.equal(formulaReads(), 0);
+    await wb.claim(panel(), 'KMIA-KORD@2026-11-12', 'Sam', 1);
+    assert.equal(formulaReads(), 1);
+    g.values[0] = [...HEADER];
+    await wb.claim(panel(), 'EGLL-EGPH@2026-11-12', 'Alex Smith', 32411); // no ID columns
+    assert.equal(formulaReads(), 1);
+  });
+
+  it('is left alone on the Ferry Flights tab too', async () => {
+    g.values = [
+      ['Pilot', 'FsHub ID', 'Route', 'Distance', 'Flight Completed', 'Pilot Pay', 'Pilot Paid', 'Date'],
+      ['OPEN', '', 'EGLL-EGCC', '', 'FALSE', '', 'FALSE', ''],
+    ];
+    g.formulas.set('B2', '=ARRAYFORMULA(IF(A2:A="","",IFERROR(VLOOKUP(A2:A,\'Pilot Info\'!A:B,2,FALSE),"")))');
+    assert.equal(await wb.claimFerry(panel(), String(TAB_GID), { row: 2, route: 'EGLL-EGCC', pilot: 'Alex Smith', pilotId: 32411 }), 'claimed');
+    await wb.completeFerry(panel(), String(TAB_GID), { pilot: 'Alex Smith', route: 'EGLL-EGCC' }, { pilotId: 32411, date: '11/11/2026', nm: 141, pay: 2000 });
+    assert.equal(g.cell('A2'), 'Alex Smith');
+    assert.equal(g.cell('E2'), 'TRUE');
+    assert.deepEqual(written().filter((a1) => a1.startsWith('B')), []);
+  });
+
+  it('is left alone on the Pilot Info tab too', async () => {
+    g.values = [['Pilot', 'FSHub ID', 'Bank Acct'], ['Taylor', '11111', '']];
+    g.formulas.set('B2', '=ARRAYFORMULA(IF(A2:A="","",1))');
+    const nobody = { fshubIds: new Set<number>(), names: new Set<string>(), rows: [] };
+    await wb.writePilotInfo(panel(), { id: SHEET_ID, gid: String(TAB_GID) }, (values) => planPilotInfo(values, { name: 'Alex Smith', formerNames: [], fshubId: 32411, account: null, accountChanged: false }, null, nobody));
+    assert.deepEqual(written(), ['A3'], 'the name only');
   });
 });
