@@ -280,6 +280,8 @@ export function renderPage(version: string): string {
         <div class="field"><label for="sf-l2">After a Tier 2 landing the pilot loses this % of the minimum pay</label><input class="num" type="number" min="0" max="100" step="1" id="sf-l2"></div>
       </div>
       <label class="check"><input type="checkbox" id="sf-ded"> Write what a hard landing takes off the pay in the sheet's Safety Deductions column</label>
+      <label class="check"><input type="checkbox" id="sf-divert"> Count a hard landing at an airport a flight diverted to</label>
+      <p class="muted" style="margin:0 0 8px 24px">A flight that diverts is flown as two or three flights in FsHub, and the bot sees them as one flight when they join up from the scheduled departure to the scheduled destination. With this on, every landing of such a flight is judged (the diversion airport's too), the cut each hard landing takes off the pay is worked out on its own, and the cuts are added together and taken off once, when the flight has finished at its destination. With it off, only the landing at the destination counts. A flight that was not diverted is not affected.</p>
       <div class="row"><button id="sf-save">Save the safety pay settings above</button></div>
       <div class="msg hidden" id="sf-msg"></div>
 
@@ -782,6 +784,7 @@ export function renderPage(version: string): string {
     $('sf-s1').value = v.shareTier1; $('sf-s2').value = v.shareTier2;
     $('sf-l1').value = v.lossTier1; $('sf-l2').value = v.lossTier2;
     $('sf-ded').checked = !!v.deductions;
+    $('sf-divert').checked = v.divertLandings !== false;
     fleetDefaults = v.defaults;
   }
   function fleetCount(r) {
@@ -844,7 +847,7 @@ export function renderPage(version: string): string {
   };
   $('sf-save').onclick = function () {
     var body = {
-      panel: Number(airlineId), on: $('sf-on').checked, deductions: $('sf-ded').checked,
+      panel: Number(airlineId), on: $('sf-on').checked, deductions: $('sf-ded').checked, divertLandings: $('sf-divert').checked,
       shareTier1: nv('sf-s1'), shareTier2: nv('sf-s2'), lossTier1: nv('sf-l1'), lossTier2: nv('sf-l2'),
       defaults: { warn: nv('sf-warn'), tier1: nv('sf-t1'), tier2: nv('sf-t2') }
     };

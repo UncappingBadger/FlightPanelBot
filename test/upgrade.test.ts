@@ -56,6 +56,27 @@ describe('a bot that was running the version before this one', () => {
     store.close();
   });
 
+  it('counts a hard landing at an airport a flight diverted to for every airline it already had, and adds the index the search for a diverted flight uses', () => {
+    makeOld([['Alpha', SINCE, 10, 40, 1], ['Delta', null, 0, 0, 0]]);
+    const store = new Store(openDatabase(file));
+    assert.deepEqual(store.listAllPanels().map((p) => [p.airlineName, p.safetyDivertLandings]), [['Alpha', true], ['Delta', true]]);
+    store.close();
+    const raw = new DatabaseSync(file, { readOnly: true });
+    assert.equal((raw.prepare("SELECT count(*) AS c FROM sqlite_master WHERE type = 'index' AND name = 'idx_fshub_flights_pilot'").get() as { c: number }).c, 1);
+    raw.close();
+  });
+
+  it('adds the place a manager records where a flight diverted to, empty for every flight it already had', () => {
+    makeOld([['Alpha', SINCE, 10, 40, 1]]);
+    const store = new Store(openDatabase(file));
+    const panel = store.listAllPanels()[0]!;
+    const job = store.insertJob({ panelId: panel.id, code: 'ALP-001', sourceKey: 'k', title: null, aircraft: null, availableFrom: null, deadline: null, pay: null, notes: null, status: 'open', now: 1 });
+    assert.deepEqual([job.divertVia, job.completedVia], [null, null]);
+    store.updateJob(job.id, { completedAt: 5, completedBy: '1', completedVia: 'manager', divertVia: 'RJTT RJAA' });
+    assert.deepEqual([store.getJob(job.id)!.completedVia, store.getJob(job.id)!.divertVia], ['manager', 'RJTT RJAA']);
+    store.close();
+  });
+
   it('upgrades an airline with safety pay off: its percentages and deductions setting are kept, and it starts at 400, 500 and 600 when it is turned on', () => {
     makeOld([['Delta', null, 25, 50, 1], ['Echo', null, 0, 0, 0]]);
     const store = new Store(openDatabase(file));

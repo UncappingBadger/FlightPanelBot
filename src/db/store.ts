@@ -104,6 +104,8 @@ export interface Panel {
   safetyTier2Fpm: number;
   /** Whether what a hard landing took off a pilot's pay is also written in the sheet's Safety Deductions column. */
   safetyDeductions: boolean;
+  /** Whether a hard landing at an airport a flight diverted to counts towards the pilot's safety pay (the default), or only the landing at the flight's scheduled destination does. */
+  safetyDivertLandings: boolean;
   /** How the panel is drawn: a card for each flight (the default), or a grid with a button for each flight. */
   layout: 'cards' | 'grid';
   /** The order of day and month in the short dates on a grid panel's buttons: day first (16/11/26) or month first (11/16/26). */
@@ -147,6 +149,11 @@ export interface FlownFlight {
   landingRate?: number | null;
   /** The callsign of the flight plan, letters and digits only; null or missing when none was filed. */
   callsign?: string | null;
+  /**
+   * Only on a flight that finished a leg which was flown in several flights (a diversion): the flights before it, in the order they were flown. This one is the
+   * last, the landing at the leg's destination. Never set on a flight as it is stored.
+   */
+  via?: FlownFlight[];
 }
 
 /** A flight shorter or longer than this is not a believable record of how long a route takes (a test flight, a flight left running). */
@@ -325,8 +332,10 @@ export interface Job {
   completedAt: number | null;
   /** The Discord user who completed it from here; null if it was the airline's schedule that said so. */
   completedBy: string | null;
-  /** `fshub` when the completion was confirmed against FsHub's own record of the landing; null otherwise. */
-  completedVia: 'fshub' | null;
+  /** `fshub` when the completion was confirmed against FsHub's own record of the landing, `manager` when a manager completed it on the pilot's behalf; null otherwise. */
+  completedVia: 'fshub' | 'manager' | null;
+  /** The airports a manager said the flight diverted to (ICAO codes, separated by a space); null for any other flight. */
+  divertVia: string | null;
 }
 
 export interface Leg {
@@ -584,6 +593,7 @@ const toPanel = (r: Row): Panel => ({
   safetyTier1Fpm: r.safety_tier1_fpm === undefined || r.safety_tier1_fpm === null ? 500 : n(r.safety_tier1_fpm),
   safetyTier2Fpm: r.safety_tier2_fpm === undefined || r.safety_tier2_fpm === null ? 600 : n(r.safety_tier2_fpm),
   safetyDeductions: r.safety_deductions !== undefined && r.safety_deductions !== null && n(r.safety_deductions) !== 0,
+  safetyDivertLandings: r.safety_divert_landings === undefined || r.safety_divert_landings === null ? true : n(r.safety_divert_landings) !== 0,
   layout: s(r.layout) === 'grid' ? 'grid' : 'cards',
   gridDates: s(r.grid_dates) === 'mdy' ? 'mdy' : 'dmy',
   profitSendTo: s(r.profit_send_to) === 'dm' ? 'dm' : s(r.profit_send_to) === 'channel' ? 'channel' : 'here',
@@ -722,7 +732,8 @@ const toJob = (r: Row): Job => ({
   remindedAt: nn(r.reminded_at),
   completedAt: nn(r.completed_at),
   completedBy: sn(r.completed_by),
-  completedVia: sn(r.completed_via) === 'fshub' ? 'fshub' : null,
+  completedVia: sn(r.completed_via) === 'fshub' ? 'fshub' : sn(r.completed_via) === 'manager' ? 'manager' : null,
+  divertVia: sn(r.divert_via),
 });
 
 export class Store {
@@ -898,6 +909,7 @@ export class Store {
       safetyTier1Fpm: number;
       safetyTier2Fpm: number;
       safetyDeductions: boolean;
+      safetyDivertLandings: boolean;
       layout: 'cards' | 'grid';
       gridDates: 'dmy' | 'mdy';
       profitSendTo: ProfitSendTo;
@@ -950,6 +962,7 @@ export class Store {
     if (patch.safetyTier1Fpm !== undefined) (sets.push('safety_tier1_fpm = ?'), params.push(Math.round(patch.safetyTier1Fpm)));
     if (patch.safetyTier2Fpm !== undefined) (sets.push('safety_tier2_fpm = ?'), params.push(Math.round(patch.safetyTier2Fpm)));
     if (patch.safetyDeductions !== undefined) (sets.push('safety_deductions = ?'), params.push(patch.safetyDeductions ? 1 : 0));
+    if (patch.safetyDivertLandings !== undefined) (sets.push('safety_divert_landings = ?'), params.push(patch.safetyDivertLandings ? 1 : 0));
     if (patch.fshubAutoComplete !== undefined) (sets.push('fshub_autocomplete = ?'), params.push(patch.fshubAutoComplete ? 1 : 0));
     if (patch.fshubAutoCompleteAt !== undefined) (sets.push('fshub_autocomplete_at = ?'), params.push(patch.fshubAutoCompleteAt));
     if (patch.fshubConfirm !== undefined) (sets.push('fshub_confirm = ?'), params.push(patch.fshubConfirm ? 1 : 0));
@@ -1089,13 +1102,14 @@ export class Store {
 
   updateJob(
     id: number,
-    patch: Partial<Pick<Job, 'title' | 'aircraft' | 'availableFrom' | 'deadline' | 'pay' | 'notes' | 'distanceNm' | 'status' | 'lastSeen' | 'remindedAt' | 'completedAt' | 'completedBy' | 'completedVia'>>,
+    patch: Partial<Pick<Job, 'title' | 'aircraft' | 'availableFrom' | 'deadline' | 'pay' | 'notes' | 'distanceNm' | 'status' | 'lastSeen' | 'remindedAt' | 'completedAt' | 'completedBy' | 'completedVia' | 'divertVia'>>,
   ): void {
     const cols: Array<[string, SQLInputValue | undefined]> = [
       ['reminded_at', patch.remindedAt],
       ['completed_at', patch.completedAt],
       ['completed_by', patch.completedBy],
       ['completed_via', patch.completedVia],
+      ['divert_via', patch.divertVia],
       ['title', patch.title],
       ['aircraft', patch.aircraft],
       ['available_from', patch.availableFrom],
@@ -1874,6 +1888,18 @@ export class Store {
       panelId,
       dep,
       arr,
+      from,
+      to,
+    ).map(toFlownFlight);
+  }
+
+  /** One pilot's flights for the airline that landed between `from` and `to` (epoch ms), earliest first. */
+  listFshubFlightsBy(panelId: number, pilotId: number, from: number, to: number): FlownFlight[] {
+    return this.all(
+      `SELECT * FROM fshub_flights WHERE panel_id = ? AND pilot_id = ? AND arrived_at >= ? AND arrived_at <= ?
+       ORDER BY arrived_at, flight_id`,
+      panelId,
+      pilotId,
       from,
       to,
     ).map(toFlownFlight);

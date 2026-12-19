@@ -50,6 +50,8 @@ export interface SafetyView {
   shareTier2: number;
   /** Whether what a hard landing takes off a pilot's pay is written in the sheet's Safety Deductions column. */
   deductions: boolean;
+  /** Whether a hard landing at an airport a flight diverted to counts towards the pay (the cuts of all its landings are added up), or only the landing at the destination does. */
+  divertLandings: boolean;
   /** The limits an aircraft with none of its own is judged by. */
   defaults: SafetyLimits;
   /** How many aircraft types have limits of their own. */
@@ -91,6 +93,7 @@ export interface SafetyPatch {
   shareTier1?: number;
   shareTier2?: number;
   deductions?: boolean;
+  divertLandings?: boolean;
   /** The airline's default limits. */
   defaults?: SafetyLimits;
 }
@@ -150,6 +153,7 @@ export class AirlineSettings {
       shareTier1: panel.safetyShareTier1,
       shareTier2: panel.safetyShareTier2,
       deductions: panel.safetyDeductions,
+      divertLandings: panel.safetyDivertLandings,
       defaults: defaultLimits(panel),
       ownCount: this.deps.store.listSafetyLimits(panel.id).size,
     };
@@ -173,6 +177,7 @@ export class AirlineSettings {
     }
     if (patch.on !== undefined && typeof patch.on !== 'boolean') throw new SettingsError('Say whether safety pay is on or off.');
     if (patch.deductions !== undefined && typeof patch.deductions !== 'boolean') throw new SettingsError('Say whether deductions are written in the sheet.');
+    if (patch.divertLandings !== undefined && typeof patch.divertLandings !== 'boolean') throw new SettingsError('Say whether a landing at an airport a flight diverted to counts.');
     if (patch.defaults !== undefined) {
       const problem = checkLimits(patch.defaults);
       if (problem) throw new SettingsError(problem);
@@ -190,6 +195,7 @@ export class AirlineSettings {
       ...(patch.shareTier1 !== undefined ? { safetyShareTier1: patch.shareTier1 } : {}),
       ...(patch.shareTier2 !== undefined ? { safetyShareTier2: patch.shareTier2 } : {}),
       ...(patch.deductions !== undefined ? { safetyDeductions: patch.deductions } : {}),
+      ...(patch.divertLandings !== undefined ? { safetyDivertLandings: patch.divertLandings } : {}),
       ...(patch.defaults !== undefined ? { safetyWarnFpm: patch.defaults.warn, safetyTier1Fpm: patch.defaults.tier1, safetyTier2Fpm: patch.defaults.tier2 } : {}),
       // Turning it on starts from now (a flight that landed before is paid as it always was); turning it off clears it; already on, the day it started stays.
       ...(patch.on === true && panel.safetyPaySince === null ? { safetyPaySince: now() } : {}),

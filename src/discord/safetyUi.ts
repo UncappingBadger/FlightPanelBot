@@ -29,6 +29,8 @@ export interface LossArgs {
   share2?: number | null;
   /** `on` or `off`: whether what a hard landing takes off a pilot's pay is also written in the sheet's Safety Deductions column. Null or missing: unchanged. */
   deductions?: string | null;
+  /** `on` or `off`: whether a hard landing at an airport a flight diverted to counts towards the pay. Null or missing: unchanged. */
+  divertLandings?: string | null;
 }
 
 const money = (dollars: number): string => dollarsText(dollars * 100);
@@ -201,6 +203,9 @@ export function safetyStatus(panel: Panel, done = '', managers = 'your managers'
     panel.safetyDeductions
       ? "• **In the sheet.** What a hard landing takes off a pilot's pay (what the flight would have paid, less what it pays) is written in the sheet's **Safety Deductions** column, beside the Pilot Pay that `/setup profit` fills in. The sheet needs that column (I never add one), and its cell has to be empty; a flight whose pay is not cut writes nothing there. Flights filled in before you switched this on can be given theirs with `/setup profit action:deductions`."
       : "• **In the sheet.** What a hard landing takes off the pay is not written in the sheet. `/setup safety-pay deductions:on` writes it in a **Safety Deductions** column beside the Pilot Pay (add that heading to the sheet first).",
+    panel.safetyDivertLandings
+      ? "• **Diversions.** A flight that diverted and flew on is two or three flights in FsHub. When they join up from the scheduled departure to the scheduled destination I treat them as one flight, and **every hard landing of it counts**, the one at the airport it diverted to too. Each landing's cut is worked out on its own, and the cuts are added together and taken off once, when the flight has finished at its destination. `/setup safety-pay divert-landings:off` makes only the landing at the destination count."
+      : "• **Diversions.** Only the landing at a flight's scheduled destination counts. A hard landing at an airport it diverted to does not. `/setup safety-pay divert-landings:on` counts every landing of a diverted flight, with the cuts added together.",
     `• Pilots are sent the safety notice by DM (they can't switch it off). The light-hearted remark follows it for a landing of -600 fpm or harder (that line is the same for every aircraft), unless the pilot switched the remarks off.`,
     'Change what a pilot loses of the minimum with `/setup safety-pay minimum-loss:...` (both tiers) or `tier1-loss:...` and `tier2-loss:...`, and the share of the profit with `tier1-share:...` and `tier2-share:...` (each from 0 to 100). Turn it off with `/setup safety-pay mode:off`.',
   ].join('\n');
@@ -252,6 +257,17 @@ export function safetyPayCommand(ctx: BotContext, panelIn: Panel, mode: string |
         ? `Done: from now on \`/setup profit\` also writes what a hard landing takes off a pilot's pay in the sheet's Safety Deductions column${panel.safetyPaySince === null ? ' (once safety pay is on)' : ''}. `
         : 'Done: deductions are no longer written in the sheet. ';
     } else deductionsDone = want ? 'Deductions were already being written in the sheet. ' : 'Deductions were already not being written in the sheet. ';
+  }
+  // Whether a landing at an airport a flight diverted to counts is its own setting too: saved at once, whatever else is asked (also while safety pay is off).
+  if (loss.divertLandings === 'on' || loss.divertLandings === 'off') {
+    const want = loss.divertLandings === 'on';
+    if (want !== panel.safetyDivertLandings) {
+      ctx.store.updatePanel(panel.id, { safetyDivertLandings: want });
+      panel = fresh();
+      deductionsDone += want
+        ? `Done: a hard landing at an airport a flight diverted to now counts towards the pay: every landing of a diverted flight is judged, and the cuts are added together${panel.safetyPaySince === null ? ' (once safety pay is on)' : ''}. `
+        : `Done: only the landing at a flight's scheduled destination counts towards the pay now; a landing at an airport it diverted to does not${panel.safetyPaySince === null ? ' (once safety pay is on)' : ''}. `;
+    } else deductionsDone += want ? 'Landings at an airport a flight diverted to already counted. ' : 'Landings at an airport a flight diverted to already did not count. ';
   }
   const given = loss.both !== null || loss.tier1 !== null || loss.tier2 !== null;
   const t1 = loss.both ?? loss.tier1 ?? panel.safetyLossTier1;

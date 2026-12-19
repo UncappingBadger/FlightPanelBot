@@ -12,7 +12,7 @@ import type { FlownFlight, Holder, JobView, LegView, Panel } from '../db/store.j
 import type { AutoCompleted } from '../services/autoComplete.js';
 import { isAliasUse } from '../services/aircraftAliases.js';
 import type { FlightEta } from '../services/flightEtas.js';
-import { sameAircraft, type Confirmations } from '../services/flightMatch.js';
+import { divertedVia, flightIdsOf, sameAircraft, type Confirmations } from '../services/flightMatch.js';
 import { NOTICE_HINT } from '../services/notices.js';
 import { MAX_SEARCH_RESULTS, type SearchDay } from '../services/search.js';
 import type { Reminder } from '../services/reminders.js';
@@ -127,7 +127,9 @@ export function flightFacts(flight: FlownFlight, required: string | null): strin
   const warn = required && sameAircraft(required, flight.aircraftIcao) === false ? ` · ⚠️ scheduled ${plainText(truncate(required, 12))}` : '';
   // An alias FsHub accepts for the scheduled type is not a warning, but it is worth saying what it stood in for.
   const alias = required && flight.aircraftIcao && isAliasUse(required, flight.aircraftIcao) ? ` · counts as ${plainText(truncate(required, 12))}` : '';
-  return `${type}, landed ${ts(flight.arrivedAt, 't')}${how}${warn}${alias}`;
+  const via = divertedVia(flight);
+  const diverted = via.length > 0 ? ` · diverted via ${via.map((a) => plainText(truncate(a, 8))).join(', ')}` : '';
+  return `${type}, landed ${ts(flight.arrivedAt, 't')}${diverted}${how}${warn}${alias}`;
 }
 
 /** The DM telling a pilot that flights of theirs were completed from FsHub without them pressing Complete. */
@@ -340,6 +342,9 @@ export function searchEmbeds(panel: Panel, from: string[], to: string[], matches
   return [head, ...shown.map((v) => openCard(v, now, avatars))];
 }
 
+/** The airports a manager said a flight diverted to, as the card and the list say them: `RJTT, RJAA`. */
+const divertedText = (divertVia: string): string => divertVia.split(' ').filter(Boolean).map((a) => plainText(a.slice(0, 8))).join(', ');
+
 /**
  * A flight that has been completed, as a card: who flew it, and, where FsHub has been seen to confirm it, the aircraft it
  * recorded, when it landed, how it went against its schedule, and FsHub's own number for the flight as a link.
@@ -356,6 +361,7 @@ export function completedCard(view: JobView, confirmed?: Map<number, FlownFlight
   if (single?.aircraftName) lines.push(`*${plainText(truncate(single.aircraftName, 40))}*`);
   if (single && job.aircraft && sameAircraft(job.aircraft, single.aircraftIcao) === false) lines.push(`⚠️ scheduled ${plainText(truncate(job.aircraft, 12))}`);
   if (single && job.aircraft && single.aircraftIcao && isAliasUse(job.aircraft, single.aircraftIcao)) lines.push(`🔁 counts as ${plainText(truncate(job.aircraft, 12))} (a FsHub alias)`);
+  if (job.divertVia) lines.push(`✈️ diverted via ${divertedText(job.divertVia)}${job.completedVia === 'manager' ? ' · completed by a manager' : ''}`);
   const e = new EmbedBuilder().setColor(COLORS.success).setTitle(title).setDescription(lines.join('\n'));
 
   const fields: APIEmbedField[] = [];
@@ -363,8 +369,9 @@ export function completedCard(view: JobView, confirmed?: Map<number, FlownFlight
   if (who) fields.push(box('FLOWN BY', truncate(who, 300)));
   if (single) fields.push(box('LANDED', ts(single.arrivedAt, 't')));
   if (flights.length > 0) {
-    const links = flights.map((f) => fshubFlightLink(f.flightId, single ? `flight #${f.flightId}` : `#${f.flightId}`)).filter(Boolean);
-    const text = single ? links.join('') : `${flights.length} of ${legs.length} legs\n${links.join(', ')}`;
+    const ids = flights.flatMap(flightIdsOf);
+    const links = ids.map((id) => fshubFlightLink(id, single && ids.length === 1 ? `flight #${id}` : `#${id}`)).filter(Boolean);
+    const text = single ? links.join(', ') : `${flights.length} of ${legs.length} legs\n${links.join(', ')}`;
     if (text) fields.push(box('FSHUB', text));
   }
   return e.addFields(fields);
@@ -496,12 +503,13 @@ export function completedLine(view: JobView, confirmed?: Map<number, FlownFlight
   const flights = confirmed ? [...confirmed.entries()].sort((a, b) => a[0] - b[0]).map(([, f]) => f) : [];
   const single = legs.length === 1 ? flights[0] : undefined;
   const who = flownBy(view);
-  const links = flights.map((f) => fshubFlightLink(f.flightId)).filter(Boolean);
+  const links = flights.flatMap(flightIdsOf).map((id) => fshubFlightLink(id)).filter(Boolean);
   return truncate(
     [
       `✅ **${job.code}** · ${routeText(legs)}${legs.length > 1 ? ` (${legs.length} legs)` : ''}`,
       who ? `flown by ${who}` : '',
       single ? flightFacts(single, job.aircraft) : '',
+      job.divertVia ? `✈️ diverted via ${divertedText(job.divertVia)}${job.completedVia === 'manager' ? ' (completed by a manager)' : ''}` : '',
       links.length > 0 ? `FsHub ${links.join(', ')}` : '',
     ]
       .filter(Boolean)

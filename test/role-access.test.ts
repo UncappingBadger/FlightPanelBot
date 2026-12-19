@@ -12,6 +12,7 @@ import { RoleConsole } from '../src/discord/roleConsole.js';
 import { mayDo } from '../src/discord/roleAccess.js';
 import { FerryService, type FerrySheetWriter } from '../src/services/ferry.js';
 import { ALL_TASKS, TASKS, type TaskId } from '../src/services/roleTasks.js';
+import { WriteBackError, type SheetWriteBack } from '../src/services/writeback.js';
 import { CHANNEL, GUILD, HOUR, makeHarness, sj, T0, type Harness } from './helpers.js';
 import { FakeChannel, FakeUser, makeDiscordHarness, settle, type DiscordHarness } from './discord-helpers.js';
 
@@ -87,9 +88,9 @@ describe('who may do what', () => {
     assert.deepEqual(h.store.getRoleAccess(role.id)!.panelIds, []);
   });
 
-  it('has 24 tasks, two of which (receiving reports, and being told of a flight a pilot gave up) are not something chosen from a menu', () => {
-    assert.equal(TASKS.length, 24);
-    assert.deepEqual(TASKS.filter((t) => !t.menu).map((t) => t.id), ['reports', 'cover']);
+  it('has 26 tasks, three of which (receiving reports, being told of a flight a pilot gave up, and being told an aircraft needs servicing) are not something chosen from a menu', () => {
+    assert.equal(TASKS.length, 26);
+    assert.deepEqual(TASKS.filter((t) => !t.menu).map((t) => t.id), ['reports', 'cover', 'service']);
   });
 });
 
@@ -131,7 +132,7 @@ describe('the settings page and the posted menu', () => {
     const view = await console_.view(GUILD);
     assert.deepEqual(view.entries.map((e) => [e.name, e.owner, e.id]), [['Server owner and admins', true, null]]);
     assert.deepEqual(view.roles, [{ id: ROLE, name: 'Dispatcher' }], 'not @everyone, not a bot role');
-    assert.equal(view.tasks.length, 24);
+    assert.equal(view.tasks.length, 26);
     assert.deepEqual(view.airlines, [{ id: h.panel.id, name: 'Test Air' }]);
   });
 
@@ -198,7 +199,7 @@ describe('the settings page and the posted menu', () => {
   it('needs only a channel for the owner and admins, and gives them every task', async () => {
     const saved = await save({ roleId: null, panelIds: [], tasks: [] });
     assert.equal(saved.entry.owner, true);
-    assert.equal(optionsOf(chan()).length, 22);
+    assert.equal(optionsOf(chan()).length, 23);
     assert.match(chan().live[0]!.payload.content, /the server owner and admins · every airline/);
   });
 
@@ -251,6 +252,7 @@ describe('the task screens', () => {
       user: o.user ?? manager,
       guild: guild(),
       guildId: GUILD,
+      client: d.client,
       member: { roles: o.roles ?? [ROLE] },
       memberPermissions: { has: () => o.admin === true },
       deferred: false,
@@ -486,6 +488,155 @@ describe('the task screens', () => {
     assert.equal(h.jobs.open(pid())[0]!.legs[0]!.holder, null);
   });
 
+  describe('completing a flight as a diversion', () => {
+    const flightKey = 'dv';
+    const airports = (s: Screen) => parts(s.components).find((c) => c.placeholder === 'Choose the flight');
+    const holdFlight = (over: Parameters<typeof sj>[2] = {}, chain = 'KORD-VHHH') => {
+      h.jobs.sync(pid(), [sj(flightKey, chain, { availableFrom: T0 - HOUR, deadline: T0 + 12 * HOUR, aircraft: 'A359', ...over })]);
+      const id = h.store.listJobs(pid()).find((j) => j.sourceKey === flightKey)!.id;
+      h.jobs.reserve(id, chain.split('-').slice(1).map((_, n) => n + 1), { discordId: PILOT, username: 'alex' });
+      return id;
+    };
+    /** Choose the flight, give the airport, and come back with the "Check before applying" screen. */
+    const toCheck = async (id: number, text: string) => {
+      const picked = await component(idOf(await choose('divert'), 'Choose the flight'), 'string', [String(id)]);
+      assert.equal(picked.modals.length, 1, picked.content);
+      return submit(picked.modals[0].custom_id, { text: { airports: text } });
+    };
+
+    it('lists the flights one pilot holds that have started, and not an open one, a shared one or one that has not started', async () => {
+      assert.match((await choose('divert')).content, /No flight is waiting to be completed/);
+      const mine = holdFlight();
+      h.jobs.sync(pid(), [sj(flightKey, 'KORD-VHHH', { availableFrom: T0 - HOUR, deadline: T0 + 12 * HOUR }), sj('open', 'EGLL-EGKK', { deadline: T0 + 12 * HOUR }), sj('later', 'EGLL-EGKK', { availableFrom: T0 + 5 * HOUR, deadline: T0 + 12 * HOUR }), sj('two', 'EGLL-EGKK-EGCC', { deadline: T0 + 12 * HOUR })]);
+      const later = h.store.listJobs(pid()).find((j) => j.sourceKey === 'later')!.id;
+      h.jobs.reserve(later, [1], { discordId: PILOT, username: 'alex' });
+      const two = h.store.listJobs(pid()).find((j) => j.sourceKey === 'two')!.id;
+      h.jobs.reserve(two, [1], { discordId: PILOT, username: 'alex' });
+      h.jobs.reserve(two, [2], { discordId: MANAGER, username: 'morgan' });
+      const s = await choose('divert');
+      clean(s, 'divert');
+      assert.deepEqual(airports(s).options.map((o: any) => o.value), [String(mine)], 'only the flight one pilot holds in full, and that has started');
+      assert.match(airports(s).options[0].label, /KORD → VHHH · alex/);
+    });
+
+    it('shows what it will do, and does nothing until Apply', async () => {
+      const id = holdFlight();
+      const check = await toCheck(id, 'rjtt');
+      assert.match(check.content, new RegExp(`Check before applying[^]*Complete \\*\\*[A-Z0-9-]+\\*\\* \\(KORD → VHHH\\) for <@${PILOT}> as a flight that diverted via \\*\\*RJTT\\*\\*`));
+      assert.match(check.content, /nothing is checked against FsHub/);
+      assert.equal(h.store.getJob(id)!.completedAt, null);
+      assert.equal(pilot.dms.length, 0);
+    });
+
+    it('completes it for the pilot, keeps where it diverted, pins it, and tells the pilot', async () => {
+      const id = holdFlight();
+      const check = await toCheck(id, 'RJTT');
+      const done = await click(check, 'Complete it');
+      clean(done, 'divert');
+      assert.match(done.content, new RegExp(`✅ \\*\\*[A-Z0-9-]+\\*\\* \\(KORD → VHHH\\) is completed for <@${PILOT}> as a flight that diverted via \\*\\*RJTT\\*\\*`));
+      assert.match(done.content, /They have been told in a private message/);
+      const j = h.store.getJob(id)!;
+      assert.deepEqual([j.status, j.completedBy, j.completedVia, j.divertVia], ['expired', PILOT, 'manager', 'RJTT']);
+      assert.ok(j.completedAt !== null);
+      assert.equal(h.store.listFshubUsed(pid()).size, 0, 'no FsHub flight is used up by it');
+      assert.match(pilot.lastText, new RegExp(`A manager \\(<@${MANAGER}>\\) marked your flight \\*\\*${j.code}\\*\\* \\(KORD → VHHH\\)[^]*diverted via \\*\\*RJTT\\*\\*`));
+      // Done: it leaves the list, and pressing Apply again changes nothing.
+      assert.match((await choose('divert')).content, /No flight is waiting to be completed/);
+      assert.match((await click(check, 'Complete it')).content, /already done|expired|no longer open/);
+      assert.equal(pilot.dms.length, 1, 'the pilot is told once');
+    });
+
+    it('stays completed when the sheet is never ticked, which is what a pilot\'s own completion does not', async () => {
+      const id = holdFlight();
+      await click(await toCheck(id, 'RJTT'), 'Complete it');
+      h.clock.advance(3 * HOUR);
+      h.jobs.sync(pid(), [sj(flightKey, 'KORD-VHHH', { availableFrom: T0 - HOUR, deadline: T0 + 12 * HOUR, aircraft: 'A359', completed: false })]);
+      const j = h.store.getJob(id)!;
+      assert.deepEqual([j.status, j.completedVia, j.divertVia], ['expired', 'manager', 'RJTT'], 'the sheet that still shows the box empty does not undo it');
+    });
+
+    it('keeps where it diverted when the sheet then shows the flight ticked, or says nothing about completion', async () => {
+      const id = holdFlight();
+      await click(await toCheck(id, 'RJTT'), 'Complete it');
+      h.jobs.sync(pid(), [sj(flightKey, 'KORD-VHHH', { availableFrom: T0 - HOUR, deadline: T0 + 12 * HOUR, aircraft: 'A359', completed: true })]);
+      assert.deepEqual([h.store.getJob(id)!.completedVia, h.store.getJob(id)!.divertVia], ['manager', 'RJTT']);
+      h.jobs.sync(pid(), [sj(flightKey, 'KORD-VHHH', { availableFrom: T0 - HOUR, deadline: T0 + 12 * HOUR, aircraft: 'A359' })]);
+      assert.equal(h.store.getJob(id)!.divertVia, 'RJTT');
+    });
+
+    it('takes two airports, and refuses anything else, in words', async () => {
+      const id = holdFlight();
+      const two = await toCheck(id, 'rjtt, RJAA');
+      assert.match(two.content, /diverted via \*\*RJTT, RJAA\*\*/);
+      for (const [text, words] of [
+        ['', /Say which airport it diverted to/],
+        ['Tokyo', /“TOKYO” isn't an airport code/],
+        ['RJTT RJAA PANC', /at most 2 airports/],
+        ['VHHH', /VHHH is where the flight was to end/],
+      ] as const) {
+        const refused = await toCheck(id, text);
+        assert.match(refused.content, words, text);
+        assert.equal(h.store.getJob(id)!.completedAt, null);
+      }
+    });
+
+    it('ticks the airline\'s sheet first for a one-leg flight, and does not complete a flight the sheet refuses', async () => {
+      const id = holdFlight();
+      const ticked: unknown[][] = [];
+      let refuse = true;
+      d.ctx.writeback = {
+        enabledFor: () => true,
+        complete: async (...a: unknown[]) => {
+          if (refuse) throw new WriteBackError('CONFLICT', 'The sheet names **Someone Else** for that flight, so I haven\'t ticked it.', 'Someone Else');
+          ticked.push(a);
+        },
+      } as unknown as SheetWriteBack;
+      const check = await toCheck(id, 'RJTT');
+      const refused = await click(check, 'Complete it');
+      assert.match(refused.content, /⚠️ \*\*[A-Z0-9-]+\*\* isn't completed: The sheet names \*\*Someone Else\*\*/);
+      assert.deepEqual([h.store.getJob(id)!.completedAt, pilot.dms.length], [null, 0], 'nothing changed and nobody was told');
+      refuse = false;
+      const done = await click(await toCheck(id, 'RJTT'), 'Complete it');
+      assert.match(done.content, /It is ticked in the airline's sheet too/);
+      assert.equal(ticked.length, 1);
+      assert.equal(ticked[0]![1], h.store.getJob(id)!.sourceKey);
+      assert.equal(h.store.getJob(id)!.completedVia, 'manager');
+    });
+
+    it('completes a flight with several legs in the panel only, and says the sheet was not ticked', async () => {
+      const id = holdFlight({}, 'KORD-PANC-VHHH');
+      const ticked: unknown[] = [];
+      d.ctx.writeback = { enabledFor: () => true, complete: async () => void ticked.push(1) } as unknown as SheetWriteBack;
+      const done = await click(await toCheck(id, 'RJTT'), 'Complete it');
+      assert.match(done.content, /✅/);
+      assert.equal(ticked.length, 0, 'a sheet row is one leg');
+      assert.equal(h.store.getJob(id)!.completedVia, 'manager');
+    });
+
+    it('says so when the pilot cannot be sent a private message, and still completes it', async () => {
+      const id = holdFlight();
+      pilot.failDms = true;
+      const done = await click(await toCheck(id, 'RJTT'), 'Complete it');
+      assert.match(done.content, /✅[^]*I couldn't send them a private message, so they haven't been told/);
+      assert.equal(h.store.getJob(id)!.completedVia, 'manager');
+    });
+
+    it('refuses a flight that was released or completed since the list was drawn', async () => {
+      const id = holdFlight();
+      const check = await toCheck(id, 'RJTT');
+      h.jobs.adminRelease(panel(), h.store.getJob(id)!.code);
+      const done = await click(check, 'Complete it');
+      assert.match(done.content, /⚠️ That flight is no longer one that can be completed this way, so nothing was changed\./);
+      assert.equal(h.store.getJob(id)!.completedAt, null);
+    });
+
+    it('is only for those who have the task ticked', async () => {
+      holdFlight();
+      tick(['refresh']);
+      assert.match((await choose('divert')).content, /That task is not on this menu any more/);
+    });
+  });
+
   it('takes a ferry flight off too, after showing whose it is, and tells the pilot', async () => {
     const ferry = h.store.createFerry({ panelId: pid(), discordId: PILOT, username: 'alex', fshubId: 1001, pilotName: 'Alex', dep: 'EGLL', arr: 'LSZH', aircraft: 'A320', tail: 'G-AAAA', serial: 11, requestedAt: h.clock.now });
     const cleared: unknown[] = [];
@@ -699,6 +850,19 @@ describe('the task screens', () => {
     const added = await submit(await open(fleet, 'Add another type'), { text: { code: 'a320', warn: '300', tier1: '450', tier2: '550' } });
     await click(added, 'Apply');
     assert.deepEqual(h.store.listSafetyLimits(pid()).get('A320'), { warn: 300, tier1: 450, tier2: 550 });
+  });
+
+  it('turns the counting of a hard landing at an airport a flight diverted to off and on', async () => {
+    const s = await choose('safety');
+    assert.match(s.content, /A hard landing at an airport a flight diverted to counts: \*\*Yes\*\*/);
+    const ask = await click(s, 'Ignore diversion landings');
+    assert.match(ask.content, /Only the landing at the flight.s destination would count/);
+    clean(await click(ask, 'Apply'), 'diversions off');
+    assert.equal(panel().safetyDivertLandings, false);
+    const again = await choose('safety');
+    assert.match(again.content, /counts: \*\*No, only the landing at the destination\*\*/);
+    await click(await click(again, 'Count diversion landings'), 'Apply');
+    assert.equal(panel().safetyDivertLandings, true);
   });
 
   it('shows a profit check refusal in plain words', async () => {

@@ -1,28 +1,16 @@
 import type { Panel, Store } from '../db/store.js';
 import type { Logger } from '../util/log.js';
 import { noPings } from './ui.js';
-import { rolesFor } from './roleAccess.js';
+import { taskChannels } from './taskChannels.js';
 import { actionNotice } from './acknowledge.js';
 import type { NoticeClient } from './payrollUi.js';
 
 /** What is added when the notice goes to the server's owner in a direct message, because no channel is set up for it. */
 const OWNER_HINT = "\n_You are sent this because no channel is set up for it. On the settings page, under **Who can do what**, give the owner and admins entry a channel, or tick **Be told when a pilot gives up a flight** for a role._";
 
-/**
- * The channels set up to be told when a pilot gives up one of this airline's flights, with the roles to ping in each: the channel of every role
- * ticked for it on this airline, or, where no role is, the channel of the server's owner and admins (which covers every task).
- */
+/** The channels set up to be told when a pilot gives up one of this airline's flights, with the roles to ping in each. */
 export function coverChannels(store: Store, panel: Panel): Map<string, string[]> {
-  const channels = new Map<string, string[]>();
-  for (const a of store.listRoleAccess(panel.guildId)) {
-    if (!a.channelId || !a.tasks.includes('cover') || !a.panelIds.includes(panel.id)) continue;
-    const roles = channels.get(a.channelId) ?? [];
-    if (a.roleId !== null) roles.push(a.roleId);
-    channels.set(a.channelId, roles);
-  }
-  // Where a role is asked, the owner's own channel is not asked as well.
-  if (rolesFor(store, panel.guildId, 'cover', panel.id).length > 0) for (const [id, roles] of channels) if (roles.length === 0) channels.delete(id);
-  return channels;
+  return taskChannels(store, panel, 'cover');
 }
 
 /**

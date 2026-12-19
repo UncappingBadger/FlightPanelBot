@@ -99,6 +99,7 @@ describe('the airline settings', () => {
         shareTier1: 8,
         shareTier2: 5,
         deductions: false,
+        divertLandings: true,
         defaults: { warn: 375, tier1: 400, tier2: 600 },
         ownCount: 1,
       });
@@ -147,6 +148,15 @@ describe('the airline settings', () => {
       assert.deepEqual([again.shareTier1, again.shareTier2, again.lossTier1, again.lossTier2, again.deductions, again.defaults], [10, 0, 20, 100, true, { warn: 450, tier1: 550, tier2: 650 }]);
     });
 
+    it('counts a hard landing at an airport a flight diverted to unless the owner says not to, and changes nothing else', () => {
+      assert.equal(panel().safetyDivertLandings, true, 'a new airline counts every landing');
+      const off = make().setSafety(pid(), { divertLandings: false });
+      assert.deepEqual([off.divertLandings, panel().safetyDivertLandings, off.on, off.deductions], [false, false, false, false]);
+      assert.equal(make().setSafety(pid(), { shareTier1: 9 }).divertLandings, false, 'a change to something else leaves it off');
+      assert.equal(make().setSafety(pid(), { divertLandings: true }).divertLandings, true);
+      assert.equal(make().safety(pid()).divertLandings, true);
+    });
+
     it('leaves the limits of aircraft that have their own alone when the default changes', () => {
       h.store.setSafetyLimits(pid(), 'A320', { warn: 350, tier1: 450, tier2: 550 }, NOW);
       make().setSafety(pid(), { defaults: { warn: 450, tier1: 550, tier2: 650 } });
@@ -162,6 +172,7 @@ describe('the airline settings', () => {
       refused(() => make().setSafety(pid(), { shareTier1: 10, defaults: { warn: 300, tier1: 400, tier2: 9000 } }), /whole number of feet per minute from 1 to 2,500/);
       refused(() => make().setSafety(pid(), { on: 'yes' as unknown as boolean }), /on or off/);
       refused(() => make().setSafety(pid(), { deductions: 1 as unknown as boolean }), /deductions/);
+      refused(() => make().setSafety(pid(), { divertLandings: 'no' as unknown as boolean }), /airport a flight diverted to/);
       assert.equal(JSON.stringify(panel()), before);
     });
 
@@ -398,6 +409,18 @@ describe('the airline settings on the setup page', () => {
       assert.deepEqual([r.body.on, r.body.since, r.body.shareTier1, r.body.shareTier2, r.body.lossTier1, r.body.lossTier2, r.body.deductions, r.body.defaults], [true, NOW, 10, 6, 10, 40, true, { warn: 450, tier1: 550, tier2: 650 }]);
       const p = h.store.getPanel(pid())!;
       assert.deepEqual([p.safetyPaySince, p.safetyShareTier1, p.safetyLossTier2, p.safetyDeductions, p.safetyTier2Fpm], [NOW, 10, 40, true, 650]);
+    });
+
+    it('saves whether a hard landing at an airport a flight diverted to counts, and answers with it', async () => {
+      const off = await post('/api/airline/safety', { panel: pid(), divertLandings: false });
+      assert.equal(off.status, 200);
+      assert.deepEqual([off.body.divertLandings, h.store.getPanel(pid())!.safetyDivertLandings], [false, false]);
+      const on = await post('/api/airline/safety', { panel: pid(), divertLandings: true });
+      assert.deepEqual([on.body.divertLandings, h.store.getPanel(pid())!.safetyDivertLandings], [true, true]);
+      const bad = await post('/api/airline/safety', { panel: pid(), divertLandings: 'yes' });
+      assert.equal(bad.status, 400);
+      assert.match(bad.body.error, /airport a flight diverted to/);
+      assert.equal(h.store.getPanel(pid())!.safetyDivertLandings, true, 'a refused one changes nothing');
     });
 
     it('says what is wrong, in words, and saves nothing, when a setting is refused', async () => {

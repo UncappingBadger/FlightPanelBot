@@ -429,8 +429,8 @@ The **Who can do what** section of the settings page lets the people you choose 
 - Ticks are read again on every press, so unticking a box takes effect on screens already open. A screen left alone for 30 minutes expires.
 - **Server owner and admins** is a built-in entry: they may always do everything, and choosing a channel for the entry gives them a menu with every task.
 - The tasks: **Pay** (pay pilots; add profit and pay to the sheet; change how pay works; change hard landing pay cuts; receive hard landing reports), **Flights** (update
-  the flight list now; remove a pilot from a flight; upload a flight list; change the Google Sheet connection; turn automatic flight numbers on or off; manage ferry flights; and
-  **be told when a pilot gives up a flight**, which is something the role is sent in its channel rather than a choice in its menu), **Flight panels**
+  the flight list now; remove a pilot from a flight; complete a flight that diverted; upload a flight list; change the Google Sheet connection; turn automatic flight numbers on or off; manage ferry flights; and
+  **be told when a pilot gives up a flight** and **be told when an aircraft needs servicing**, which are things the role is sent in its channel rather than choices in its menu), **Flight panels**
   (add or move; delete; change how the panel looks; choose who can reserve), **Pilots** (correct a FsHub ID; the FsHub connection; live tracking; late departure
   warnings; daily reminders) and **Server boards** (market prices; airport weather; hubs). Adding a panel, correcting a FsHub ID and the three boards apply to the whole server.
   A panel that a role adds joins that role's airlines.
@@ -441,9 +441,10 @@ The **Who can do what** section of the settings page lets the people you choose 
   - **News** (a pilot signing up for a ferry flight, giving one back or cancelling it) is **deleted 24 hours after it was posted**; one that came due while the bot was off
     goes when it starts. A **ferry flight waiting to be approved** stays until somebody approves or denies it (or it is cancelled), because its buttons are the only way to
     approve it; after that it goes once it is 24 hours old.
-  - **Something for a manager to do** (a pilot giving up a flight; a pay list, or one that could not be made; pilot details or a pay account to check; a ferry flight to put
+  - **Something for a manager to do** (a pilot giving up a flight; an aircraft that needs servicing; a pay list, or one that could not be made; pilot details or a pay account to check; a ferry flight to put
     right by hand) **stays until somebody presses Acknowledge** on it, which removes it. The server owner and admins can press it, and so can a role ticked for what it is
-    about (*Be told when a pilot gives up a flight*, *Pay pilots* or *Manage ferry flights*) on that airline.
+    about (*Be told when a pilot gives up a flight*, *Be told when an aircraft needs servicing*, *Pay pilots* or *Manage ferry flights*) on that airline. (A servicing notice also goes by itself
+    once the aircraft has been serviced, or when a worse one replaces it: see *Aircraft that need servicing*.)
   - Notices sent in a direct message are not deleted, and neither is anything posted before this was added: delete those by hand.
 - **Who acknowledged what** is written to `acknowledgements.log`, beside the bot's log (`%APPDATA%\FlightPanelBot\logs`): when it was pressed, who pressed it (name and
   Discord ID), the airline, when the notice was posted and what it said. Times are UTC. Each line is **kept for two months** (62 days) and then deleted. If the line cannot
@@ -471,7 +472,7 @@ FsHub ID*, write roles keep *add profit and pay* and *pay pilots*, and both keep
 | **Days shown** tab | Choose how many days ahead the panel lists flights, from **1 to 7** (a new panel shows 7). The panel lists the flights that are open now or start within that many days; later ones are counted in a line at the end and appear once they come within the period. A flight that is left off can't be reserved until it comes within the period, not even by typing its ID. With no `days` it shows the current setting and how many flights are left off. the **All panels** tab shows it too. |
 | **Departure warning** tab | Warn the pilot of a flight, and its backup, by private message shortly before the **latest take-off that still lands inside the flight's window** (see *Late-departure warnings* below). `minutes` (5 to 180, default **30**) is how long before; `mode:off` switches it off and `mode:on` back on. With no options it shows the setting. |
 | **Live tracking** tab | Follow your pilots' flights **live** with FsHub's public live feed: a late-departure warning skips a pilot already in the air, and a flight is looked for in FsHub's own record the minute its pilot lands (and completed only when FsHub shows it flown). On by default; `mode:off` switches it off, `mode:on` back on. With no options it shows the setting. See *Live tracking* below. |
-| **Landing safety** tab | Link the **pilot's pay to landing safety** (see *Landing safety and pay* below): a landing past an aircraft's **Tier 1** limit pays the pilot only the airline's **Tier 1 share** of the flight's profit (8% to start with), and one past its **Tier 2** limit the **Tier 2 share** (5%), and a pilot is sent a warning from the **warning** limit. The tab has its own page: a checkbox to turn it on, the default limits, the two shares (0 to 100), what a pilot loses of the minimum pay after each tier (0 to 100), the sheet deductions, and a table of the airline's aircraft with limits for each type. It has two buttons, one for the settings above the table and one for the aircraft. |
+| **Landing safety** tab | Link the **pilot's pay to landing safety** (see *Landing safety and pay* below): a landing past an aircraft's **Tier 1** limit pays the pilot only the airline's **Tier 1 share** of the flight's profit (8% to start with), and one past its **Tier 2** limit the **Tier 2 share** (5%), and a pilot is sent a warning from the **warning** limit. The tab has its own page: a checkbox to turn it on, the default limits, the two shares (0 to 100), what a pilot loses of the minimum pay after each tier (0 to 100), the sheet deductions, whether a hard landing at an airport a flight **diverted to** counts (see *Landing safety and pay*), and a table of the airline's aircraft with limits for each type. It has two buttons, one for the settings above the table and one for the aircraft. |
 | **Flight numbers** tab | Take **Aeroconomy's own flight numbers** as the flights' IDs, for a flight whose sheet row has none (read from Aeroconomy's public contracts, no account or token). The panel must be linked to its airline's FsHub roster (the **FsHub roster** tab). Off by default, because it changes the IDs people know; `mode:on` turns it on and `mode:off` off. With no options it shows the setting and how many open flights have a number. Where the bot writes to the sheet and the sheet has a *Flight Number* column, it also writes each flight's number into the column's empty cells. |
 | **Profit and pay** tab | Compare what Aeroconomy says each flight **made** (its aircraft logbooks) with the sheet's **Profit Made** column. By default it only **reports** (what agrees, what differs, what is blank) and changes nothing. `action:fill` shows the blank cells it would fill in and writes them only after someone presses **Write** on that preview. `action:deductions` does the same for the **Safety Deductions** missing from flights already filled in (see *Landing safety and pay*). From this tab a preview with **Write** goes to your Discord direct messages. Roles ticked to *add profit and pay* do it from their task menu. Needs the bot's FsHub token, the panel linked to FsHub, and (to write) write-back on. |
 | **Layout** tab | Choose how the panel looks: `cards` (a card for each flight, the **default**) or `grid` (a button for each flight, with Collapse and Expand buttons; much less scrolling), and, for the grid, whether its short dates are `dmy` (day first, 16/11/26, the default) or `mdy` (month first, 11/16/26). The panel is redrawn at once. With no options it shows the setting. See *The grid layout* below. |
@@ -551,6 +552,28 @@ Things this deliberately does and doesn't do:
   same route never completes it. The flight then becomes the pilot's reservation, is ticked in the sheet under the
   sheet's own spelling of the name where write-back is on, and the reply says it took the name in the sheet to be them.
   A pilot with nothing to complete is told to DM `name <your name as the sheet has it>`.
+- **A flight that diverted is completed when its FsHub flights join up.** FsHub records a diversion as two flights (or three): the pilot lands at another airport, and later
+  flies on. A flight that no single FsHub flight covers is completed by the pilot's own flights **when they join up from the scheduled departure to the scheduled destination**: the first
+  leaves the departure airport, each next one leaves the airport the one before landed at, and the last lands at the destination. KORD to VHHH, diverted to RJTT, is KORD to RJTT and RJTT to VHHH.
+  Everything else is as strict as for any flight, with these conditions on the joining:
+  - the pilot's FsHub ID must be known (the pilot who holds the flight, the pilot the sheet names for it, or its backup): the bot never joins flights up by a callsign or a name;
+  - **at most three flights**, all in the **same type of aircraft** (a flight FsHub gave no type for is not held against it), and no airport more than once (a flight that ends where it began is not a diversion);
+  - each flight takes off after the one before it landed (a few minutes' difference between the clocks is allowed), and each lands **within 72 hours** of the one before it;
+  - **the last landing has to be inside the flight's window**, as for any flight;
+  - **a flight that really was flown comes first.** One FsHub flight that went the whole way, or flights another scheduled flight on the panel has already used (KORD to RJTT may be a flight of its own),
+    are matched first, and a diversion only uses flights nothing else has used. A landing still counts for one flight only: every FsHub flight of a diversion is noted as used by it.
+  A flight with several legs is looked at leg by leg, so any one leg may be the diverted one. The pilot's message and the completed card say **diverted via RJTT** and link every FsHub flight.
+  Not covered by the automatic rule: a **ferry flight** that diverted (a ferry needs one flight over its route, see *Ferry flights*). For anything else the rule does not join up (a flight FsHub never recorded,
+  landings more than 72 hours apart, another type of aircraft), a manager completes the flight by hand: see the next point.
+- **A manager can complete a flight as a diversion by hand.** The task **Complete a flight that diverted** (*Flights* group of *Who can do what*) lists the flights **one pilot holds on every leg**, that have started and are
+  not completed (an open flight, one with several pilots, one that has not started, or one only the airline's sheet names a pilot for is not listed: the pilot has to reserve it first). The manager chooses the flight, types the
+  **airport it diverted to** (one or two four-letter ICAO codes, such as `RJTT`; not the airport the flight was to end at), checks the screen and presses **Complete it**.
+  - **The manager's word is taken for it: nothing is checked against FsHub**, and no FsHub flight is noted as used. The pilot has to hold the flight, and it has to be open or no more than two days past its deadline, as for a pilot completing it.
+  - **The sheet** is ticked first, as for any completion, where the bot writes to it and the flight has one leg (a sheet row is one leg). If the sheet refuses (it names somebody else, the flight is cancelled) nothing is completed and the manager is told why.
+    A flight with several legs is completed on the panel only, and the manager is told the sheet was not ticked.
+  - **It stays completed** even if the airline's sheet is never ticked. (A completion a pilot only claims is given back after a few minutes if the sheet does not show it; this one is kept, as a completion FsHub confirmed is.)
+  - **The pilot is always sent a private message** saying a manager completed it and where it diverted, and cannot switch it off. The completed card and the list of completed flights say **diverted via RJTT · completed by a manager**.
+  - The profit side needs nothing more: the profit report still pairs a diverted flight's logbook flights with its sheet row and pays the manifest's payout (see *Profit and loss from Aeroconomy*).
 - **A pilot whose FsHub ID the bot doesn't know** is asked to DM `fshub <your ID>` first. An ID someone *typed* is only
   their word: if the airline's FsHub roster says that pilot is a different Discord account, the bot refuses to
   complete flights for it. An ID from the roster, or a typed one the roster doesn't contradict, is accepted.
@@ -1171,6 +1194,16 @@ host (on the settings page) or a role ticked to *add profit and pay* asks. (The 
   several legs is never matched. If the only flight that fits was flown by **another pilot the sheet names**, the row is left alone and the report says so. If
   the logbook's pilot name merely differs from the sheet's (and is nobody else in it), the row is offered but **marked**, with both names, so check it before
   pressing *Write*.
+- **A flight that diverted.** Aeroconomy writes a diversion in the logbook as two (or three) separate flights, one to the airport the aircraft diverted to and one from there on, so no
+  single logbook flight fits the row. A row for a flight between two airports that no one logbook flight fits is matched with the flights that **join up** from its departure to its
+  destination: **the same callsign, the same pilot** (the same Aeroconomy pilot ID, or else the same name), each leaving where the one before landed, **at most three**, none already
+  taken by another row, **every one flown by the pilot the sheet names** for the row, and the last landing inside the row's day as above. A row whose Pilot cell is empty is not guessed at.
+  If more than one set of flights could be it, the row is left alone and the report says it was ambiguous, as for any flight.
+  - **Profit Made is the manifest's payout**, not what the legs made or lost added up: the **payment** the logbook records for the flights is the profit written for the row, rounded up to the next whole dollar like any other,
+    and what the diversion cost (the extra fuel, the landing fees) is **not** taken off. The airline's usual pay rule is then applied to that figure: **15% of it, and never less than the $2,000 minimum** (both the airline's own settings),
+    cut for hard landings as described under *Landing safety and pay*. A diverted flight is always paid by that rule, never by distance as a flight that lost money is.
+  - **No payout, nothing is written.** If no flight of the diversion carries a payment, the Profit Made and Pilot Pay cells are left empty for a manager, and the report says how many diverted flights it left alone because the logbook shows no manifest payout.
+  - The report and the preview mark such a row **✈️ diverted via RJTT** and say it is the manifest's payout. A Profit Made that is already in the sheet is compared with the payout, and a difference is reported as for any flight.
 - **How far back it can see.** Aeroconomy gives only the **newest 100 entries of each aircraft's logbook** (no paging), so a completed flight older than that
   shows as one the bot found no logbook flight for, and the report says so when there are any. The sheet side has no such limit: *Write* finds a row
   wherever it is in the sheet, however long ago it was flown, and a number or date that only looks like an amount (`2026-11-20`, `0-0`, `8,131-`) is
@@ -1194,6 +1227,32 @@ host (on the settings page) or a role ticked to *add profit and pay* asks. (The 
   each blank-pay flight that lost money (and, with the **Landing safety** tab on, for each flight whose pay is to be written, to read its landing rate; at most 25 a run in all), and, the first time only, about 5 more to find the airline's business (at most about 20, when it has to look
   through several contracts). The token is only ever sent to Aeroconomy and FsHub, only in plain read requests (`GET`), without following a
   redirect, and **the **Profit and pay** tab never writes anything to Aeroconomy**. (The only thing the bot ever sends to Aeroconomy is a payment, when an admin presses **Pay** or **Send** under *Paying pilots* below.)
+
+### Aircraft that need servicing
+
+Once an hour (in the **hourly slot**, see below) the bot looks at the airline's aircraft on Aeroconomy and tells the managers, **by tail number**, which ones need servicing.
+For each aircraft Aeroconomy gives the engine hours since its last **100-hour check**, and two wear figures in percent. The bot calls them **internal wear and tear**
+(Aeroconomy's `wear`: an *interior re-fit* sets it back to 0) and **external wear and tear** (Aeroconomy's `damage`: *structural maintenance* sets it back to 0). The three are told apart by
+what each service does to them in the aircraft's logbook; the wear figures have no hours, so they have percentages of their own.
+
+| What | The managers are told at |
+| --- | --- |
+| **100-hour check** | **10 hours, 5 hours and 1 hour** before it is due (90, 95 and 99 hours since the last check; it is due at 100, and Aeroconomy lets one be booked from 90) |
+| **Internal wear and tear** | **75%** and **90%** |
+| **External wear and tear** | **75%** and **90%** |
+
+- **Who is told** is set under **Who can do what**, the same way as *Be told when a pilot gives up a flight*: tick **Be told when an aircraft needs servicing** for a role, and the notice is
+  posted in that role's channel, pinging the role (make it mentionable, or give the bot *Mention Everyone* there). Where no role is ticked for that airline, it goes to the channel of the
+  **server owner and admins** entry if it has one. With **no channel set up at all, nothing is posted** (there is no direct message for this one), and Aeroconomy is not asked either.
+- **What a notice says:** the tail number and type, what the aircraft needs and how far along it is (hours left, or the percentage), and where it is. It carries an **Acknowledge** button, so it stays until a manager presses it
+  (see *Who can do what*), and **who pressed it is written to `acknowledgements.log`**. It does not book or pay for anything: someone still has to do the service on Aeroconomy.
+- **Each limit is told once.** When an aircraft reaches the next, worse limit, the new notice replaces the old one. When it is serviced (its hours or wear are back under the first limit) its notice is taken down by itself.
+  A notice somebody acknowledged is not posted again for the same limit. An aircraft past 100 hours is not nagged about again, and one the airline no longer has has its notices taken down.
+  What was said is kept in the bot's database, so a restart neither repeats nor forgets it. An aircraft already over a limit when this starts (or when somebody first sets a channel up) is told about at once, at the limit it has reached.
+- **Which aircraft:** the ones the airline owns and the ones it leases in. One it has leased out to another airline is left out.
+- **What it costs:** two plain `GET` requests (the list of owned aircraft, and of leased ones) for each airline somebody is set up to tell, once an hour, with the FsHub token that Aeroconomy accepts. Nothing is written to Aeroconomy.
+  A flight that takes an aircraft past a limit is noticed at the next hourly look, so up to an hour after it lands.
+- **Not covered:** a systems failure, an engine replacement and an aircraft in the middle of being serviced are not announced; and a limit a manager would like different (say 80% for wear) is not something the settings page changes.
 
 ### Whose flight a landing was
 
@@ -1286,6 +1345,23 @@ in when FsHub gave none); a flight with no type is judged by the airline's defau
   one for a landing in the last three days). A pilot **cannot switch it off** with `notifications`, because it is about their pay. Then, for a landing of **-600 or harder**,
   the light-hearted remark follows (see *Remarks about very hard landings*), in gentler words that say it is the unofficial message and send the pilot off kindly. That
   remark is still the pilot's to switch off, and still comes at most once in six hours. Nothing is ever said in a channel.
+- **A flight that diverted: every landing counts, once.** A diverted flight has more than one landing (see *Completing from FsHub* and *Profit and loss from Aeroconomy* for how its flights are joined up),
+  and **a hard landing at the airport it diverted to counts as well as the one at the scheduled destination**, **unless the server owner turns that off** (see below). The cuts are not applied one landing at a time:
+  they are added up and taken off **once**, when the whole flight has been completed at the scheduled destination, so two hard landings cost the pilot twice as much as one.
+  - Each landing's cut is worked out on its own: what the flight would have paid by the usual rule, less what that landing alone would pay. The cuts are added together and taken off the usual pay.
+  - The pay is never less than the minimum less **what each hard landing loses of the minimum, added together** (never more than all of it): two landings that each lose 25% leave 50% of the minimum.
+  - **An example.** A diverted flight whose manifest paid $100,000. The usual pay is $15,000. A Tier 1 landing alone would pay $8,000 (a cut of $7,000). Two Tier 1 landings, one at the diversion airport and one at the destination, cut
+    $14,000, which would leave $1,000, so the pilot is paid the **$2,000 minimum** instead (at 0% lost of the minimum). With a $400,000 manifest the usual pay is $60,000, a Tier 1 landing alone cuts $28,000, and two of them leave **$4,000**.
+  - A Tier 2 landing cuts by its own share and counts the same way beside a Tier 1: the harder landing is the one the report names.
+  - **The Safety Deductions cell gets the total taken off**, the usual pay less what is paid.
+  - **If in doubt, nothing is filled in** applies to every landing: when FsHub gave no usable landing rate for any one of them, the whole flight is left for a manager and the report names that landing.
+  - Only landings after safety pay was turned on count, each by its own time.
+  - **The owner's choice.** *Count a hard landing at an airport a flight diverted to* is on for every airline to begin with, and an airline that already had safety pay on keeps counting them. It is a setting of each airline, in three places that do the same thing:
+    the **Landing safety** tab of the settings page (the checkbox of that name, saved with the other settings), the **Change hard landing pay cuts** screen of the manager menu (the button *Ignore diversion landings* or *Count diversion landings*), and `/setup safety-pay divert-landings:on` or `:off` (that command exists only where the bot is run without the Windows app, as `npm start` does).
+    **Off**, only the landing at the flight's scheduled destination is judged and the bot does not even ask FsHub about the others; a hard landing at the diversion airport takes nothing off the pay. The pay is still the usual share of the manifest's payout.
+    The setting is kept while safety pay is off and is used when a pay is worked out; a pay already written in the sheet is never changed.
+  - **The notices are not changed by it.** The safety notice to the pilot, the report to your managers and `hard-landings.csv` go out at the moment of landing, when the bot cannot know the flight was a diversion, so
+    a hard landing at a diversion airport is still told to the pilot and reported even where the setting leaves it out of the pay.
 - **Safety Deductions in the sheet (optional).** the **Landing safety** tab makes the **Profit and pay** tab also write **what the cut took off** into a column headed
   **Safety Deductions** (spelled *Saftey Deductions* is understood too), right beside the Pilot Pay it fills in: what the flight would have paid by the usual rule, less what it
   pays after the cut. A $54,489 profit that would have paid $8,174 and pays $4,360 after a Tier 1 landing writes **3814**; a flight whose pay comes to nothing writes the whole
@@ -1431,6 +1507,7 @@ FsHub token.
   airline's minimum up to 1,000 nm, and $1,000 more for every further 500 nm started), less any hard-landing cut where safety pay is on (written in a **Safety Deductions** column too, where the tab has one and the airline writes deductions down; **Add missing deductions** fills in ones missed). A flight in another tail is not counted and the
   managers are told. Not flown in time, the row comes off the tab, but only once FsHub's flights have been read after that time ran out; if they can't be read for three days, the row
   is left and the managers are asked to check it.
+- **A ferry that diverted** is not joined up from two FsHub flights the way a scheduled flight is (see *Completing from FsHub*): a ferry needs one FsHub flight over its route, so a manager completes one that diverted by hand. (The task **Complete a flight that diverted** is for scheduled flights a pilot holds, not ferries.)
 - Finished ferries join the pay list, and **Pilot Paid** is ticked when the bot pays them; otherwise a manager ticks it. For the hard-landing check a logged ferry counts as scheduled.
 
 ### Twitch chat (optional)
@@ -1602,7 +1679,7 @@ The time a pilot waits is almost never the bot's own work (reading and applying 
 ### The hourly slot: all the hourly checks together
 
 The bot's hourly checks (reading each linked **schedule sheet**, reading each linked airline's **FsHub roster**, **completing the flights
-FsHub shows flown**, and the read of **Aeroconomy's flight numbers**, which is every sixth hour) all happen **together**, at one minute of
+FsHub shows flown**, the look at which **aircraft need servicing**, and the read of **Aeroconomy's flight numbers**, which is every sixth hour) all happen **together**, at one minute of
 every hour (UTC), instead of each running an hour after its own last run and drifting apart. They run one after another in a single pass, in
 this order: the sheets first (so the flights are current), then the FsHub roster and flights, then the completing of flown flights.
 
@@ -1658,7 +1735,7 @@ Paying pilots keeps, per airline, how it is set up (the airline's account number
 An airline that turns on the **Landing safety** tab also gets one plain file beside the database, `hard-landings.csv`: a row for each Tier 1 or Tier 2 landing with the pilot's Discord name, FsHub ID and FsHub name, the flight number, route, time of landing and landing rate. Nothing reads it but you; delete it whenever you like (the bot makes a new one with its heading the next time it has a row to add). The same facts are sent as a private message to the people with the airline's manager roles, or to the server owner when there are none the bot can find.
 
 **What the bot contacts**, and when: Discord (always); Google Sheets (`docs.google.com`, for a linked sheet, and
-the Sheets API only if write-back is set up); `aerodaq.com` (only for `/fuel` or a market board); `aeroconomy.com` (its public airport pages, with no token, only for a server with a hubs board and only the airport codes are sent; its public contract pages, for a panel that has the **Flight numbers** tab on or a server with a hubs board; and the airline's aircraft and their logbooks, read with the FsHub token in plain `GET` requests, when the **Profit and pay** or **Landing safety** tab is used, when a hard landing has to be checked against them, for ferry flights, and once a day for a server with a hubs board);
+the Sheets API only if write-back is set up); `aerodaq.com` (only for `/fuel` or a market board); `aeroconomy.com` (its public airport pages, with no token, only for a server with a hubs board and only the airport codes are sent; its public contract pages, for a panel that has the **Flight numbers** tab on or a server with a hubs board; and the airline's aircraft and their logbooks, read with the FsHub token in plain `GET` requests, when the **Profit and pay** or **Landing safety** tab is used, when a hard landing has to be checked against them, for ferry flights, once a day for a server with a hubs board, and, once an hour, the lists of the airline's aircraft for an airline somebody is set up to be told about when an aircraft needs servicing);
 `aeroconomy.com` payments (`POST /banking/payments`, with the FsHub token, **only** when someone allowed to presses **Pay** and confirms, or **Send** on a test payment; and `GET /banking/accounts` for `/payroll accounts` and test transfers); `aeroconomy.com` banking (`/banking/accounts` and each account's transactions, read with a pilot's own token, in plain `GET` requests, only for a pilot who turned on `/banking`, every five minutes for each account they chose; see *Payment messages*); `movements.api.fshub.io` is also asked for the airline of any flight someone is watching with `/monitor`, once a minute (see *Watching a flight*);
 `metar.vatsim.net` (VATSIM's public METAR service, no account or key, only when someone DMs the bot `metar <airport>`, presses an airport on a weather board or uses its Search button, and, for a server with a weather board, once every ten minutes, all its airports in one request; only the airport codes are sent; read-only; see *Weather reports* and *The weather board*);
 `movements.api.fshub.io` (FsHub's public live-flight feed, no account or key: an airline's list of flights, one request for the airline about once a minute, shared by the landing estimates, live tracking and `/monitor`; and, only for a followed pilot that list does not have, the list of pilots online and the current flight of that pilot if online, asked about by their public FsHub ID, at most about once every 45 seconds and only while someone is being followed; read-only, nothing else is sent; see *Live tracking*); `davidmegginson.github.io` (OurAirports' public airport list, `airports.csv`, a plain download of about 12 MB with no account or key, read when a late-departure warning or a sheet's Distance column needs the position of an airport the bot does not know yet, never twice within ten minutes and otherwise at most twice a day; the positions of all the airports in it that have an airline-style code are kept (about 35,000, 2 to 3 MB), and nothing else from it; nothing is sent but the request itself);

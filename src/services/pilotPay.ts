@@ -36,8 +36,11 @@ export interface PilotPay {
    * For a flight whose pay was cut after a hard landing: the tier, the share of the profit it pays, what the flight would have paid without the cut, the
    * percentage of the minimum pay the pilot lost, and whether the (reduced) minimum is what decided the pay (a profit whose share came to less).
    */
-  safety?: { tier: FineTier; share: number; normal: number; minimumLoss: number; byMinimum: boolean };
+  safety?: { tier: FineTier; share: number; normal: number; minimumLoss: number; byMinimum: boolean; cuts?: number };
 }
+
+/** What a hard landing changes about the pay: the tier, the share of the profit the pilot is paid and the percentage of the minimum pay lost. */
+export type FineArg = Pick<SafetyFine, 'tier' | 'minimumLoss' | 'share'>;
 
 /** Whether the pay of a flight with this profit depends on how far it was flown (it does when the flight lost money). */
 export const paidByDistance = (profit: number): boolean => profit < 0;
@@ -52,18 +55,45 @@ export const paidByDistance = (profit: number): boolean => profit < 0;
  *    minimum after the loss: $2,000 less `minimumLoss` per cent (rounded up). With no loss that is the whole $2,000; with all of it lost, there is no minimum.
  *  - A share of a loss makes no sense, so a flight that lost money is paid by its distance as usual, less `minimumLoss` per cent (rounded up).
  * Where the whole minimum is lost, a flight that made no profit, or lost money, pays nothing (0).
+ *
+ * A flight can have more than one hard landing to pay for: a diverted flight lands at the airport it diverted to as well as at its destination, and both landings
+ * can be fined (`fine` is then a list). Each is worked out on its own, as above: what it alone would take off the usual pay. The cuts are added up and taken off the
+ * usual pay once, and the pay is never less than the minimum less every landing's lost percentage added together (100 at the most). With one fine this is exactly
+ * what it is for that fine alone.
  */
-export function pilotPay(profit: number, distanceNm: number | null, fine?: Pick<SafetyFine, 'tier' | 'minimumLoss' | 'share'> | null, usualShare = PAY_SHARE_PERCENT, minimum = PAY_MINIMUM): PilotPay | null {
+export function pilotPay(profit: number, distanceNm: number | null, fine?: FineArg | readonly FineArg[] | null, usualShare = PAY_SHARE_PERCENT, minimum = PAY_MINIMUM): PilotPay | null {
   const normal = normalPay(profit, distanceNm, usualShare, minimum);
-  if (normal === null || !fine) return normal;
-  const share = Math.min(100, Math.max(0, fine.share));
-  const loss = Math.min(100, Math.max(0, fine.minimumLoss));
-  const kept = 100 - loss;
+  const fines: readonly FineArg[] = fine === null || fine === undefined ? [] : 'tier' in fine ? [fine] : fine;
+  if (normal === null || fines.length === 0) return normal;
   const lost = paidByDistance(profit);
-  const portion = lost ? 0 : Math.ceil((profit * share) / 100);
+  const clamp = (v: number): number => Math.min(100, Math.max(0, v));
+  // What each landing takes off on its own: the usual pay less what it alone would pay.
+  const cut = (f: FineArg): number => {
+    const kept = 100 - clamp(f.minimumLoss);
+    const portion = lost ? 0 : Math.ceil((profit * clamp(f.share)) / 100);
+    const floor = lost ? 0 : Math.ceil((minimum * kept) / 100);
+    const alone = lost ? Math.ceil((normal.amount * kept) / 100) : Math.max(portion, floor);
+    return Math.max(0, normal.amount - alone);
+  };
+  const loss = clamp(fines.reduce((sum, f) => sum + clamp(f.minimumLoss), 0));
+  const kept = 100 - loss;
   const floor = lost ? 0 : Math.ceil((minimum * kept) / 100);
-  const amount = lost ? Math.ceil((normal.amount * kept) / 100) : Math.max(portion, floor);
-  return { amount, basis: 'safety', safety: { tier: fine.tier, share, normal: normal.amount, minimumLoss: loss, byMinimum: !lost && floor > portion } };
+  // The tier named is the hardest landing's, and the share the lowest the pilot is paid by (the one that cut the most).
+  const hardest = fines.reduce((a, b) => (b.tier === 'tier2' && a.tier !== 'tier2' ? b : a));
+  const share = clamp(Math.min(...fines.map((f) => f.share)));
+  const portion = lost ? 0 : Math.ceil((profit * share) / 100);
+  if (fines.length === 1) {
+    // One landing: its share of the profit, or the (reduced) minimum if that is more.
+    const amount = lost ? Math.ceil((normal.amount * kept) / 100) : Math.max(portion, floor);
+    return { amount, basis: 'safety', safety: { tier: hardest.tier, share, normal: normal.amount, minimumLoss: loss, byMinimum: !lost && floor > portion } };
+  }
+  const taken = fines.reduce((sum, f) => sum + cut(f), 0);
+  const amount = lost ? Math.ceil((normal.amount * kept) / 100) : Math.max(normal.amount - taken, floor);
+  return {
+    amount,
+    basis: 'safety',
+    safety: { tier: hardest.tier, share, normal: normal.amount, minimumLoss: loss, byMinimum: !lost && normal.amount - taken < floor, cuts: fines.length },
+  };
 }
 
 /** The pay by the airline's usual rule, with no safety fine. */

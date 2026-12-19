@@ -12,7 +12,9 @@ export type TaskId =
   | 'ferry'
   | 'refresh'
   | 'release'
+  | 'divert'
   | 'cover'
+  | 'service'
   | 'import'
   | 'sheet'
   | 'numbers'
@@ -53,7 +55,9 @@ export const TASKS: readonly TaskDef[] = [
 
   task('refresh', 'Flights', 'Update the flight list now', 'Read the flights again and redraw the panel'),
   task('release', 'Flights', 'Remove a pilot from a flight', 'The pilot is told, and the flight opens again; also removes a ferry flight'),
+  task('divert', 'Flights', 'Complete a flight that diverted', "Mark a pilot's flight completed when it diverted and FsHub did not show it whole; the pilot is told"),
   task('cover', 'Flights', 'Be told when a pilot gives up a flight', 'Posted in their channel once its window is open, so someone can be found to fly it', 'airline', false),
+  task('service', 'Flights', 'Be told when an aircraft needs servicing', 'Posted in their channel, by tail number: 10, 5 and 1 hours before its 100-hour check is due, and when its internal or external wear and tear reaches 75% and 90%', 'airline', false),
   task('ferry', 'Flights', 'Manage ferry flights', 'Asked in their channel to approve or deny each ferry; add one by direct message (add ferry); change a route, give one to a pilot or remove one'),
   task('import', 'Flights', 'Upload a flight list', 'Load a file of flights, or get an example file'),
   task('sheet', 'Flights', 'Change the Google Sheet connection', 'Which sheet is read, and whether names are written to it'),

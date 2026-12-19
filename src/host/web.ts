@@ -464,10 +464,10 @@ export async function startWebServer(opts: WebOptions): Promise<WebServer> {
         return json(res, 200, { ok: true });
       }
 
-      // Landing safety pay for one airline: on or off, what a pilot loses of the minimum, the shares, deductions in the sheet, and the airline's default limits.
+      // Landing safety pay for one airline: on or off, what a pilot loses of the minimum, the shares, deductions in the sheet, whether landings at an airport a flight diverted to count, and the airline's default limits.
       case '/api/airline/safety': {
         const patch: SafetyPatch = {};
-        for (const k of ['on', 'deductions'] as const) if (k in body) patch[k] = body[k] as boolean;
+        for (const k of ['on', 'deductions', 'divertLandings'] as const) if (k in body) patch[k] = body[k] as boolean;
         for (const k of ['payShare', 'payMinimum', 'lossTier1', 'lossTier2', 'shareTier1', 'shareTier2'] as const) if (k in body) patch[k] = body[k] as number;
         if ('defaults' in body) {
           const d = body.defaults as Record<string, unknown> | null;

@@ -33,11 +33,12 @@ import { PayrollError } from '../../services/payrollService.js';
 import { planTestTransfer, TEST_MAX_CENTS, TestTransferError } from '../../services/payTest.js';
 import { taskOf, type TaskDef, type TaskId } from '../../services/roleTasks.js';
 import { DEFAULT_WEATHER_AIRPORTS } from '../../services/weatherAirports.js';
-import { plainText, truncate } from '../../util/format.js';
+import { plainText, routeText, truncate } from '../../util/format.js';
 import { commandInteraction, type CommandReply } from '../commandRun.js';
 import { setupCommand } from '../commands/setup.js';
 import type { BotContext, ComponentHandler } from '../context.js';
 import { FerryError, ferryAircraftText, ferryRoute, isFromSheet, type OpenFerry } from '../../services/ferry.js';
+import { completeAsDiversion, divertable, parseDivertAirports } from '../divertOverride.js';
 import { answerOrPutBack, describeError, UserError } from '../errors.js';
 import { askTest } from '../payTestUi.js';
 import { historyText, openList, runTimeText } from '../payrollUi.js';
@@ -86,7 +87,7 @@ interface Session {
   /** What the Apply button will do, once a change has been chosen and shown. */
   pending: ((i: Pressed) => Promise<Result>) | null;
   /** What a screen remembers between presses. */
-  data: { accounts?: BankAccount[]; accountsProblem?: string; fleet?: FleetView; aircraft?: string; movingId?: number; ferryPick?: { value: string; open?: OpenFerry; ferryId?: number } };
+  data: { accounts?: BankAccount[]; accountsProblem?: string; fleet?: FleetView; aircraft?: string; movingId?: number; divertPick?: { jobId: number }; ferryPick?: { value: string; open?: OpenFerry; ferryId?: number } };
 }
 
 /** Everything a screen needs. */
@@ -360,6 +361,51 @@ const releaseScreen: Screen = {
       return;
     }
     await ask(c, i, [`Remove <@${held.who}> from **${held.code}**${held.leg === null ? '' : ` (leg ${held.leg})`}?`, 'They are told in a private message, and the flight opens again.'], (p) => fullResult(c, p, 'release', { code: held.code, leg: held.leg }));
+  },
+};
+
+/* ------------------------------------------------------------------ a flight that diverted */
+
+function divertView(c: Cx, page: number): View {
+  const all = divertable(c.ctx, (c.panel as Panel).id);
+  if (all.length === 0) {
+    return view(c, ['No flight is waiting to be completed. A flight is listed here when one pilot holds every leg of it, it has started, and it is not completed yet.', 'A flight only the airline\'s sheet names a pilot for is not listed: the pilot has to reserve it first.'], [row(closeButton(c))]);
+  }
+  const pages = Math.ceil(all.length / 25);
+  const at = Math.min(Math.max(0, page), pages - 1);
+  const options = all.slice(at * 25, at * 25 + 25).map((v) => ({ label: `${v.job.code} · ${routeText(v.legs)} · ${v.legs[0]?.holder?.username ?? ''}`, value: String(v.job.id) }));
+  const nav = pages > 1 ? [button(c, `page:${at - 1}`, '◀', ButtonStyle.Secondary, at === 0), button(c, `page:${at + 1}`, '▶', ButtonStyle.Secondary, at >= pages - 1)] : [];
+  return view(c, ['Choose the flight that diverted. FsHub does not have to show it: your word is taken for it, and you say which airport it diverted to.', pages > 1 ? `Page ${at + 1} of ${pages}` : null], [row(select(c, 'pick', 'Choose the flight', options)), row(...nav, closeButton(c, 'Cancel'))]);
+}
+
+const divertScreen: Screen = {
+  async home(c) {
+    c.s.data.divertPick = undefined;
+    return divertView(c, 0);
+  },
+  async press(c, action, i) {
+    if (action.startsWith('page:')) return show(i, divertView(c, Number(action.slice(5))));
+    if (action !== 'pick' || !i.isStringSelectMenu()) return;
+    const flight = divertable(c.ctx, (c.panel as Panel).id).find((v) => String(v.job.id) === i.values[0]);
+    if (!flight) return show(i, divertView(c, 0));
+    c.s.data.divertPick = { jobId: flight.job.id };
+    await i.showModal(modal(c, 'airport', 'Where did it divert to?', textField('airports', 'Airport it diverted to (ICAO)', { placeholder: 'RJTT, or two codes: RJTT RJAA', max: 30 })));
+  },
+  async submit(c, _form, i) {
+    const flight = c.s.data.divertPick ? divertable(c.ctx, (c.panel as Panel).id).find((v) => v.job.id === c.s.data.divertPick?.jobId) : undefined;
+    if (!flight) throw new UserError("That flight can't be completed this way any more. Choose it again.");
+    const airports = parseDivertAirports(textOf(i, 'airports'), flight.legs.at(-1)?.arr ?? '');
+    const holder = flight.legs[0]?.holder;
+    await ask(
+      c,
+      i,
+      [
+        `Complete **${flight.job.code}** (${routeText(flight.legs)}) for <@${holder?.discordId}> as a flight that diverted via **${airports.join(', ')}**?`,
+        'Your word is taken for it: nothing is checked against FsHub. It is ticked in the airline\'s sheet where the bot writes to it, shown as completed on the panel, and the pilot is told.',
+      ],
+      async (p) => ({ content: await completeAsDiversion(c.ctx, c.panel as Panel, flight.job.id, airports, { id: p.user.id, client: p.client }) }),
+      { label: 'Complete it' },
+    );
   },
 };
 
@@ -970,6 +1016,7 @@ const safetyLines = (v: SafetyView): string[] => [
   `After a Tier 1 landing the pilot is paid **${Math.min(v.shareTier1, v.payShare)}%** of the profit and loses **${v.lossTier1}%** of the minimum pay.`,
   `After a Tier 2 landing the pilot is paid **${Math.min(v.shareTier2, v.payShare)}%** of the profit and loses **${v.lossTier2}%** of the minimum pay.`,
   `Cuts written in the sheet's Safety Deductions column: **${v.deductions ? 'Yes' : 'No'}**`,
+  `A hard landing at an airport a flight diverted to counts: **${v.divertLandings ? 'Yes' : 'No, only the landing at the destination'}**`,
   `Aircraft types with limits of their own: **${v.ownCount}**`,
 ];
 
@@ -1013,7 +1060,7 @@ const safetyScreen: Screen = {
         button(c, 'pay', 'Pay after a hard landing'),
         button(c, 'ded', v.deductions ? 'Stop writing cuts to sheet' : 'Write cuts to the sheet'),
       ),
-      row(button(c, 'fleet', 'Limits by aircraft'), closeButton(c)),
+      row(button(c, 'fleet', 'Limits by aircraft'), button(c, 'divert', v.divertLandings ? 'Ignore diversion landings' : 'Count diversion landings'), closeButton(c)),
     ]);
   },
   async press(c, action, i) {
@@ -1022,6 +1069,7 @@ const safetyScreen: Screen = {
     const v = settings.safety(panel.id);
     if (action === 'on' || action === 'off') return ask(c, i, [action === 'on' ? 'Cut pay for hard landings, for flights that land from now on?' : 'Stop cutting pay for hard landings?'], safetyChange(c, (s) => s.setSafety(panel.id, { on: action === 'on' })));
     if (action === 'ded') return ask(c, i, [v.deductions ? 'Stop writing the cuts in the sheet?' : "Write each cut in the sheet's Safety Deductions column?"], safetyChange(c, (s) => s.setSafety(panel.id, { deductions: !v.deductions })));
+    if (action === 'divert') return ask(c, i, [v.divertLandings ? 'Stop counting a hard landing at an airport a flight diverted to? Only the landing at the flight’s destination would count.' : 'Count a hard landing at an airport a flight diverted to? The cuts of all its landings are added together.'], safetyChange(c, (s) => s.setSafety(panel.id, { divertLandings: !v.divertLandings })));
     if (action === 'limits') return void (await i.showModal(modal(c, 'limits', 'Landing limits', ...limitFields(v.defaults))));
     if (action === 'pay') {
       return void (await i.showModal(
@@ -1228,6 +1276,7 @@ const SCREENS: Partial<Record<TaskId, Screen>> = {
   safety: safetyScreen,
   refresh: refreshScreen,
   release: releaseScreen,
+  divert: divertScreen,
   ferry: ferryScreen,
   import: importScreen,
   sheet: sheetScreen,

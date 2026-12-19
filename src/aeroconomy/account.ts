@@ -2,11 +2,12 @@ import { z } from 'zod';
 import { AeroHttp, AeroconomyError, type AeroHttpOptions } from './http.js';
 
 /**
- * Read-only access to the parts of Aeroconomy's API that need a token: an airline's aircraft and each aircraft's logbook (every flight with
- * the profit or loss Aeroconomy worked out for it). The token is the host's FsHub personal access token, which Aeroconomy accepts too.
+ * Read-only access to the parts of Aeroconomy's API that need a token: an airline's aircraft (with how many hours each has flown since its last
+ * 100-hour check and how worn it is) and each aircraft's logbook (every flight with the profit or loss Aeroconomy worked out for it). The token is the host's FsHub personal access token, which Aeroconomy accepts too.
  *
  * It only ever sends GET requests, only to Aeroconomy (the address is fixed, and a redirect is never followed, so the token cannot be sent
- * anywhere else), and it is only used when an admin runs `/setup profit`. Nothing is ever written to Aeroconomy.
+ * anywhere else), and it is only used when an admin asks for a profit check or the fleet, and for the hourly look at the fleet's service. Nothing is
+ * ever written to Aeroconomy.
  */
 
 /** An aircraft of an airline. */
@@ -31,6 +32,13 @@ export interface AeroAircraft {
   maxPassengers?: number;
   maxCargoKg?: number;
   configuration?: 'pax' | 'cargo';
+  /** The hours its engines have run since its last 100-hour check (`check_hours`: the check is due at 100, and can be booked from 90). Absent when Aeroconomy does not say. */
+  checkHours?: number;
+  /** Its internal wear and tear in percent (`wear`; an interior re-fit sets it back to 0), and its external wear and tear (`damage`; structural maintenance sets it back to 0). Absent when Aeroconomy does not say. */
+  interiorWear?: number;
+  exteriorWear?: number;
+  /** Present when the aircraft is leased out to someone: the FsHub airline number of whoever has it, or null when that is not an airline. */
+  lessee?: { airlineId: number | null };
 }
 
 /** One flight in an aircraft's logbook. */
@@ -72,6 +80,10 @@ const AircraftRow = z
     max_passengers: z.unknown().optional(),
     max_cargo_kg: z.unknown().optional(),
     configuration: z.unknown().optional(),
+    check_hours: z.unknown().optional(),
+    wear: z.unknown().optional(),
+    damage: z.unknown().optional(),
+    lessee: z.unknown().optional(),
   })
   .passthrough();
 
@@ -96,6 +108,25 @@ const LogRow = z
 function amount(value: unknown): number | null {
   const n = typeof value === 'number' ? value : typeof value === 'string' && /^\s*-?\d+(\.\d+)?\s*$/.test(value) ? Number(value) : NaN;
   return Number.isFinite(n) ? n : null;
+}
+
+/** Hours of engine time as Aeroconomy writes them (text like `85.58`), or null when they are not a sensible number. */
+function hours(value: unknown): number | null {
+  const n = amount(value);
+  return n !== null && n >= 0 && n <= 1_000_000 ? n : null;
+}
+
+/** A wear figure as Aeroconomy writes it (text like `76.88`), or null when it is not between 0 and 100. */
+function percent(value: unknown): number | null {
+  const n = amount(value);
+  return n !== null && n >= 0 && n <= 100 ? n : null;
+}
+
+/** Whom an aircraft is leased out to (`lessee`), or null when it is leased to nobody. A lessee that is not an airline has no airline number. */
+function lesseeOf(value: unknown): { airlineId: number | null } | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const id = (value as { fshub_airline_id?: unknown }).fshub_airline_id;
+  return { airlineId: typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? id : null };
 }
 
 /** What a logbook entry says the flight cost: its fuel and its fees added up, or null when it does not even name the fuel. */
@@ -137,6 +168,10 @@ function aircraftFrom(raw: unknown): AeroAircraft | null {
     ...((amount(row.data.max_passengers) ?? 0) > 0 ? { maxPassengers: amount(row.data.max_passengers) as number } : {}),
     ...((amount(row.data.max_cargo_kg) ?? 0) > 0 ? { maxCargoKg: amount(row.data.max_cargo_kg) as number } : {}),
     ...(row.data.configuration === 'pax' || row.data.configuration === 'cargo' ? { configuration: row.data.configuration } : {}),
+    ...(hours(row.data.check_hours) !== null ? { checkHours: hours(row.data.check_hours) as number } : {}),
+    ...(percent(row.data.wear) !== null ? { interiorWear: percent(row.data.wear) as number } : {}),
+    ...(percent(row.data.damage) !== null ? { exteriorWear: percent(row.data.damage) as number } : {}),
+    ...(lesseeOf(row.data.lessee) !== null ? { lessee: lesseeOf(row.data.lessee) as { airlineId: number | null } } : {}),
   };
 }
 

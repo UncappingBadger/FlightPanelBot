@@ -478,6 +478,12 @@ export const setupCommand: Command = {
             .setDescription("Write what a hard landing takes off the pay in the sheet's Safety Deductions column")
             .addChoices({ name: "On: write each deduction in the Safety Deductions column, beside the Pilot Pay I fill in", value: 'on' }, { name: 'Off: do not write deductions in the sheet (the default)', value: 'off' }),
         )
+        .addStringOption((o) =>
+          o
+            .setName('divert-landings')
+            .setDescription('Whether a hard landing at an airport a flight diverted to counts towards the pay')
+            .addChoices({ name: 'On: count every landing of a diverted flight, the cuts added together (the default)', value: 'on' }, { name: 'Off: only the landing at the scheduled destination counts', value: 'off' }),
+        )
         .addStringOption((o) => o.setName('airline').setDescription('Which panel (optional if there is only one)').setAutocomplete(true)),
     )
     .addSubcommand((s) =>
@@ -969,6 +975,7 @@ export const setupCommand: Command = {
             share1: interaction.options.getInteger('tier1-share'),
             share2: interaction.options.getInteger('tier2-share'),
             deductions: interaction.options.getString('deductions'),
+            divertLandings: interaction.options.getString('divert-landings'),
           },
           await reachText(ctx, panel),
         );

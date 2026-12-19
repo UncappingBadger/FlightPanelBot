@@ -927,6 +927,18 @@ export const MIGRATIONS: string[] = [
     model_at        INTEGER
   );
   `,
+  // v53: diverted flights (services/flightMatch.ts, services/airlineProfits.ts). 'safety_divert_landings' is whether a hard landing at an airport a flight diverted to counts
+  // towards the pilot's safety pay (1, the default) or only the landing at the flight's scheduled destination does (0). The index is for finding the rest of a diverted
+  // flight: a pilot's own flights in a stretch of time.
+  `
+  ALTER TABLE panels ADD COLUMN safety_divert_landings INTEGER NOT NULL DEFAULT 1;
+  CREATE INDEX idx_fshub_flights_pilot ON fshub_flights(panel_id, pilot_id, arrived_at);
+  `,
+  // v54: a manager completing a flight as a diversion (discord/divertOverride.ts). 'divert_via' holds the airports it diverted to, as ICAO codes separated by a space; it is
+  // only ever set together with completed_via = 'manager' and is cleared with the completion when the schedule sheet un-ticks the flight.
+  `
+  ALTER TABLE jobs ADD COLUMN divert_via TEXT;
+  `,
 ];
 
 export function openDatabase(path: string): DatabaseSync {

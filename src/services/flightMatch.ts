@@ -1,5 +1,6 @@
 import type { FlownFlight, Job, JobView, LegView, Panel, Store } from '../db/store.js';
 import { isCompatible } from './aircraftAliases.js';
+import { divertChains, type Hop } from './divert.js';
 
 /**
  * Matching what a panel lists to what FsHub recorded. A scheduled flight (one leg of a job) is "confirmed"
@@ -13,6 +14,9 @@ import { isCompatible } from './aircraftAliases.js';
  *   ambiguous, and nothing is claimed rather than something wrong. (This is for showing what FsHub saw;
  *   when a flight is completed because of it, `strict` requires the holder's FsHub ID.)
  * - A FsHub flight confirms at most one leg.
+ * - A leg no single flight covers can still be confirmed by a diversion: the holder's own flights that join up, the first leaving the leg's departure
+ *   airport, each next one leaving where the last landed, and the last landing at the leg's destination (see `divertChain`). Only flights no leg has
+ *   claimed as a whole are used for it, so a diversion never takes a landing from a flight that was flown as it was listed.
  *
  * The aircraft is not part of the match, because a pilot who flew a different type did still fly the
  * flight; it is reported next to the match instead (see `sameAircraft`).
@@ -89,8 +93,43 @@ export function confirmationsFor(
       out.set(view.job.id, legs);
     }
   }
+  // Legs no single flight covered, by a diversion: the holder's own flights that join up from the leg's departure to its destination.
+  for (const view of views) {
+    const { from, to } = landingWindow(view.job, now);
+    for (const leg of view.legs) {
+      if (out.get(view.job.id)?.has(leg.legNo)) continue;
+      const pilot = opts.backupPilots?.get(view.job.id) ?? leg.holder?.fshubId ?? (leg.holder === null ? opts.namedPilots?.get(view.job.id) ?? null : null);
+      if (pilot === null || pilot === undefined) continue;
+      const mine = store.listFshubFlightsBy(panel.id, pilot, from, to).filter((f) => !claimed.has(f.flightId) && (used.get(f.flightId) ?? view.job.id) === view.job.id);
+      const chain = divertChain(mine, leg.dep.toUpperCase(), leg.arr.toUpperCase());
+      if (!chain) continue;
+      for (const f of chain) claimed.add(f.flightId);
+      const last = chain[chain.length - 1] as FlownFlight;
+      const legs = out.get(view.job.id) ?? new Map<number, FlownFlight>();
+      legs.set(leg.legNo, { ...last, via: chain.slice(0, -1) });
+      out.set(view.job.id, legs);
+    }
+  }
   return out;
 }
+
+/** The FsHub flight IDs a leg's confirming flight stands for: every flight of a diverted leg, in the order they were flown, or just the one. */
+export const flightIdsOf = (f: FlownFlight): number[] => [...(f.via ?? []).map((v) => v.flightId), f.flightId];
+
+/** The airports a diverted leg landed at on the way (in order), or none for a flight that was flown as listed. */
+export const divertedVia = (f: FlownFlight): string[] => (f.via ?? []).map((v) => v.arr);
+
+/**
+ * The flights that make up a diversion from `dep` to `arr` among one pilot's flights, or null (see `divertChains`). They are one aircraft type; where more than one
+ * set would do, the one that finishes last is taken, like a single flight that is picked by its landing time.
+ */
+export function divertChain(flights: readonly FlownFlight[], dep: string, arr: string): FlownFlight[] | null {
+  const hop = (f: FlownFlight): Hop => ({ id: f.flightId, dep: f.dep, arr: f.arr, landedAt: f.arrivedAt, tookOffAt: f.departedAt });
+  return divertChains(flights, hop, dep, arr, sameType)[0] ?? null;
+}
+
+/** Whether two flights were flown in the same type of aircraft (a flight with no type recorded is taken as the same). */
+const sameType = (a: FlownFlight, b: FlownFlight): boolean => !a.aircraftIcao || !b.aircraftIcao || a.aircraftIcao === b.aircraftIcao;
 
 /**
  * The landings that belong to flights already completed without the bot having noted which one it was: ticked in the sheet by hand, or
@@ -157,7 +196,7 @@ export function confirmationsSignature(c: Confirmations): string {
   const parts: string[] = [];
   for (const [jobId, legs] of [...c.entries()].sort((a, b) => a[0] - b[0])) {
     for (const [legNo, f] of [...legs.entries()].sort((a, b) => a[0] - b[0])) {
-      parts.push(`${jobId}.${legNo}:${f.flightId}:${f.aircraftIcao ?? ''}:${f.scheduleStatus ?? ''}`);
+      parts.push(`${jobId}.${legNo}:${flightIdsOf(f).join('+')}:${f.aircraftIcao ?? ''}:${f.scheduleStatus ?? ''}`);
     }
   }
   return parts.join('|');

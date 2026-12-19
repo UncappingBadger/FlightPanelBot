@@ -80,6 +80,11 @@ const HELD_TEXT: Record<HeldFlight['reason'], (h: HeldFlight) => string> = {
 /** How a pay that was cut for a hard landing came about, in words. */
 function safetyHow(p: PayPlan): string {
   const s = p.safety as NonNullable<PayPlan['safety']>;
+  // A diverted flight with more than one hard landing: each landing's cut is added up and taken off once.
+  if (s.landings && s.landings.length > 1) {
+    const landed = s.landings.map((l) => `${tierName(l.tier)} at -${l.fpm} fpm`).join(', ');
+    return `${s.landings.length} hard landings (${landed}), their cuts added together${s.minimumLoss > 0 ? `, the minimum less ${s.minimumLoss}% at the least` : ''}; ${formatMoney(s.normal)} without the cuts`;
+  }
   const cut =
     p.distanceNm !== null
       ? `the usual loss pay for ${Math.round(p.distanceNm).toLocaleString('en-US')} nm${s.minimumLoss > 0 ? `, less ${s.minimumLoss}%` : ', with no cut'}`
@@ -88,6 +93,9 @@ function safetyHow(p: PayPlan): string {
         : `${s.share}% of the profit`;
   return `${tierName(s.tier)} safety: landed at -${s.fpm} fpm, ${cut}; ${formatMoney(s.normal)} without the cut`;
 }
+
+/** Said on a row that was flown as two or three logbook flights: where it landed on the way, and that its figure is what the manifest paid. */
+const divertText = (f: ProfitFillPlan): string => (f.via && f.via.length > 0 ? ` · ✈️ diverted via ${f.via.map((a) => plainText(a.slice(0, 8))).join(', ')}: the manifest's payout` : '');
 
 /** Said on a row whose logbook flight is under another name than the sheet's. */
 const otherNameText = (f: ProfitFillPlan): string => (f.logbookPilot ? ` · ⚠️ the logbook says ${plainText(f.logbookPilot.slice(0, 40))} flew it, the sheet says ${plainText(f.pilot.slice(0, 40))}` : '');
@@ -202,6 +210,7 @@ export function profitReport(airline: string, a: ProfitAnalysis): string {
     ...(a.others ? [`• 👤 **${a.others}** ${a.others === 1 ? 'is' : 'are'} left alone: the only flight that fits was flown by another pilot the sheet names`] : []),
     ...safetyBullets(a.fills, a.waiting ?? 0, a.held ?? []),
     ...(a.unreadable > 0 ? [`• 🔒 **${a.unreadable}** have something in Profit Made that is not an amount (like TBD): left exactly as it is`] : []),
+    ...(a.noPayout ? [`• ✈️ **${a.noPayout}** ${a.noPayout === 1 ? 'was' : 'were'} diverted (flown as more than one logbook flight) and ${a.noPayout === 1 ? 'shows' : 'show'} no manifest payout in the logbook, so there is nothing to fill in: left alone`] : []),
     `• ❔ **${a.unmatched}** I found no logbook flight for${a.unmatched > 0 ? " (Aeroconomy only lets me read the newest 100 entries of each aircraft's logbook, so older flights are out of reach)" : ''}, and **${a.ambiguous}** could be more than one flight (left alone)`,
   ];
   if (a.different.length > 0) {
@@ -211,7 +220,7 @@ export function profitReport(airline: string, a: ProfitAnalysis): string {
   }
   if (a.fills.length > 0) {
     lines.push('', '**Blank, could be filled in:**');
-    const shown = a.fills.slice(0, SHOWN_FILLS).map((f) => `• ${row(f.row, `${flight(f.callsign, f.route, f.day)} · ${formatMoney(f.value)}${payText(f.payPlan)}${deductionText(f)}${otherNameText(f)}`)}`);
+    const shown = a.fills.slice(0, SHOWN_FILLS).map((f) => `• ${row(f.row, `${flight(f.callsign, f.route, f.day)} · ${formatMoney(f.value)}${divertText(f)}${payText(f.payPlan)}${deductionText(f)}${otherNameText(f)}`)}`);
     addWithin(lines, shown, REPORT_BUDGET, a.fills.length);
   }
   if (a.held && a.held.length > 0) {
@@ -230,13 +239,15 @@ export function previewText(airline: string, fills: ProfitFillPlan[], note = '')
   // Said in the closing words, which are never cut off: the rows concerned may be further down than the lines that are shown.
   const other = fills.filter((f) => f.logbookPilot !== undefined);
   const check = other.length > 0 ? `⚠️ On ${other.length === 1 ? 'row' : 'rows'} ${other.slice(0, 15).map((f) => f.row).join(', ')}${other.length > 15 ? ' and more' : ''} the logbook's pilot is not the name in the sheet: check ${other.length === 1 ? 'it' : 'them'} before pressing **Write**.\n` : '';
-  const closing = `${check}Each one is checked again against the sheet as it is when you press the button, and skipped if its row has moved, its pilot or box has changed, or the cell is no longer empty. Nothing is written unless you press **Write**.${note ? `\n${note}` : ''}`;
+  const diverted = fills.filter((f) => f.via && f.via.length > 0);
+  const divertNote = diverted.length > 0 ? `✈️ On ${diverted.length === 1 ? 'row' : 'rows'} ${diverted.slice(0, 15).map((f) => f.row).join(', ')}${diverted.length > 15 ? ' and more' : ''} the flight was diverted and flown as more than one logbook flight: the figure is what its manifest paid, not the profits of its flights added up.\n` : '';
+  const closing = `${check}${divertNote}Each one is checked again against the sheet as it is when you press the button, and skipped if its row has moved, its pilot or box has changed, or the cell is no longer empty. Nothing is written unless you press **Write**.${note ? `\n${note}` : ''}`;
   const lines = [
     `✍️ **Fill blank Profit Made cells: ${plainText(airline)}**`,
     `I would write the profit Aeroconomy gives, rounded up to a whole dollar (Aeroconomy has no cents), into **${fills.length}** Profit Made cell${fills.length === 1 ? '' : 's'} that ${fills.length === 1 ? 'is' : 'are'} empty today${payIntro(fills)}`,
     '',
   ];
-  const shown = fills.slice(0, SHOWN_FILLS).map((f) => `• ${row(f.row, `${flight(f.callsign, f.route, f.day)} · ${formatMoney(f.value)} (Aeroconomy: ${formatMoney(f.exact)})${payText(f.payPlan)}${deductionText(f)}${otherNameText(f)}`)}`);
+  const shown = fills.slice(0, SHOWN_FILLS).map((f) => `• ${row(f.row, `${flight(f.callsign, f.route, f.day)} · ${formatMoney(f.value)} (Aeroconomy: ${formatMoney(f.exact)})${divertText(f)}${payText(f.payPlan)}${deductionText(f)}${otherNameText(f)}`)}`);
   addWithin(lines, shown, PREVIEW_BUDGET - closing.length - 2, fills.length);
   lines.push('', closing);
   return lines.join('\n');

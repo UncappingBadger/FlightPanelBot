@@ -279,7 +279,7 @@ describe('/setup safety-pay', () => {
     const j = setup.data.toJSON();
     const sub = (j.options as any[]).find((o) => o.name === 'safety-pay');
     assert.ok(sub, 'it exists');
-    assert.deepEqual(sub.options.map((o: any) => o.name), ['mode', 'minimum-loss', 'tier1-loss', 'tier2-loss', 'tier1-share', 'tier2-share', 'deductions', 'airline']);
+    assert.deepEqual(sub.options.map((o: any) => o.name), ['mode', 'minimum-loss', 'tier1-loss', 'tier2-loss', 'tier1-share', 'tier2-share', 'deductions', 'divert-landings', 'airline']);
     for (const name of ['minimum-loss', 'tier1-loss', 'tier2-loss', 'tier1-share', 'tier2-share']) {
       const loss = sub.options.find((o: any) => o.name === name);
       assert.deepEqual([loss.min_value, loss.max_value], [0, 100], name);
@@ -573,6 +573,65 @@ describe('/setup safety-pay', () => {
       assert.match(String(f.calls.updates[0].content), /is written in the sheet's \*\*Safety Deductions\*\* column/);
       await run({ 'minimum-loss': 10 });
       assert.equal(panel().safetyDeductions, true);
+    });
+  });
+
+  describe('landings at an airport a flight diverted to', () => {
+    const diversions = (t: string) => t.split('\n').find((l) => /\*\*Diversions\.\*\*/.test(l)) ?? '';
+
+    it('count by default, and the status says so', async () => {
+      assert.equal(panel().safetyDivertLandings, true);
+      await run({ mode: 'on', 'minimum-loss': 0 });
+      assert.match(diversions(text(await run())), /^• \*\*Diversions\.\*\* A flight that diverted and flew on is two or three flights in FsHub\..*\*\*every hard landing of it counts\*\*/);
+      assert.match(diversions(text(await run())), /divert-landings:off/);
+    });
+
+    it('can be set to count only the landing at the scheduled destination, and back, with the status saying each', async () => {
+      await run({ mode: 'on', 'minimum-loss': 0 });
+      const off = text(await run({ 'divert-landings': 'off' }));
+      assert.equal(panel().safetyDivertLandings, false);
+      assert.match(off, /^Done: only the landing at a flight's scheduled destination counts towards the pay now; a landing at an airport it diverted to does not\. /);
+      assert.match(diversions(off), /^• \*\*Diversions\.\*\* Only the landing at a flight's scheduled destination counts\. A hard landing at an airport it diverted to does not\. `\/setup safety-pay divert-landings:on`/);
+      assert.match(diversions(text(await run())), /Only the landing at a flight's scheduled destination counts/, 'and the plain status still says so');
+      const on = text(await run({ 'divert-landings': 'on' }));
+      assert.equal(panel().safetyDivertLandings, true);
+      assert.match(on, /^Done: a hard landing at an airport a flight diverted to now counts towards the pay: every landing of a diverted flight is judged, and the cuts are added together\. /);
+    });
+
+    it('says when it was already so, and changes nothing', async () => {
+      assert.match(text(await run({ 'divert-landings': 'on' })), /^Landings at an airport a flight diverted to already counted\. /);
+      await run({ 'divert-landings': 'off' });
+      assert.match(text(await run({ 'divert-landings': 'off' })), /^Landings at an airport a flight diverted to already did not count\. /);
+      assert.equal(panel().safetyDivertLandings, false);
+    });
+
+    it('is saved while safety pay is off, and says it starts when safety pay is turned on', async () => {
+      assert.equal(panel().safetyPaySince, null);
+      assert.match(text(await run({ 'divert-landings': 'off' })), /does not \(once safety pay is on\)\. /);
+      assert.equal(panel().safetyPaySince, null, 'and turns nothing on');
+      await run({ mode: 'on', 'minimum-loss': 0 });
+      assert.equal(panel().safetyDivertLandings, false, 'turning safety pay on leaves it');
+    });
+
+    it('is given with other options in one go, and does not change the percentages', async () => {
+      await run({ mode: 'on', 'minimum-loss': 20, 'divert-landings': 'off' });
+      assert.deepEqual([panel().safetyDivertLandings, panel().safetyLossTier1, panel().safetyLossTier2], [false, 20, 20]);
+      await run({ 'divert-landings': 'on' });
+      assert.deepEqual([panel().safetyDivertLandings, panel().safetyLossTier1, panel().safetyLossTier2], [true, 20, 20]);
+    });
+
+    it('is a setting of each panel: another airline in the server is not touched', async () => {
+      const other = h.store.createPanel({ guildId: panel().guildId, name: 'Other Air', abbr: 'OTH', prefix: 'OTH', channelId: '700000000000000044', now: T0 });
+      h.store.updatePanel(other.id, { fshubAirlineId: 4243, fshubConfirm: true });
+      await run({ 'divert-landings': 'off', airline: 'Other Air' });
+      assert.deepEqual([h.store.getPanel(other.id)!.safetyDivertLandings, panel().safetyDivertLandings], [false, true]);
+    });
+
+    it('is kept by the settings of a panel that is looked up again, from the database', () => {
+      h.store.updatePanel(pid(), { safetyDivertLandings: false });
+      assert.equal(h.store.getPanel(pid())!.safetyDivertLandings, false);
+      h.store.updatePanel(pid(), { safetyDivertLandings: true });
+      assert.equal(h.store.getPanel(pid())!.safetyDivertLandings, true);
     });
   });
 

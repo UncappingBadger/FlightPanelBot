@@ -17,7 +17,7 @@ import {
 import type { DmSession, FlownFlight, Holder, JobView, Panel, SessionPurpose } from '../db/store.js';
 import { str } from '../jobs/import.js';
 import { ferryAircraftText, ferryRoute, isFromSheet } from '../services/ferry.js';
-import { confirmationsFor, landingWindow } from '../services/flightMatch.js';
+import { confirmationsFor, flightIdsOf, landingWindow } from '../services/flightMatch.js';
 import { andList, beyondDaysManyText, beyondDaysText, JobError, MAX_IDS_AT_ONCE, type FoundIds, type ReserveResult } from '../services/jobs.js';
 import { switchRemarks } from '../services/hardLanding.js';
 import { looksLikeMetar } from '../services/metar.js';
@@ -1063,7 +1063,7 @@ async function completeFromFsHub(ctx: BotContext, interaction: ButtonInteraction
         ctx.log.warn(`Could not complete ${code} in the sheet: ${e.message}`);
         // A flight the sheet names for them and nobody holds here is left to the hourly check, which looks again by itself.
         const later = sheetName === null && ctx.sheetRetries !== undefined && worthRetrying(e);
-        if (later) ctx.sheetRetries!.later({ panelId: current.id, kind: 'complete', jobId: view.job.id, discordId: user.id, sourceKey: view.job.sourceKey, code, name: pilotNameFor(ctx, user), flights: [...legs.values()].map((f) => f.flightId) });
+        if (later) ctx.sheetRetries!.later({ panelId: current.id, kind: 'complete', jobId: view.job.id, discordId: user.id, sourceKey: view.job.sourceKey, code, name: pilotNameFor(ctx, user), flights: [...legs.values()].flatMap(flightIdsOf) });
         lines.push(`⚠️ **${code}** isn't completed${later ? ' yet' : ''}: ${e.message}${later ? ` ${RETRY_PROMISE}` : ''}`);
         continue;
       }
@@ -1071,7 +1071,7 @@ async function completeFromFsHub(ctx: BotContext, interaction: ButtonInteraction
       sheetNotWritten = true;
     }
     try {
-      const used = [...legs.values()].map((f) => f.flightId);
+      const used = [...legs.values()].flatMap(flightIdsOf);
       if (sheetName !== null) ctx.jobs.completeNamed(view.job.id, { discordId: user.id, username: user.username }, names, 'fshub', used);
       else ctx.jobs.complete(view.job.id, user.id, 'fshub', used);
     } catch (e) {

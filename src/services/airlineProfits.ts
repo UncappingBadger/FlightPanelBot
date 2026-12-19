@@ -8,6 +8,7 @@ import { silentLogger, type Logger } from '../util/log.js';
 import { isUnsetPay, parseMoney, readSheetFlights, type SheetFlight, type SheetFlights } from './contributions.js';
 import { callsignCode } from './flightEtas.js';
 import { fshubFlightFacts, type FlightFacts } from './fshubDistances.js';
+import { divertChains, type Hop } from './divert.js';
 import { looselySame } from './payroll.js';
 import { paidByDistance, PAY_MINIMUM, PAY_SHARE_PERCENT, pilotPay, type PayBasis } from './pilotPay.js';
 import { fineFor, limitsFor, normalizeAircraft, readLanding, type FineTier, type SafetyFine, type SafetyPolicy } from './safetyPay.js';
@@ -95,7 +96,16 @@ export interface PayPlan {
   /** The airline's own minimum pay, only when it is not the usual $2,000. */
   usualMinimum?: number;
   /** Set when the pay was cut for a hard landing (safety pay): the tier, the landing rate in feet per minute, the share of the profit it pays and what it would have paid. */
-  safety?: { tier: FineTier; fpm: number; share: number; normal: number; minimumLoss: number; byMinimum: boolean } | null;
+  safety?: {
+    tier: FineTier;
+    fpm: number;
+    share: number;
+    normal: number;
+    minimumLoss: number;
+    byMinimum: boolean;
+    /** Only when the pay was cut for more than one hard landing (a diverted flight): each landing's tier and rate, in the order they were flown. The tier and rate above are the hardest one's. */
+    landings?: Array<{ tier: FineTier; fpm: number }>;
+  } | null;
 }
 
 /** What is in the sheet's Safety Deductions cell of the row: empty (it can be written), something already in it, or the sheet has no such column. */
@@ -117,6 +127,8 @@ export interface ProfitFillPlan extends ProfitFill {
   deductionCell?: DeductionCell;
   /** The logbook's name for who flew it, when that is not the name in the sheet: whoever confirms the fill should check it. */
   logbookPilot?: string;
+  /** Only for a diverted flight: the airports it landed at on the way (its `value` is then what its manifest paid, see `payoutOf`). */
+  via?: string[];
 }
 
 /** A Profit Made that is in the sheet and is not what Aeroconomy says. */
@@ -158,6 +170,8 @@ export interface ProfitAnalysis {
   waiting?: number;
   /** Rows that would be filled but are left alone because safety pay is on and the flight's landing rate cannot be trusted (managers are told). */
   held?: HeldFlight[];
+  /** Diverted flights matched (flown as two or three logbook flights) whose entries show no manifest payout: there is nothing to fill in, and they are left alone. */
+  noPayout?: number;
   readAt: number;
 }
 
@@ -166,7 +180,10 @@ export const isAirlineCallsign = (callsign: string | null, code: string): boolea
 
 interface Pair {
   row: SheetFlight;
+  /** The flight that finished it: the landing at the row's destination. */
   flight: LogFlight;
+  /** Only for a diverted row: the logbook flights before that one, in the order they were flown. */
+  via?: LogFlight[];
 }
 
 /**
@@ -175,32 +192,72 @@ interface Pair {
  * settles it, and if that does not, the row is left alone. A flight cannot belong to two rows. A row of several legs (its route has
  * several arrows) is never the same as one flight, so it is never paired. A flight the logbook gives to another pilot the sheet names
  * (`sheetPilots`) is that pilot's, even when it is the only one that fits: the row is left alone.
+ *
+ * A row no single flight fits can be a diverted flight: two or three logbook flights, under one callsign by one pilot, that join up from the row's
+ * departure airport to its destination (see `divert.ts`). Such a row is paired with the last of them, and `via` holds the others. Only flights that
+ * no row has taken as its own are used, and the pilot has to be the one the sheet names.
  */
 export function pairRows(rows: SheetFlight[], flights: LogFlight[], sheetPilots: readonly string[] = rows.map((r) => r.pilot)): { pairs: Pair[]; unmatched: SheetFlight[]; ambiguous: SheetFlight[]; others: SheetFlight[] } {
-  const picks = new Map<SheetFlight, LogFlight>();
+  const picks = new Map<SheetFlight, LogFlight[]>();
   const unmatched: SheetFlight[] = [];
   const ambiguous: SheetFlight[] = [];
   const others: SheetFlight[] = [];
+  const nothingFits: SheetFlight[] = [];
   for (const row of rows) {
     const candidates = flights.filter((f) => row.route === `${f.dep} → ${f.arr}` && f.landedAt >= row.day - EARLY_MS && f.landedAt <= row.day + LATE_MS);
     if (candidates.length === 0) {
-      unmatched.push(row);
+      nothingFits.push(row);
       continue;
     }
     const byPilot = candidates.filter((f) => f.pilotName !== null && norm(f.pilotName) === norm(row.pilot));
     const only = candidates.length === 1 ? candidates[0] : byPilot.length === 1 ? byPilot[0] : undefined;
     if (!only) ambiguous.push(row);
     else if (flownByAnother(row, only, sheetPilots)) others.push(row);
-    else picks.set(row, only);
+    else picks.set(row, [only]);
+  }
+  // A row no single flight fits is looked at again as a diversion, with the flights no row has taken.
+  const taken = new Set([...picks.values()].flat());
+  const free = nothingFits.length > 0 ? flights.filter((f) => !taken.has(f)) : [];
+  for (const row of nothingFits) {
+    const chains = divertedFlights(row, free);
+    if (chains.length === 0) unmatched.push(row);
+    else if (chains.length > 1) ambiguous.push(row);
+    else picks.set(row, chains[0] as LogFlight[]);
   }
   const claims = new Map<LogFlight, number>();
-  for (const f of picks.values()) claims.set(f, (claims.get(f) ?? 0) + 1);
+  for (const legs of picks.values()) for (const f of legs) claims.set(f, (claims.get(f) ?? 0) + 1);
   const pairs: Pair[] = [];
-  for (const [row, flight] of picks) {
-    if ((claims.get(flight) ?? 0) > 1) ambiguous.push(row);
-    else pairs.push({ row, flight });
+  for (const [row, legs] of picks) {
+    if (legs.some((f) => (claims.get(f) ?? 0) > 1)) ambiguous.push(row);
+    else pairs.push({ row, flight: legs[legs.length - 1] as LogFlight, ...(legs.length > 1 ? { via: legs.slice(0, -1) } : {}) });
   }
   return { pairs, unmatched, ambiguous, others };
+}
+
+/** Whether two logbook flights were flown by one pilot: the same FsHub pilot, or (where it names none) the same name. */
+const samePilot = (a: LogFlight, b: LogFlight): boolean => (a.pilotId !== null && b.pilotId !== null ? a.pilotId === b.pilotId : a.pilotName !== null && b.pilotName !== null && norm(a.pilotName) === norm(b.pilotName));
+
+/**
+ * The ways the logbook can show this row as a diverted flight: sets of flights, each in the order flown, by one pilot under one callsign, joining up from the
+ * row's departure airport to its destination, the last landing in the row's day, and the pilot the one the sheet names. Empty for a row of several legs.
+ */
+function divertedFlights(row: SheetFlight, flights: readonly LogFlight[]): LogFlight[][] {
+  const stops = row.route.split(' → ');
+  if (stops.length !== 2 || row.pilot.trim() === '') return [];
+  const ids = new Map(flights.map((f, i) => [f, i] as const));
+  const hop = (f: LogFlight): Hop => ({ id: ids.get(f) ?? 0, dep: f.dep, arr: f.arr, landedAt: f.landedAt, tookOffAt: null });
+  const joins = (earlier: LogFlight, later: LogFlight): boolean => earlier.callsign !== null && earlier.callsign === later.callsign && samePilot(earlier, later);
+  const ends = (last: LogFlight): boolean => last.landedAt >= row.day - EARLY_MS && last.landedAt <= row.day + LATE_MS;
+  return divertChains(flights, hop, stops[0] as string, stops[1] as string, joins, ends).filter((c) => c.every((f) => f.pilotName !== null && looselySame(f.pilotName, row.pilot)));
+}
+
+/**
+ * What a diverted flight's manifest paid, in dollars: the payments its logbook flights name added up (the manifest is paid once, on one of them, but Aeroconomy
+ * does not say which). Null when none of them names a payment: nothing is known to fill in.
+ */
+export function payoutOf(legs: readonly LogFlight[]): number | null {
+  const paid = legs.map((l) => l.payment).filter((p): p is number => typeof p === 'number' && Number.isFinite(p) && p > 0);
+  return paid.length === 0 ? null : Math.round(paid.reduce((a, b) => a + b, 0) * 100) / 100;
 }
 
 /** Does the logbook give this flight to somebody else the sheet names? A name the sheet does not have may only be another spelling of the row's pilot. */
@@ -233,11 +290,13 @@ export function planPay(
   logbookNm: number | null,
   distances: ReadonlyMap<number, number>,
   wroteBefore = false,
-  fine: SafetyFine | null = null,
+  fine: SafetyFine | readonly SafetyFine[] | null = null,
   usualShare = PAY_SHARE_PERCENT,
   usualMinimum = PAY_MINIMUM,
 ): PayPlan {
   const cell = payCellOf(row, wroteBefore);
+  // One fine for a flight flown as listed; one for each hard landing of a diverted flight.
+  const fines: readonly SafetyFine[] = fine === null ? [] : 'tier' in fine ? [fine] : fine;
   const said = { ...(usualShare === PAY_SHARE_PERCENT ? {} : { usualShare }), ...(usualMinimum === PAY_MINIMUM ? {} : { usualMinimum }) };
   if (cell === 'zeroed') return { amount: null, basis: null, distanceNm: null, problem: null, cell, ...said };
   const none = (problem: PayProblem): PayPlan => ({ amount: null, basis: null, distanceNm: null, problem, cell, ...said });
@@ -247,7 +306,7 @@ export function planPay(
     if (typeof got === 'string') return none(got);
     nm = got;
   }
-  const pay = pilotPay(value, nm, fine, usualShare, usualMinimum);
+  const pay = pilotPay(value, nm, fines.length > 0 ? fines : null, usualShare, usualMinimum);
   if (!pay) return none('no-distance');
   // A pay of nothing (a safety fine on a flight that made no profit, where the airline dropped the minimum) is nothing to write.
   return {
@@ -258,7 +317,7 @@ export function planPay(
     cell,
     ...said,
     // Only set when safety pay had something to say, so a plan made with it off is exactly what it always was.
-    ...(pay.safety && fine ? { safety: { tier: pay.safety.tier, fpm: fine.fpm, share: pay.safety.share, normal: pay.safety.normal, minimumLoss: pay.safety.minimumLoss, byMinimum: pay.safety.byMinimum } } : {}),
+    ...(pay.safety && fines.length > 0 ? { safety: { tier: pay.safety.tier, fpm: hardest(fines).fpm, share: pay.safety.share, normal: pay.safety.normal, minimumLoss: pay.safety.minimumLoss, byMinimum: pay.safety.byMinimum, ...(fines.length > 1 ? { landings: fines.map((f) => ({ tier: f.tier, fpm: f.fpm })) } : {}) } } : {}),
   };
 }
 
@@ -269,6 +328,9 @@ export function planPay(
 export function payCellOf(row: SheetFlight, wroteBefore = false): PayCell {
   return row.payRaw === null ? 'missing' : !isUnsetPay(row.payRaw) ? 'filled' : wroteBefore ? 'zeroed' : 'empty';
 }
+
+/** The hardest of these landings' fines: the higher tier, and of the same tier the harder landing. */
+const hardest = (fines: readonly SafetyFine[]): SafetyFine => fines.reduce((a, b) => (b.tier === a.tier ? (b.fpm > a.fpm ? b : a) : b.tier === 'tier2' ? b : a));
 
 /** How an airline's safety pay stands while its blank profits are compared: its policy, and the landing rate FsHub gave for each flight it was asked about (null: it gave none). */
 export interface SafetyContext {
@@ -284,6 +346,47 @@ export interface SafetyContext {
   usualShare?: number;
   /** The least the airline pays its pilot, in whole dollars (2,000 when not said). */
   usualMinimum?: number;
+  /**
+   * Whether a hard landing at an airport a flight diverted to counts (true when not said): every landing of the flight is judged and the fines are added up; false
+   * judges only the landing at the flight's destination.
+   */
+  divertLandings?: boolean;
+}
+
+/**
+ * The landings of a flight (a diverted one has more than one) that count towards its pilot's safety pay: those after safety pay was turned on, and, where the airline
+ * counts only the landing at the destination, only the last of them.
+ */
+export function judgedLandings(legs: readonly LogFlight[], policy: SafetyPolicy | null, divertLandings = true): LogFlight[] {
+  if (policy === null) return [];
+  return (divertLandings ? legs : legs.slice(-1)).filter((l) => l.landedAt >= policy.since);
+}
+
+/**
+ * How the landings of a flight come to be judged for safety pay. A fine for each hard landing; or the flight is left alone and why (a landing whose rate cannot be
+ * trusted, or one FsHub has not been asked about yet).
+ */
+type Judgement = { kind: 'fines'; fines: SafetyFine[] } | { kind: 'held'; reason: HeldReason; fpm: number | null; flightId: number | null } | { kind: 'waiting' };
+
+function judgeLandings(landings: readonly LogFlight[], safety: SafetyContext): Judgement {
+  const policy = safety.policy as SafetyPolicy;
+  const fines: SafetyFine[] = [];
+  for (const landing of landings) {
+    // If in doubt the row is left alone, profit and pay together (a pay is only ever written beside a profit written in the same run), and the managers are told.
+    if (landing.flightId === null) return { kind: 'held', reason: 'no-landing-rate', fpm: null, flightId: null }; // the logbook names no FsHub flight, so there is no landing rate to find
+    // FsHub has not been asked (or could not be) for this flight's landing rate, so its pay cannot be worked out: the flight, profit and all,
+    // waits for a later run rather than being filled with a pay that might need cutting.
+    if (!safety.landing.has(landing.flightId)) return { kind: 'waiting' };
+    const type = safety.aircraft?.get(landing.flightId) ?? landing.aircraftType ?? null;
+    const read = readLanding(safety.landing.get(landing.flightId), limitsFor(policy, type));
+    if (read.kind === 'none') return { kind: 'held', reason: 'no-landing-rate', fpm: null, flightId: landing.flightId };
+    if (read.kind === 'unreliable') return { kind: 'held', reason: 'landing-rate-not-believed', fpm: read.fpm, flightId: landing.flightId };
+    const fine = fineFor(read, landing.landedAt, safety.policy, type);
+    if (!fine) continue;
+    if (safety.unsure?.has(landing.flightId)) return { kind: 'held', reason: 'airline-flight-unsure', fpm: fine.fpm, flightId: landing.flightId };
+    fines.push(fine);
+  }
+  return { kind: 'fines', fines };
 }
 
 /** The comparison, from the sheet's rows and the logbook's flights (all of them; only the airline's own callsign is used). */
@@ -305,7 +408,16 @@ export function compareProfits(
   const held: HeldFlight[] = [];
   let unreadable = 0;
   let waiting = 0;
-  for (const { row, flight } of pairs) {
+  let noPayout = 0;
+  for (const { row, flight, via } of pairs) {
+    const legs = [...(via ?? []), flight];
+    // What the flight made, for the sheet. A flight flown as listed: the profit or loss Aeroconomy logged for it. A diverted flight is two or three logbook entries, and the
+    // sheet gets what its manifest paid (the airline's choice: nothing is netted off for the diversion's own costs). Where no entry names a payment, there is nothing to fill in.
+    const made = via ? payoutOf(legs) : flight.profit;
+    if (made === null) {
+      noPayout++;
+      continue;
+    }
     if (row.profit === null) {
       // Only a cell with nothing in it is ever a candidate: one with a note in it (`TBD`) or a stray space is somebody's, and is left alone.
       if (row.profitRaw !== '') {
@@ -313,47 +425,31 @@ export function compareProfits(
         continue;
       }
       // Up, not to the nearest (Aeroconomy has no cents): $54,203.58 is $54,204, and a loss of $8,093.66 is -$8,093. The + 0 turns a -0 into 0.
-      const value = Math.ceil(flight.profit) + 0;
+      const value = Math.ceil(made) + 0;
       const wrote = wrotePay.has(row.sourceKey);
       const cell = payCellOf(row, wrote);
-      // FsHub is asked about a flight whose pay depends on it: its distance when it lost money, and its landing rate when safety pay applies to it.
-      const safetyApplies = safety.policy !== null && flight.landedAt >= safety.policy.since;
-      if (flight.flightId !== null && cell === 'empty' && (paidByDistance(value) || safetyApplies)) needFacts.add(flight.flightId);
-      let fine: SafetyFine | null = null;
-      if (safetyApplies && cell === 'empty') {
-        // If in doubt the row is left alone, profit and pay together (a pay is only ever written beside a profit written in the same run), and the managers are told.
-        const hold = (reason: HeldReason, fpm: number | null): void => {
-          held.push({ sourceKey: row.sourceKey, row: row.row, route: row.route, day: row.day, callsign: flight.callsign ?? '', pilot: row.pilot, flightId: flight.flightId, reason, fpm });
-        };
-        if (flight.flightId === null) {
-          hold('no-landing-rate', null); // the logbook names no FsHub flight, so there is no landing rate to find
-          continue;
-        }
-        if (!safety.landing.has(flight.flightId)) {
-          // FsHub has not been asked (or could not be) for this flight's landing rate, so its pay cannot be worked out: the flight, profit and all,
-          // waits for a later run rather than being filled with a pay that might need cutting.
+      // FsHub is asked about a flight whose pay depends on it: its distance when it lost money, and the landing rate of each landing safety pay applies to.
+      const landings = judgedLandings(legs, safety.policy, safety.divertLandings !== false);
+      if (cell === 'empty') {
+        if (flight.flightId !== null && paidByDistance(value)) needFacts.add(flight.flightId);
+        for (const l of landings) if (l.flightId !== null) needFacts.add(l.flightId);
+      }
+      let fines: SafetyFine[] = [];
+      if (landings.length > 0 && cell === 'empty') {
+        const judged = judgeLandings(landings, safety);
+        if (judged.kind === 'waiting') {
           waiting++;
           continue;
         }
-        const type = safety.aircraft?.get(flight.flightId) ?? flight.aircraftType ?? null;
-        const read = readLanding(safety.landing.get(flight.flightId), limitsFor(safety.policy!, type));
-        if (read.kind === 'none') {
-          hold('no-landing-rate', null);
+        if (judged.kind === 'held') {
+          held.push({ sourceKey: row.sourceKey, row: row.row, route: row.route, day: row.day, callsign: flight.callsign ?? '', pilot: row.pilot, flightId: judged.flightId, reason: judged.reason, fpm: judged.fpm });
           continue;
         }
-        if (read.kind === 'unreliable') {
-          hold('landing-rate-not-believed', read.fpm);
-          continue;
-        }
-        fine = fineFor(read, flight.landedAt, safety.policy, type);
-        if (fine && safety.unsure?.has(flight.flightId)) {
-          hold('airline-flight-unsure', fine.fpm);
-          continue;
-        }
+        fines = judged.fines;
       }
-      const payPlan = planPay(value, row, flight.flightId, flight.distanceNm, distances, wrote, fine, safety.usualShare, safety.usualMinimum);
+      const payPlan = planPay(value, row, flight.flightId, flight.distanceNm, distances, wrote, fines, safety.usualShare, safety.usualMinimum);
       // What the hard landing took off: what the flight would have paid, less what it pays. Only written beside a pay this bot is writing too (the pay cell empty),
-      // into a Safety Deductions cell with nothing in it.
+      // into a Safety Deductions cell with nothing in it. A diverted flight's is the total of its landings' cuts.
       let deduction: number | null = null;
       let deductionCell: DeductionCell | undefined;
       if (safety.deductions && payPlan.safety && payPlan.cell === 'empty') {
@@ -374,20 +470,21 @@ export function compareProfits(
         route: row.route,
         day: row.day,
         callsign: flight.callsign ?? '',
-        exact: flight.profit,
+        exact: made,
         flightId: flight.flightId,
         logbookNm: flight.distanceNm,
         payPlan,
         ...(deductionCell ? { deductionCell } : {}),
         ...(flight.pilotName && row.pilot.trim() !== '' && !looselySame(flight.pilotName, row.pilot) ? { logbookPilot: flight.pilotName } : {}),
+        ...(via ? { via: via.map((l) => l.arr) } : {}),
       });
-    } else if (Math.abs(row.profit - flight.profit) <= SAME_WITHIN) agree++;
-    else different.push({ row: row.row, route: row.route, day: row.day, callsign: flight.callsign ?? '', sheet: row.profit, aeroconomy: flight.profit });
+    } else if (Math.abs(row.profit - made) <= SAME_WITHIN) agree++;
+    else different.push({ row: row.row, route: row.route, day: row.day, callsign: flight.callsign ?? '', sheet: row.profit, aeroconomy: made });
   }
   fills.sort((a, b) => a.row - b.row);
   different.sort((a, b) => a.row - b.row);
   held.sort((a, b) => a.row - b.row);
-  return { logbookFlights: flights.length, usableFlights: usable.length, sheetCompleted: completed.length, matched: pairs.length, agree, fills, different, unreadable, unmatched: unmatched.length, ambiguous: ambiguous.length, others: others.length, waiting, held, needFacts: [...needFacts] };
+  return { logbookFlights: flights.length, usableFlights: usable.length, sheetCompleted: completed.length, matched: pairs.length, agree, fills, different, unreadable, unmatched: unmatched.length, ambiguous: ambiguous.length, others: others.length, waiting, held, noPayout, needFacts: [...needFacts] };
 }
 
 /* ------------------------------------------------------------------ deductions for flights already filled in */
@@ -457,12 +554,13 @@ export function compareDeductions(
   aircraft: ReadonlyMap<number, string | null> = new Map(),
   usualShare = PAY_SHARE_PERCENT,
   usualMinimum = PAY_MINIMUM,
+  divertLandings = true,
 ): Omit<DeductionAnalysis, 'business' | 'aircraft' | 'leased' | 'leasedHidden' | 'leasedProblem' | 'readAt'> & { needFacts: number[] } {
   const usable = flights.filter((f) => isAirlineCallsign(f.callsign, code));
   const { pairs } = pairRows(rows.filter((r) => r.completed), usable, rows.map((r) => r.pilot));
   const out = { matched: pairs.length, fills: [] as DeductionFill[], already: 0, uncut: 0, paidInFull: 0, differs: 0, unpaid: 0, noRate: 0, waiting: 0 };
   const needFacts: number[] = [];
-  for (const { row, flight } of pairs) {
+  for (const { row, flight, via } of pairs) {
     // A flight with no profit in the sheet yet is the ordinary fill's business, and one whose deduction cell has something in it is somebody's.
     if (row.profit === null) continue;
     if (row.deductionRaw === undefined || row.deductionRaw === null) continue;
@@ -470,40 +568,57 @@ export function compareDeductions(
       out.already++;
       continue;
     }
-    if (flight.landedAt < policy.since) {
+    const landings = judgedLandings([...(via ?? []), flight], policy, divertLandings);
+    if (landings.length === 0) {
       out.uncut++;
       continue;
     }
-    if (flight.flightId === null) {
+    // Every landing that counts needs its rate, and FsHub is asked about the ones it has not been yet.
+    const fines: SafetyFine[] = [];
+    let missing = false;
+    let none = false;
+    for (const l of landings) {
+      if (l.flightId === null) {
+        none = true;
+        break;
+      }
+      if (!landing.has(l.flightId)) {
+        if (!needFacts.includes(l.flightId)) needFacts.push(l.flightId);
+        missing = true;
+        continue;
+      }
+      const type = aircraft.get(l.flightId) ?? l.aircraftType ?? null;
+      const read = readLanding(landing.get(l.flightId), limitsFor(policy, type));
+      if (read.kind !== 'ok') {
+        none = true;
+        break;
+      }
+      const fine = fineFor(read, l.landedAt, policy, type);
+      if (fine !== null) fines.push(fine);
+    }
+    if (none) {
       out.noRate++;
       continue;
     }
-    if (!landing.has(flight.flightId)) {
-      if (!needFacts.includes(flight.flightId)) needFacts.push(flight.flightId);
+    if (missing) {
       out.waiting++;
       continue;
     }
-    const type = aircraft.get(flight.flightId) ?? flight.aircraftType ?? null;
-    const read = readLanding(landing.get(flight.flightId), limitsFor(policy, type));
-    if (read.kind !== 'ok') {
-      out.noRate++;
-      continue;
-    }
-    const fine = fineFor(read, flight.landedAt, policy, type);
-    if (fine === null) {
+    if (fines.length === 0) {
       out.uncut++;
       continue;
     }
     let nm: number | null = null;
     if (paidByDistance(row.profit)) {
-      const got = distanceFor(flight.flightId, flight.distanceNm, distances);
+      // A loss is paid by the distance flown, which FsHub gives flight by flight: a diverted flight's pay is not worked out from one of its flights.
+      const got = via ? 'no-distance' : distanceFor(flight.flightId, flight.distanceNm, distances);
       if (typeof got === 'string') {
         out.noRate++;
         continue;
       }
       nm = got;
     }
-    const cut = pilotPay(row.profit, nm, fine, usualShare, usualMinimum);
+    const cut = pilotPay(row.profit, nm, fines, usualShare, usualMinimum);
     const usual = pilotPay(row.profit, nm, null, usualShare, usualMinimum);
     if (!cut || !usual) {
       out.noRate++;
@@ -515,9 +630,11 @@ export function compareDeductions(
       out.differs++;
       continue;
     }
+    const tier = cut.safety?.tier ?? fines[0]!.tier;
+    const fpm = hardest(fines).fpm;
     if (sheetPay === cut.amount) {
       // A pay of nothing has an empty cell, which is what the cut gives where the airline takes all of the minimum.
-      if (taken > 0) out.fills.push({ sourceKey: row.sourceKey, row: row.row, pilot: row.pilot, route: row.route, day: row.day, callsign: flight.callsign ?? '', pay: cut.amount, normal: usual.amount, deduction: taken, tier: fine.tier, fpm: fine.fpm });
+      if (taken > 0) out.fills.push({ sourceKey: row.sourceKey, row: row.row, pilot: row.pilot, route: row.route, day: row.day, callsign: flight.callsign ?? '', pay: cut.amount, normal: usual.amount, deduction: taken, tier, fpm });
       else out.uncut++;
     } else if (sheetPay === 0 && cut.amount > 0) out.unpaid++;
     else if (sheetPay === usual.amount) out.paidInFull++;
@@ -633,6 +750,22 @@ export class AirlineProfits {
   }
 
   /**
+   * The airline's aircraft, owned and leased in, each once, as Aeroconomy shows them now: hours since the last 100-hour check and wear. An aircraft the
+   * airline owns but has leased out to another airline is left out (whoever has it services it). `complete` is false when the list of leased aircraft could
+   * not be read, so an aircraft missing from the list may only be one that could not be seen. Reads only, two requests.
+   */
+  async fleetCondition(panel: Panel): Promise<{ aircraft: AeroAircraft[]; complete: boolean }> {
+    if (panel.fshubAirlineId === null) throw new ProfitError("This panel isn't linked to its airline's FsHub roster, so I don't know which airline's aircraft to look at.");
+    const airlineId = panel.fshubAirlineId;
+    const businessId = await this.businessOf(panel, airlineId, undefined);
+    const owned = await this.d.account.ownedAircraft(businessId);
+    const { aircraft: leased, problem } = await this.leasedFleet(businessId);
+    const seen = new Set<number>();
+    const aircraft = [...owned, ...leased].filter((a) => (seen.has(a.serial) ? false : (seen.add(a.serial), true))).filter((a) => a.lessee?.airlineId == null || a.lessee.airlineId === airlineId);
+    return { aircraft, complete: problem === null };
+  }
+
+  /**
    * Which FsHub flights were flown in one of the airline's aircraft, owned or leased, with the aircraft's type: what their logbooks hold. A leased
    * aircraft whose logbook this account may not see is left out. Reads only.
    */
@@ -740,7 +873,7 @@ export class AirlineProfits {
     const wrotePay = this.d.store.payWrittenKeys(panel.id);
     const policy = this.d.store.safetyPolicy(panel);
     if (policy && !this.d.fshub) throw new ProfitError("Safety pay is on for this airline, and it needs FsHub's landing rate for each flight, but the bot has no FsHub token, so the pay cannot be worked out.");
-    const first = compareProfits(sheet.flights, flights, code, new Map(), wrotePay, { policy, landing: new Map(), aircraft: new Map(), deductions: panel.safetyDeductions, usualShare: panel.payShare, usualMinimum: panel.payMinimum });
+    const first = compareProfits(sheet.flights, flights, code, new Map(), wrotePay, { policy, landing: new Map(), aircraft: new Map(), deductions: panel.safetyDeductions, usualShare: panel.payShare, usualMinimum: panel.payMinimum, divertLandings: panel.safetyDivertLandings });
     const facts = await this.fshubFacts(airlineId, first.needFacts);
     const distances = new Map<number, number>();
     const landing = new Map<number, number | null>();
@@ -750,7 +883,7 @@ export class AirlineProfits {
       landing.set(id, f.landingRate);
       flownTypes.set(id, f.aircraftIcao ?? null);
     }
-    const { needFacts: _needed, ...result } = compareProfits(sheet.flights, flights, code, distances, wrotePay, { policy, landing, aircraft: flownTypes, deductions: panel.safetyDeductions, unsure: this.d.store.unsureLandings(panel.id), usualShare: panel.payShare, usualMinimum: panel.payMinimum });
+    const { needFacts: _needed, ...result } = compareProfits(sheet.flights, flights, code, distances, wrotePay, { policy, landing, aircraft: flownTypes, deductions: panel.safetyDeductions, unsure: this.d.store.unsureLandings(panel.id), usualShare: panel.payShare, usualMinimum: panel.payMinimum, divertLandings: panel.safetyDivertLandings });
     this.log.info(`Compared ${result.matched} flights of ${panel.airlineName} with Aeroconomy's logbooks: ${result.agree} agree, ${result.fills.length} blank, ${result.different.length} differ`);
     const held = result.held ?? [];
     if (held.length > 0 && this.d.onHeld) {
@@ -776,7 +909,7 @@ export class AirlineProfits {
     const { airlineId, businessId, aircraft, leased, leasedHidden, leasedProblem, flights, sheet, code } = await this.gather(panel, business);
     if (!sheet.hasPay) throw new ProfitError("The sheet has no Pilot Pay column, so there is no pay to record a deduction against.");
     if (!sheet.hasDeduction) throw new ProfitError("The sheet has no Safety Deductions column. Add one (headed **Safety Deductions**) and run this again; I never add columns.");
-    const first = compareDeductions(sheet.flights, flights, code, new Map(), new Map(), policy, new Map(), panel.payShare, panel.payMinimum);
+    const first = compareDeductions(sheet.flights, flights, code, new Map(), new Map(), policy, new Map(), panel.payShare, panel.payMinimum, panel.safetyDivertLandings);
     const facts = await this.fshubFacts(airlineId, first.needFacts, MAX_DEDUCTION_LOOKUPS);
     const distances = new Map<number, number>();
     const landing = new Map<number, number | null>();
@@ -786,7 +919,7 @@ export class AirlineProfits {
       landing.set(id, f.landingRate);
       flownTypes.set(id, f.aircraftIcao ?? null);
     }
-    const { needFacts: _needed, ...result } = compareDeductions(sheet.flights, flights, code, distances, landing, policy, flownTypes, panel.payShare, panel.payMinimum);
+    const { needFacts: _needed, ...result } = compareDeductions(sheet.flights, flights, code, distances, landing, policy, flownTypes, panel.payShare, panel.payMinimum, panel.safetyDivertLandings);
     this.log.info(`Looked for missing safety deductions of ${panel.airlineName}: ${result.fills.length} to write, ${result.waiting} waiting for FsHub, ${result.differs} with a pay that is not what the cut gives`);
     return { business: businessId, aircraft, leased, leasedHidden, leasedProblem, readAt: this.now(), ...result };
   }

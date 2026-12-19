@@ -68,6 +68,8 @@ import { DEBUG_SHEET_INTERVAL_MS, SourceRefresher } from './services/refresh.js'
 import { ReminderService } from './services/reminders.js';
 import { CoverService } from './services/cover.js';
 import { tellCoverTeam } from './discord/coverNotice.js';
+import { postServiceNotice, removeServiceNotice, serviceChannels } from './discord/serviceNotice.js';
+import { ServiceWatch } from './services/serviceWatch.js';
 import { ManagerNoticeCleanup } from './discord/managerNotices.js';
 import { ACK_LOG_NAME, AckLog } from './services/ackLog.js';
 import { Scheduler } from './services/scheduler.js';
@@ -346,6 +348,8 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   if (payroll) log.info(payroll.gateway.connected ? 'Paying pilots is available: it is set up from a task menu (Change how pay works), and nothing is paid until someone confirms it.' : 'Paying pilots is available, but there is no FsHub token, so nothing can be paid.');
   else log.info(`Paying pilots is switched off (${PAYROLL_OFF_FLAG}).`);
   let payrollDaily: PayrollDaily | null = null;
+  // Which aircraft need servicing, told to the managers once an hour (made once Discord's client exists, below).
+  let serviceWatch: ServiceWatch | null = null;
   // Made once Discord's client exists, below.
   let noticeCleanup: ManagerNoticeCleanup | null = null;
   // Who acknowledged what in the managers' channels, beside the other logs.
@@ -401,6 +405,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     ...(writeback ? { backups: timed('backup pilots', new BackupSheetCheck({ store, writeback, logger: log })) } : {}),
     ...(sheetRetries ? { retries: timed('sheet retries', sheetRetries) } : {}),
     ...(fshubSync ? { ferries: timed('ferry flights', ferries) } : {}),
+    ...(config.fshubToken ? { service: timed('aircraft service', { run: async () => void (await serviceWatch?.run()) }) } : {}),
     ...(dailyNote ? { daily: timed('daily note', dailyNote) } : {}),
     ...(doris ? { doris: timed('Doris', doris) } : {}),
     ...(fshubSync ? { fshub: timed('FsHub sync', fshubSync) } : {}),
@@ -445,6 +450,15 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   ctx.secondCopy = secondCopy;
   ctx.tellPayers = (panel, text) => tellPayers(store, client, log, panel, text);
   ctx.tellCover = (panel, text) => tellCoverTeam(store, client, log, panel, text);
+  serviceWatch = new ServiceWatch({
+    store,
+    fleet: profits ? (panel) => profits.fleetCondition(panel) : null,
+    wanted: (panel) => serviceChannels(store, panel).size > 0,
+    post: (panel, text) => postServiceNotice(store, client, log, panel, text),
+    remove: (post) => removeServiceNotice(client, post),
+    slot,
+    logger: log,
+  });
   noticeCleanup = new ManagerNoticeCleanup(store, client, log);
   ctx.ackLog = ackLog;
   registerInteractionRouter(client, ctx);

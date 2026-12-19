@@ -191,8 +191,8 @@ export class JobService {
         if (!existing) completed = sj.completed === true;
         else if (sj.completed === undefined) completed = existing.completedAt !== null;
         else if (sj.completed) completed = true;
-        // A completion FsHub confirmed stands even if the sheet is never ticked; one a pilot only claimed is given a few minutes.
-        else completed = existing.completedBy !== null && existing.completedAt !== null && (existing.completedVia === 'fshub' || now - existing.completedAt < COMPLETION_GRACE_MS);
+        // A completion FsHub confirmed, or a manager made on the pilot's behalf, stands even if the sheet is never ticked; one a pilot only claimed is given a few minutes.
+        else completed = existing.completedBy !== null && existing.completedAt !== null && (existing.completedVia !== null || now - existing.completedAt < COMPLETION_GRACE_MS);
         const expired = (sj.deadline !== null && sj.deadline <= now) || sj.closed === true || completed;
         // Never list a new job that is already over. The exception is a flight that was flown recently: it is worth showing as completed.
         const listed = existing !== null || !expired || (completed && (sj.deadline === null || sj.deadline > now - COMPLETED_SHOW_MS));
@@ -236,6 +236,7 @@ export class JobService {
         const completedAt = completed ? (existing.completedAt ?? now) : null;
         const completedBy = completed ? existing.completedBy : null;
         const completedVia = completed ? existing.completedVia : null;
+        const divertVia = completed ? existing.divertVia : null;
         if (completed && existing.completedAt === null) out.completed++;
         const renamed = ids.was.has(existing.id);
         let changed =
@@ -250,7 +251,8 @@ export class JobService {
           existing.status !== status ||
           existing.completedAt !== completedAt ||
           existing.completedBy !== completedBy ||
-          existing.completedVia !== completedVia;
+          existing.completedVia !== completedVia ||
+          existing.divertVia !== divertVia;
         if (DEBUG_BUILD && changed) {
           const what: string[] = [];
           if (renamed) what.push(`code ${knownAs(existing)}->${this.store.getJob(existing.id)?.code}`);
@@ -274,6 +276,7 @@ export class JobService {
           completedAt,
           completedBy,
           completedVia,
+          divertVia,
           lastSeen: now,
         });
 
@@ -845,6 +848,30 @@ export class JobService {
     });
     this.events.emit({ type: 'changed', panelId: out.view.job.panelId });
     return out;
+  }
+
+  /**
+   * A manager completes a flight for the pilot who holds every leg of it, as a flight that diverted. FsHub did not show it as one connected flight
+   * (a flight it never recorded, landings too far apart, another type of aircraft), so the manager's word stands in for its record: no FsHub flight is noted
+   * as used. `airports` are the airports it diverted to, in order, kept for the panel's card. The completion is pinned (`manager`), so a sheet that is not ticked
+   * does not undo it. The flight has to be one a pilot could complete themselves, and to have started. Who may do this, and the sheet, are the caller's.
+   * Returns the flight as it now is.
+   */
+  completeDiverted(jobId: number, airports: string[]): JobView {
+    const now = this.now();
+    const view = this.store.tx(() => {
+      const current = this.store.getJobView(jobId);
+      if (!current || !this.completableNow(current.job, now)) throw new JobError('NOT_FOUND', "That flight is no longer open, so it can't be completed from here.");
+      const code = current.job.code;
+      const holder = current.legs[0]?.holder?.discordId;
+      if (!holder || current.legs.some((l) => l.holder?.discordId !== holder)) throw new JobError('BAD_INPUT', `${code} is not held by one pilot on every leg, so I can't complete it for them.`);
+      if (current.job.availableFrom !== null && current.job.availableFrom > now) throw new JobError('BAD_INPUT', `${code} has not started yet.`);
+      if (airports.length === 0) throw new JobError('BAD_INPUT', 'Say which airport it diverted to.');
+      this.store.updateJob(jobId, { status: 'expired', completedAt: now, completedBy: holder, completedVia: 'manager', divertVia: airports.join(' ') });
+      return this.store.getJobView(jobId) as JobView;
+    });
+    this.events.emit({ type: 'changed', panelId: view.job.panelId });
+    return view;
   }
 
   /**

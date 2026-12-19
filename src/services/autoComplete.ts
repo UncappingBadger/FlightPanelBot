@@ -1,6 +1,6 @@
 import type { FlownFlight, Holder, JobView, Panel, Store } from '../db/store.js';
 import { silentLogger, type Logger } from '../util/log.js';
-import { confirmationsFor, type Confirmations } from './flightMatch.js';
+import { confirmationsFor, flightIdsOf, type Confirmations } from './flightMatch.js';
 import type { FsHubSync } from './fshubSync.js';
 import { HourlySlot } from './hourlySlot.js';
 import { COMPLETE_AFTER_DEADLINE_MS, JobError, type JobService } from './jobs.js';
@@ -165,7 +165,7 @@ export class AutoCompleter {
         }
       }
       try {
-        const used = [...legs.values()].map((f) => f.flightId);
+        const used = [...legs.values()].flatMap(flightIdsOf);
         if (sheetName !== null) this.d.jobs.completeNamed(view.job.id, { discordId: holder, username: sheetName }, view.legs.map((l) => l.sheetHolder ?? ''), 'fshub', used);
         else this.d.jobs.complete(view.job.id, holder, 'fshub', used);
       } catch (e) {
@@ -233,7 +233,7 @@ export class AutoCompleter {
     const open = candidates.filter((c) => (pilotFlew.get(c.view.job.id)?.size ?? 0) === 0);
     const backupPilots = new Map<number, number>();
     for (const c of open) backupPilots.set(c.view.job.id, trustedFshubId(store, c.backup.discordId) as number);
-    const taken = [...confirmed.values()].flatMap((legs) => [...legs.values()].map((f) => f.flightId));
+    const taken = [...confirmed.values()].flatMap((legs) => [...legs.values()].flatMap(flightIdsOf));
     const flown = confirmationsFor(store, current, open.map((c) => c.view), now, { strict: true, backupPilots, taken });
 
     const completed: AutoCompleted[] = [];
@@ -263,7 +263,7 @@ export class AutoCompleter {
         }
       }
       try {
-        this.d.jobs.completeAsBackup(view.job.id, { discordId: backup.discordId, username: backup.username }, wroteName, 'fshub', [...legs.values()].map((f) => f.flightId));
+        this.d.jobs.completeAsBackup(view.job.id, { discordId: backup.discordId, username: backup.username }, wroteName, 'fshub', [...legs.values()].flatMap(flightIdsOf));
       } catch (e) {
         if (!(e instanceof JobError)) throw e;
         continue; // completed or changed meanwhile
