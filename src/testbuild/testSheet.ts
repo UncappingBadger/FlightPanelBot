@@ -169,7 +169,8 @@ function windowOf(row: string[]): { day: number; start: number; end: number } | 
 /**
  * Keeps made-up sheets changing. Each sheet it was asked to look after is changed in place, in its local file, once in a while: the bot reads
  * the change the next time it reads the schedule, exactly as it would a change a person made in Google Sheets. It runs in the bot's own
- * process, so it never changes the file at the same moment as the bot does.
+ * process, so it never changes the file at the same moment as the bot does. A sheet that no longer holds any flight it made (it was cleared, and a
+ * schedule of the person's own was put in) is not touched any more.
  */
 export class TestSheetFeeder {
   private readonly sheets = new Map<string, SheetRef>();
@@ -236,6 +237,10 @@ export class TestSheetFeeder {
       while (r.length <= col(name)) r.push('');
       r[col(name)] = v;
     };
+
+    // A sheet that holds none of the feeder's own flights (their flight numbers are SKY and a number) is somebody's own now: it was cleared (the Clear
+    // sheet task) and a schedule put in. It is left exactly as it is: no days made up at the end, no invented pilots.
+    if (!rows.slice(1).some((r) => /^SKY\d+$/.test(cell(r, 'Flight Number')))) return out;
 
     // 1. New days at the end, so there are always flights ahead.
     let lastDay = 0;

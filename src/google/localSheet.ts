@@ -74,6 +74,7 @@ export class LocalSheet implements SheetsPort {
   async update(ref: SheetRef, _title: string, cells: Cell[]): Promise<void> {
     if (cells.length === 0) return;
     const rows = this.rowsOf(ref);
+    const formats = this.formatsOf(ref);
     for (const c of cells) {
       const m = /^([A-Z]+)(\d+)$/.exec(c.a1);
       if (!m) throw new SheetsError('NOT_FOUND', `${c.a1} is not a cell.`);
@@ -82,10 +83,33 @@ export class LocalSheet implements SheetsPort {
       while (rows.length <= row) rows.push([]);
       const cellsOfRow = rows[row] as string[];
       while (cellsOfRow.length <= col) cellsOfRow.push('');
-      cellsOfRow[col] = typeof c.value === 'boolean' ? (c.value ? 'TRUE' : 'FALSE') : String(c.value);
+      // A number in a cell with the date format is a date, and a local file keeps what the cell shows.
+      const date = typeof c.value === 'number' && ['DATE', 'DATE_TIME'].includes(formats[c.a1]?.type ?? '') ? new Date(Date.UTC(1899, 11, 30) + c.value * 86_400_000) : null;
+      cellsOfRow[col] = typeof c.value === 'boolean' ? (c.value ? 'TRUE' : 'FALSE') : date ? `${date.getUTCMonth() + 1}/${date.getUTCDate()}/${date.getUTCFullYear()}` : String(c.value);
     }
     saveAtomically(localSheetFile(this.dir, ref), toCsv(rows));
     this.log.info(`Local sheet: wrote ${cells.map((c) => `${c.a1}=${JSON.stringify(c.value)}`).join(', ')}`);
+  }
+
+  async clear(ref: SheetRef, _title: string, ranges: string[]): Promise<void> {
+    if (ranges.length === 0) return;
+    const rows = this.rowsOf(ref);
+    let emptied = 0;
+    for (const range of ranges) {
+      const m = /^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/.exec(range);
+      if (!m) throw new SheetsError('NOT_FOUND', `${range} is not a range.`);
+      const [firstCol, firstRow, lastCol, lastRow] = [colIndex(m[1] as string), Number(m[2]) - 1, colIndex((m[3] ?? m[1]) as string), Number(m[4] ?? m[2]) - 1];
+      for (let r = firstRow; r <= lastRow; r++) {
+        const cells = rows[r];
+        if (!cells) continue;
+        for (let c = firstCol; c <= lastCol && c < cells.length; c++) {
+          if (cells[c] !== '') emptied++;
+          cells[c] = '';
+        }
+      }
+    }
+    saveAtomically(localSheetFile(this.dir, ref), toCsv(rows));
+    this.log.info(`Local sheet: emptied ${emptied} cell${emptied === 1 ? '' : 's'} in ${ranges.length} range${ranges.length === 1 ? '' : 's'}`);
   }
 
   async columnNumberFormats(ref: SheetRef, _title: string, col: number, firstRow: number, lastRow: number): Promise<{ sheetId: number; types: Map<number, string>; typed: Set<number> }> {

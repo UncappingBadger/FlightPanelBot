@@ -110,6 +110,23 @@ describe('reading and writing a local sheet', () => {
     assert.equal(readFileSync(file(), 'utf8'), 'A\n1\n', 'unchanged');
   });
 
+  it('empties ranges of cells and nothing else, and says how many it emptied', async () => {
+    csv('Route,Date,Pilot\nEGLL-EGKK,11/12/2026,Alex Smith\nEGKK-EGLL,11/13/2026,\nEGLL-EGPH,11/13/2026,Sam Jones\n');
+    await sheet.clear(REF, 'x', ['B2:C3', 'A4']);
+    assert.deepEqual((await sheet.readTab(REF)).values, [['Route', 'Date', 'Pilot'], ['EGLL-EGKK'], ['EGKK-EGLL'], ['', '11/13/2026', 'Sam Jones']]);
+    assert.deepEqual(seen.info, ['Local sheet: emptied 4 cells in 2 ranges']);
+    await sheet.clear(REF, 'x', []);
+    assert.equal(seen.info.length, 1, 'no ranges, nothing to say');
+    await assert.rejects(sheet.clear(REF, 'x', ['nonsense']), (e: unknown) => e instanceof SheetsError);
+  });
+
+  it('shows a number written into a cell with the date format as the date, as a sheet does', async () => {
+    csv('Route,Date\nEGLL-EGKK,\n');
+    await sheet.setNumberFormat(REF, 0, 1, [2], { type: 'DATE', pattern: 'm/d/yyyy' });
+    await sheet.update(REF, 'x', [{ a1: 'B2', value: 46376 }]);
+    assert.deepEqual((await sheet.readTab(REF)).values[1], ['EGLL-EGKK', '12/20/2026']);
+  });
+
   it('says in the log what it wrote, cell by cell', async () => {
     csv('A,B\n1,\n');
     await sheet.update(REF, 'x', [{ a1: 'B2', value: 427 }, { a1: 'C2', value: true }]);

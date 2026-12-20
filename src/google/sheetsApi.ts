@@ -34,6 +34,7 @@ export interface Cell {
 
 const BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
 const TIMEOUT_MS = 20_000;
+const CLEAR_RANGES_PER_REQUEST = 400;
 
 /** `'My Tab'` with any quote inside doubled, as A1 ranges need. */
 const quoteTab = (title: string) => `'${title.replace(/'/g, "''")}'`;
@@ -49,6 +50,11 @@ export interface SheetsPort {
   forgetTab?(ref: SheetRef): void;
   /** Every tab of the sheet. */
   tabs?(ref: SheetRef): Promise<Array<{ gid: string; title: string }>>;
+  /**
+   * Empty the cells of these A1 ranges (`E5:E40`, `H7`, no tab name) and nothing else: their formatting, colours, checkboxes and other validation stay as
+   * they are. Only values are cleared. A range is never given a formula's cell: the caller leaves those out.
+   */
+  clear?(ref: SheetRef, title: string, ranges: string[]): Promise<void>;
 }
 
 /** The most of a reply from Google that is read: a tab bigger than this is refused rather than held in memory and parsed on the bot's only thread. */
@@ -198,6 +204,13 @@ export class SheetsApi implements SheetsPort {
         },
       })),
     });
+  }
+
+  /** Empty the cells of these ranges (their values only), a few hundred ranges to a request. */
+  async clear(ref: SheetRef, title: string, ranges: string[]): Promise<void> {
+    for (let i = 0; i < ranges.length; i += CLEAR_RANGES_PER_REQUEST) {
+      await this.call('POST', `${BASE}/${ref.id}/values:batchClear`, { ranges: ranges.slice(i, i + CLEAR_RANGES_PER_REQUEST).map((r) => `${quoteTab(title)}!${r}`) });
+    }
   }
 
   /** Write cells in one request. Values are stored as given (RAW), so text is never treated as a formula. */

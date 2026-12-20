@@ -12,7 +12,11 @@ import { RoleConsole } from '../src/discord/roleConsole.js';
 import { mayDo } from '../src/discord/roleAccess.js';
 import { FerryService, type FerrySheetWriter } from '../src/services/ferry.js';
 import { ALL_TASKS, TASKS, type TaskId } from '../src/services/roleTasks.js';
-import { WriteBackError, type SheetWriteBack } from '../src/services/writeback.js';
+import { SheetWriteBack, WriteBackError } from '../src/services/writeback.js';
+import { toCsv } from '../src/google/localSheet.js';
+import { tokenProvider } from '../src/google/serviceAccount.js';
+import { SheetsApi } from '../src/google/sheetsApi.js';
+import { FakeGoogle, makeServiceAccount, SHEET_ID, TAB_GID } from './fake-google.js';
 import { CHANNEL, GUILD, HOUR, makeHarness, sj, T0, type Harness } from './helpers.js';
 import { FakeChannel, FakeUser, makeDiscordHarness, settle, type DiscordHarness } from './discord-helpers.js';
 
@@ -88,8 +92,8 @@ describe('who may do what', () => {
     assert.deepEqual(h.store.getRoleAccess(role.id)!.panelIds, []);
   });
 
-  it('has 26 tasks, three of which (receiving reports, being told of a flight a pilot gave up, and being told an aircraft needs servicing) are not something chosen from a menu', () => {
-    assert.equal(TASKS.length, 26);
+  it('has 29 tasks, three of which (receiving reports, being told of a flight a pilot gave up, and being told an aircraft needs servicing) are not something chosen from a menu', () => {
+    assert.equal(TASKS.length, 29);
     assert.deepEqual(TASKS.filter((t) => !t.menu).map((t) => t.id), ['reports', 'cover', 'service']);
   });
 });
@@ -111,7 +115,9 @@ describe('the settings page and the posted menu', () => {
       channels: { cache: new Map([[MENU_CHANNEL, channel(MENU_CHANNEL, 'dispatch')], [NEW_CHANNEL, channel(NEW_CHANNEL, 'ops')]]) },
     } as unknown as Guild;
   };
-  const optionsOf = (c: FakeChannel) => c.live.at(-1)!.payload.components[0].toJSON().components[0].options.map((o: { value: string }) => o.value);
+  /** Every choice of the menu, across its drop-downs. */
+  const optionsOf = (c: FakeChannel) => c.live.at(-1)!.payload.components.flatMap((r: any) => r.toJSON().components[0].options.map((o: { value: string }) => o.value));
+  const dropDowns = (c: FakeChannel) => c.live.at(-1)!.payload.components.length;
   const chan = (id = MENU_CHANNEL) => d.client.channel(id);
   const save = (over: Partial<Parameters<RoleConsole['save']>[0]> = {}) => console_.save({ guild: GUILD, roleId: ROLE, channelId: MENU_CHANNEL, panelIds: [h.panel.id], tasks: ['refresh', 'reports'], ...over });
 
@@ -132,7 +138,7 @@ describe('the settings page and the posted menu', () => {
     const view = await console_.view(GUILD);
     assert.deepEqual(view.entries.map((e) => [e.name, e.owner, e.id]), [['Server owner and admins', true, null]]);
     assert.deepEqual(view.roles, [{ id: ROLE, name: 'Dispatcher' }], 'not @everyone, not a bot role');
-    assert.equal(view.tasks.length, 26);
+    assert.equal(view.tasks.length, 29);
     assert.deepEqual(view.airlines, [{ id: h.panel.id, name: 'Test Air' }]);
   });
 
@@ -199,15 +205,19 @@ describe('the settings page and the posted menu', () => {
   it('needs only a channel for the owner and admins, and gives them every task', async () => {
     const saved = await save({ roleId: null, panelIds: [], tasks: [] });
     assert.equal(saved.entry.owner, true);
-    assert.equal(optionsOf(chan()).length, 23);
+    assert.equal(optionsOf(chan()).length, 26, 'every task that is chosen from a menu');
+    assert.equal(dropDowns(chan()), 2, 'a drop-down holds 25, so the tasks are shared between two, each group whole');
     assert.match(chan().live[0]!.payload.content, /the server owner and admins · every airline/);
   });
 
   it('keeps every menu inside what Discord allows', () => {
     const access = h.store.saveRoleAccess({ guildId: GUILD, roleId: null, channelId: MENU_CHANNEL, panelIds: [], tasks: [], now: T0 });
-    const json = menuMessage(h.store, access)!.components[0]!.toJSON() as unknown as { components: Array<{ options: Array<{ label: string; description: string }> }> };
-    assert.ok(json.components[0]!.options.length <= 25);
-    for (const o of json.components[0]!.options) assert.ok(o.label.length <= 100 && o.description.length <= 100);
+    const rows = menuMessage(h.store, access)!.components.map((r) => (r.toJSON() as unknown as { components: Array<{ custom_id: string; options: Array<{ label: string; description: string; value: string }> }> }).components[0]!);
+    assert.ok(rows.length >= 1 && rows.length <= 5);
+    assert.equal(new Set(rows.map((r) => r.custom_id)).size, rows.length, 'each drop-down has an ID of its own');
+    for (const r of rows) assert.ok(r.options.length >= 1 && r.options.length <= 25);
+    assert.equal(new Set(rows.flatMap((r) => r.options.map((o) => o.value))).size, rows.flatMap((r) => r.options).length, 'no task twice');
+    for (const o of rows.flatMap((r) => r.options)) assert.ok(o.label.length <= 100 && o.description.length <= 100);
   });
 });
 
@@ -751,6 +761,312 @@ describe('the task screens', () => {
     const check = await submit(await open(await choose('import'), 'Upload a file'), { file: { name: 'flights.csv', size: csvFile.length, url: 'https://cdn.discordapp.com/ephemeral-attachments/1/2/flights.csv' } });
     clean(await click(check, 'Apply'), 'import');
     assert.equal(h.jobs.open(pid()).length, 2);
+  });
+
+  /* ---- Clear sheet and Import schedule: the airline's schedule in a pretend Google Sheet that the bot can write to and read back ---- */
+
+  const SCHEDULE_HEADER = ['Flight No', 'Route', 'Distance (NM)', 'Date', 'Week #', 'Landing Window Zulu', 'Landing Window US Central', 'Pilot', 'Aircraft', 'Flight Completed (by Pilot)', 'Pilot Paid', 'Profit Made', 'Pilot Pay'];
+  const scheduleRow = (route: string, date: string, o: { pilot?: string; done?: boolean; paid?: boolean; pay?: string } = {}): string[] => [
+    '', route, '', date, 'Week 2', '0600-2359z', 'Thu 0000 - Thu 1759 CT', o.pilot ?? '', 'A320', o.done ? 'TRUE' : 'FALSE', o.paid ? 'TRUE' : 'FALSE', '', o.pay ?? '',
+  ];
+  /** The contract's file: one Saturday flight of the week the sheet has already, three flights of the week after, two of the week after that. */
+  const NOV_FILE = [
+    'departure,arrival,landing_slot_start_time,landing_slot_end_time,payload_type,payload_amount',
+    'KORD,KSFO,2026-11-14T12:00:00Z,2026-11-15T05:59:59Z,cargo,64100',
+    'EFHK,EBBR,2026-11-15T06:00:00Z,2026-11-15T23:59:59Z,passengers,313',
+    'LIRF,EGLL,2026-11-15T06:00:00Z,2026-11-15T23:59:59Z,passengers,189',
+    'KMIA,KORD,2026-11-17T12:00:00Z,2026-11-18T05:59:59Z,passengers,200',
+    'EGLL,LFPG,2026-11-22T06:00:00Z,2026-11-22T23:59:59Z,passengers,150',
+    'EGLL,EGKK,2026-11-22T06:00:00Z,2026-11-22T23:59:59Z,cargo,12000',
+  ].join('\n');
+  const FILE_URL = 'https://cdn.discordapp.com/ephemeral-attachments/1/2/schedule.csv';
+
+  const withSheet = (o: { file?: string; key?: boolean } = {}) => {
+    const { account, publicKey } = makeServiceAccount();
+    const g = new FakeGoogle(publicKey);
+    // two flights that have been flown (one of them paid) and three still to fly
+    g.values = [
+      SCHEDULE_HEADER,
+      scheduleRow('EGLL-EGCC', '11/12/2026', { pilot: 'Alex Smith', done: true, paid: true, pay: '$300.00' }),
+      scheduleRow('EGCC-EGLL', '11/13/2026', { pilot: 'Sam Jones', done: true, pay: '$250.00' }),
+      scheduleRow('EGLL-EGKK', '11/13/2026'),
+      scheduleRow('EGKK-EGLL', '11/13/2026'),
+      scheduleRow('EGLL-EGPH', '11/13/2026'),
+    ];
+    g.formulas.set('M3', '=L3*0.15'); // the pay of one flight is worked out by the sheet
+    const wb = new SheetWriteBack(new SheetsApi(tokenProvider(account, g.fetchFn, () => h.clock.now), g.fetchFn), account.email, { now: () => h.clock.now, settleMs: 0 });
+    const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      // the public copy of the tab (what the hourly read sees), and a file attached in Discord
+      if (url.startsWith('https://docs.google.com/spreadsheets/d/')) return new Response(toCsv(g.values), { status: 200, headers: { 'content-type': 'text/csv' } });
+      if (url.startsWith('https://cdn.discordapp.com/')) return new Response(o.file ?? NOV_FILE);
+      return g.fetchFn(input, init);
+    }) as typeof fetch;
+    h.store.updatePanel(pid(), { sheetId: SHEET_ID, sheetGid: String(TAB_GID) });
+    d = makeDiscordHarness(h, { fshub: true, writeback: o.key === false ? null : wb, fetchFn });
+    return g;
+  };
+  const sheetJson = (g: FakeGoogle) => JSON.stringify([g.values, [...g.formulas]]);
+  const bytesOf = (f: any): string => (f.attachment as Buffer).toString('utf8');
+
+  it('clears the sheet only after showing what will go, keeps the headings and formulas, closes the panel’s flights and attaches a copy', async () => {
+    const g = withSheet();
+    await d.ctx.refresher.refresh(panel());
+    assert.equal(h.jobs.open(pid()).length, 3);
+
+    const home = await choose('clear-sheet');
+    clean(home, 'clear-sheet home');
+    assert.match(home.content, /The sheet has \*\*5 flights\*\* in it now/);
+    assert.match(home.content, /The panel has 3 open flights, and they are closed too/);
+    assert.deepEqual(labels(home), ['Clear the sheet…', 'Cancel']);
+    const check = await click(home, 'Clear the sheet…');
+    clean(check, 'clear-sheet check');
+    assert.match(check.content, /Check before applying/);
+    assert.match(check.content, /\*\*5 flights\*\* will be removed from the sheet with everything typed against them/);
+    assert.match(check.content, /\*\*1 flight\*\* has a pilot pay in the sheet that is \*\*not ticked as paid\*\*/);
+    assert.match(check.content, /heading row, formatting, colours and formulas stay/);
+    assert.match(check.content, /cannot be undone/);
+    assert.equal(g.clears.length, 0, 'nothing is done before the button is pressed');
+    assert.equal(h.jobs.open(pid()).length, 3);
+
+    const done = await click(check, 'Clear the sheet');
+    clean(done, 'clear-sheet done');
+    assert.match(done.content, /✅ \*\*Sheet cleared\.\*\* 5 flights removed/);
+    assert.match(done.content, /3 open flights were closed/);
+    assert.deepEqual(done.files.map((f: any) => f.name), ['schedule-before-clear-2026-11-11.csv']);
+    assert.match(bytesOf(done.files[0]), /Alex Smith/, 'the copy is the sheet as it was');
+    assert.match(bytesOf(done.files[0]), /Route,/);
+    assert.deepEqual(g.values[0], SCHEDULE_HEADER);
+    assert.equal(g.cell('B2'), '');
+    assert.equal(g.cell('H3'), '');
+    assert.equal(g.cell('M3'), '$250.00', 'a cell the sheet works out itself is left');
+    assert.equal(g.formulas.get('M3'), '=L3*0.15');
+    assert.equal(h.jobs.open(pid()).length, 0, 'the panel no longer lists flights that are not in the sheet');
+
+    const again = await click(check, 'Clear the sheet');
+    assert.match(again.content, /already done/);
+    assert.equal(g.clears.length, 1);
+  });
+
+  it('tells the pilots holding a flight when the sheet is cleared', async () => {
+    withSheet();
+    await d.ctx.refresher.refresh(panel());
+    const open = h.jobs.open(pid())[0]!;
+    h.jobs.reserve(open.job.id, [1], { discordId: PILOT, username: 'alex' });
+    const check = await click(await choose('clear-sheet'), 'Clear the sheet…');
+    assert.match(check.content, /the 1 pilot holding a flight is told/);
+    const done = await click(check, 'Clear the sheet');
+    assert.match(done.content, /3 open flights were closed, and 1 pilot told their reservation was released/);
+    assert.deepEqual(h.emitted.filter((e) => e.type === 'released').map((e: any) => e.notice.discordId), [PILOT]);
+  });
+
+  it('will not clear a sheet it cannot write to, and says why', async () => {
+    withSheet({ key: false });
+    assert.match((await choose('clear-sheet')).content, /this bot has no Google key/);
+    withSheet();
+    h.store.updatePanel(pid(), { writeback: false });
+    assert.match((await choose('clear-sheet')).content, /Writing into the sheet is turned off/);
+    h.store.updatePanel(pid(), { writeback: true, sheetId: null });
+    assert.match((await choose('clear-sheet')).content, /doesn't read its flights from a Google Sheet/);
+  });
+
+  it('adds the schedule file one week at a time, and says the file is old once every week is in', async () => {
+    const g = withSheet();
+    await d.ctx.refresher.refresh(panel());
+    const before = h.jobs.open(pid()).length;
+
+    const s = await choose('import-schedule');
+    clean(s, 'import-schedule home');
+    assert.deepEqual(labels(s), ['Upload the CSV file', 'Close']);
+    const form = await open(s, 'Upload the CSV file');
+    const check = await submit(form, { file: { name: 'schedule.csv', size: NOV_FILE.length, url: FILE_URL } });
+    clean(check, 'import-schedule week 1');
+    assert.match(check.content, /Check before applying/);
+    assert.match(check.content, /Add \*\*Sun 15 Nov to Sat 21 Nov\*\* \(Week 3\) from \*\*schedule\.csv\*\* to the sheet\?/);
+    assert.match(check.content, /\*\*3 flights\*\* \(3 passenger, 0 cargo\).* rows 7 to 9/);
+    assert.match(check.content, /1 flight in the file belongs to weeks the sheet already has, and is not added/);
+    assert.match(check.content, /1 more week in the file after this one, starting Sun 22 Nov/);
+    assert.equal(g.writes.length, 0, 'nothing is written before the button is pressed');
+
+    const done = await click(check, 'Import this week');
+    clean(done, 'import-schedule done');
+    assert.match(done.content, /✅ \*\*Added 3 flights\*\* for \*\*Sun 15 Nov to Sat 21 Nov\*\* \(Week 3\) to rows 7 to 9 of the sheet/);
+    assert.match(done.content, /1 more week in the file, the next starting Sun 22 Nov/);
+    assert.deepEqual([g.cell('B7'), g.cell('D7'), g.cell('E7'), g.cell('F7')], ['EFHK-EBBR', '11/15/2026', 'Week 3', '0600-2359z']);
+    assert.equal(g.cell('B9'), 'KMIA-KORD');
+    assert.equal(h.jobs.open(pid()).length, before + 3, 'the panel has the new flights straight away');
+    assert.ok(labels(done).includes('Import the next week'));
+
+    const next = await click(done, 'Import the next week');
+    assert.match(next.content, /\(Week 4\)/);
+    assert.match(next.content, /\*\*2 flights\*\* \(1 passenger, 1 cargo\).* rows 10 to 11/);
+    assert.match(next.content, /This is the last week in the file/);
+    const last = await click(next, 'Import this week');
+    assert.match(last.content, /That was the last week in the file/);
+    assert.deepEqual(labels(last), ['Done'], 'nothing more to do with this file');
+    assert.equal(g.cell('B11'), 'EGLL-EGKK');
+
+    // the same file again: nothing is changed, and the person is told it is old
+    const frozen = sheetJson(g);
+    const writes = g.writes.length;
+    const again = await submit(await open(await choose('import-schedule'), 'Upload the CSV file'), { file: { name: 'schedule.csv', size: NOV_FILE.length, url: FILE_URL } });
+    clean(again, 'import-schedule old');
+    assert.match(again.content, /⚠️ \*\*This schedule is old\.\*\*/);
+    assert.match(again.content, /check the CSV file/i);
+    assert.match(again.content, /6 flights, with landing windows from Sat 14 Nov to Sun 22 Nov/);
+    assert.match(again.content, /already has flights up to Sun 22 Nov/);
+    assert.deepEqual(labels(again), ['Upload a different file', 'Close']);
+    assert.equal(sheetJson(g), frozen);
+    assert.equal(g.writes.length, writes);
+  });
+
+  it('refuses a file that is not the schedule, changing nothing', async () => {
+    const g = withSheet({ file: 'route,date\nKORD-KSFO,11/15/2026\n' });
+    const frozen = sheetJson(g);
+    const bad = await submit(await open(await choose('import-schedule'), 'Upload the CSV file'), { file: { name: 'other.csv', size: 40, url: FILE_URL } });
+    clean(bad, 'import-schedule bad file');
+    assert.match(bad.content, /doesn't look like the schedule file from Aeroconomy/);
+    assert.deepEqual(labels(bad), ['Try another file', 'Close']);
+    const elsewhere = await submit(await open(await choose('import-schedule'), 'Upload the CSV file'), { file: { name: 'x.csv', size: 40, url: 'https://example.com/x.csv' } });
+    assert.match(elsewhere.content, /only read files uploaded to Discord/);
+    const huge = await submit(await open(await choose('import-schedule'), 'Upload the CSV file'), { file: { name: 'x.csv', size: 5_000_000, url: FILE_URL } });
+    assert.match(huge.content, /larger than 1024 KB/);
+    assert.equal(sheetJson(g), frozen);
+    assert.equal(g.writes.length, 0);
+  });
+
+  it('will not import into a sheet it cannot write to, and says why', async () => {
+    withSheet({ key: false });
+    assert.match((await choose('import-schedule')).content, /this bot has no Google key/);
+  });
+
+  describe('cancelling a flight', () => {
+    const PICK = 'A flight with a pilot';
+    /** The open flight EGLL-EGKK, which is row 4 of the sheet the tests use. */
+    const flightRow4 = () => h.jobs.open(pid()).find((v) => v.legs[0]!.dep === 'EGLL' && v.legs[0]!.arr === 'EGKK')!;
+    const alexReserves = (id: number) => h.jobs.reserve(id, [1], { discordId: PILOT, username: 'alex' });
+
+    it('shows who is told and what the sheet gets, does nothing until the button, then marks the sheet, takes the pilot off and tells them', async () => {
+      const g = withSheet();
+      const alex = d.client.user(new FakeUser(PILOT, 'alex'));
+      await d.ctx.refresher.refresh(panel());
+      const flight = flightRow4();
+      alexReserves(flight.job.id);
+      const code = flight.job.code;
+
+      const home = await choose('cancel-flight');
+      clean(home, 'cancel home');
+      assert.match(home.content, /Choose the flight to cancel, or type its ID/);
+      assert.deepEqual(labels(home), [PICK, 'Type a flight ID', 'Close']);
+      const list = parts(home.components).find((c) => c.placeholder === PICK);
+      assert.deepEqual(list.options.map((o: any) => o.value), [String(flight.job.id)], 'only the flight with a pilot is listed');
+      assert.match(list.options[0].label, /EGLL → EGKK · alex/);
+
+      const check = await component(idOf(home, PICK), 'string', [String(flight.job.id)]);
+      clean(check, 'cancel check');
+      assert.match(check.content, /Check before applying/);
+      assert.match(check.content, new RegExp(`Cancel \\*\\*${code}\\*\\* \\(EGLL → EGKK\\)\\?`));
+      assert.match(check.content, new RegExp(`<@${PILOT}> holds it\\. They are taken off it and told in a private message that management cancelled it and to contact them for further details`));
+      assert.match(check.content, /Pilot cell becomes \*\*CANCELLED\*\* and the Flight Completed box is ticked/);
+      assert.deepEqual(labels(check), ['Cancel the flight', 'Go back', 'Keep the flight']);
+      assert.equal(g.cell('H4'), '', 'nothing is written before the button is pressed');
+      assert.equal(h.store.getJob(flight.job.id)!.status, 'open');
+
+      const done = await click(check, 'Cancel the flight');
+      clean(done, 'cancel done');
+      assert.match(done.content, new RegExp(`✅ \\*\\*${code}\\*\\* \\(EGLL → EGKK\\) is cancelled\\. <@${PILOT}> was taken off it and told in a private message\\.`));
+      assert.match(done.content, /shows CANCELLED against it, with the Flight Completed box ticked/);
+      assert.equal(g.cell('H4'), 'CANCELLED');
+      assert.equal(g.cell('J4'), 'TRUE');
+      assert.equal(h.store.getJob(flight.job.id)!.status, 'expired');
+      assert.equal(h.store.getJobView(flight.job.id)!.legs[0]!.holder, null);
+      assert.equal(h.jobs.open(pid()).length, 2);
+      await settle(40);
+      assert.match(alex.lastText, new RegExp(`^Heads up: flight \\*\\*${code}\\*\\* \\(leg 1\\) has been cancelled by your airline's management, so your reservation was released\\. Please contact them for further details\\.$`));
+
+      assert.match((await click(check, 'Cancel the flight')).content, /already done/);
+      assert.equal(h.emitted.filter((e) => e.type === 'released').length, 1);
+
+      // The next read of the sheet agrees with it: still closed, and the pilot is not told a second time.
+      await d.ctx.refresher.refresh(panel());
+      await settle(40);
+      assert.equal(h.jobs.open(pid()).length, 2);
+      assert.equal(h.emitted.filter((e) => e.type === 'released').length, 1);
+    });
+
+    it('cancels a flight picked by typing its ID, which nobody has reserved, and says so before it does', async () => {
+      const g = withSheet();
+      await d.ctx.refresher.refresh(panel());
+      const flight = flightRow4();
+      const home = await choose('cancel-flight');
+      assert.match(home.content, /No flight has a pilot or a backup right now, so type the ID of the flight\./);
+      assert.deepEqual(labels(home), ['Type a flight ID', 'Close']);
+      const check = await submit(await open(home, 'Type a flight ID'), { text: { code: ` ${flight.job.code.toLowerCase()} ` } });
+      clean(check, 'cancel typed');
+      assert.match(check.content, /Nobody has reserved it\./);
+      const done = await click(check, 'Cancel the flight');
+      assert.match(done.content, /Nobody had reserved it\./);
+      assert.deepEqual([g.cell('H4'), g.cell('J4')], ['CANCELLED', 'TRUE']);
+      assert.equal(h.store.getJob(flight.job.id)!.status, 'expired');
+      assert.equal(h.emitted.filter((e) => e.type === 'released').length, 0);
+    });
+
+    it('says when a typed ID is not an open flight of this airline, or is empty', async () => {
+      withSheet();
+      await d.ctx.refresher.refresh(panel());
+      const form = await open(await choose('cancel-flight'), 'Type a flight ID');
+      assert.match((await submit(form, { text: { code: 'NOSUCH-1' } })).content, /I can't find an open flight with the ID “NOSUCH-1” on this panel/);
+      assert.match((await submit(form, { text: { code: '   ' } })).content, /Type the flight's ID, as it is on the panel/);
+      assert.equal(h.jobs.open(pid()).length, 3);
+    });
+
+    it('names the pilot the sheet shows for a flight nobody reserved here, as one it cannot message', async () => {
+      const g = withSheet();
+      g.values[3]![7] = 'Taylor';
+      await d.ctx.refresher.refresh(panel());
+      const flight = flightRow4();
+      const check = await submit(await open(await choose('cancel-flight'), 'Type a flight ID'), { text: { code: flight.job.code } });
+      assert.match(check.content, /The sheet names \*\*Taylor\*\* for it\. That is replaced by CANCELLED, and I can't message them: tell them yourself\./);
+      await click(check, 'Cancel the flight');
+      assert.equal(g.cell('H4'), 'CANCELLED');
+    });
+
+    it('cancels nothing, and keeps the pilot, when the sheet shows the flight as flown', async () => {
+      const g = withSheet();
+      await d.ctx.refresher.refresh(panel());
+      const flight = flightRow4();
+      alexReserves(flight.job.id);
+      const check = await component(idOf(await choose('cancel-flight'), PICK), 'string', [String(flight.job.id)]);
+      g.values[3]![9] = 'TRUE'; // ticked in the sheet since the screen was opened
+      const done = await click(check, 'Cancel the flight');
+      assert.match(done.content, new RegExp(`⚠️ \\*\\*${flight.job.code}\\*\\* isn't cancelled: The sheet already shows that flight as completed`));
+      assert.equal(g.cell('H4'), '');
+      assert.equal(h.store.getJob(flight.job.id)!.status, 'open');
+      assert.equal(h.store.getJobView(flight.job.id)!.legs[0]!.holder?.discordId, PILOT);
+      assert.equal(h.emitted.filter((e) => e.type === 'released').length, 0);
+    });
+
+    it('only changes the panel for an airline with no sheet, and says importing the list again would open the flight', async () => {
+      h.jobs.sync(pid(), [sj('a', 'EGLL-EGKK')]);
+      const flight = h.jobs.open(pid())[0]!;
+      alexReserves(flight.job.id);
+      const check = await component(idOf(await choose('cancel-flight'), PICK), 'string', [String(flight.job.id)]);
+      assert.match(check.content, /This airline has no sheet, so only the panel changes\. Importing the flight list again would open the flight again unless it is left out of the file\./);
+      const done = await click(check, 'Cancel the flight');
+      assert.match(done.content, /The airline has no sheet, so only the panel changed\./);
+      assert.equal(h.store.getJob(flight.job.id)!.status, 'expired');
+      assert.deepEqual(h.emitted.filter((e) => e.type === 'released').map((e: any) => e.notice.discordId), [PILOT]);
+    });
+
+    it('will not cancel from a sheet it cannot write to, and says what to do instead', async () => {
+      withSheet({ key: false });
+      const s = await choose('cancel-flight');
+      assert.match(s.content, /I can't write to this airline's sheet, so I can't cancel a flight from here[^]*Write \*\*CANCELLED\*\* in the flight's Pilot cell yourself and tick its Flight Completed box\. I'll close the flight, take the pilot off it and tell them\./);
+      assert.deepEqual(labels(s), ['Close']);
+      withSheet();
+      h.store.updatePanel(pid(), { writeback: false });
+      assert.match((await choose('cancel-flight')).content, /I can't write to this airline's sheet/);
+    });
   });
 
   it('adds a panel for the role, refuses a second one by the same name, and deletes one only after asking', async () => {

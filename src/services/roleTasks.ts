@@ -12,11 +12,14 @@ export type TaskId =
   | 'ferry'
   | 'refresh'
   | 'release'
+  | 'cancel-flight'
   | 'divert'
   | 'cover'
   | 'service'
   | 'import'
   | 'sheet'
+  | 'clear-sheet'
+  | 'import-schedule'
   | 'numbers'
   | 'panel-add'
   | 'panel-remove'
@@ -55,12 +58,15 @@ export const TASKS: readonly TaskDef[] = [
 
   task('refresh', 'Flights', 'Update the flight list now', 'Read the flights again and redraw the panel'),
   task('release', 'Flights', 'Remove a pilot from a flight', 'The pilot is told, and the flight opens again; also removes a ferry flight'),
+  task('cancel-flight', 'Flights', 'Cancel flight', "Cancel a flight: its pilot is taken off and told, and the sheet is marked CANCELLED and ticked"),
   task('divert', 'Flights', 'Complete a flight that diverted', "Mark a pilot's flight completed when it diverted and FsHub did not show it whole; the pilot is told"),
   task('cover', 'Flights', 'Be told when a pilot gives up a flight', 'Posted in their channel once its window is open, so someone can be found to fly it', 'airline', false),
   task('service', 'Flights', 'Be told when an aircraft needs servicing', 'Posted in their channel, by tail number: 10, 5 and 1 hours before its 100-hour check is due, and when its internal or external wear and tear reaches 75% and 90%', 'airline', false),
   task('ferry', 'Flights', 'Manage ferry flights', 'Asked in their channel to approve or deny each ferry; add one by direct message (add ferry); change a route, give one to a pilot or remove one'),
   task('import', 'Flights', 'Upload a flight list', 'Load a file of flights, or get an example file'),
   task('sheet', 'Flights', 'Change the Google Sheet connection', 'Which sheet is read, and whether names are written to it'),
+  task('clear-sheet', 'Flights', 'Clear sheet', 'Remove every flight and its pay from the sheet; headings and formatting stay; a backup comes to you'),
+  task('import-schedule', 'Flights', 'Import schedule', "Add a week of flights from the contract's CSV file to the sheet, one week at a time"),
   task('numbers', 'Flights', 'Turn automatic flight numbers on or off', 'Flight numbers taken from Aeroconomy'),
 
   task('panel-add', 'Flight panels', 'Add or move a flight panel', 'Create an airline panel, or change its channel', 'server'),

@@ -590,6 +590,19 @@ describe('the messages that stay on whatever is switched off', () => {
     assert.match(alice.lastText, /^Heads up: flight \*\*TST-001\*\* \(leg 1\) is no longer listed, so your reservation was released\.$/);
   });
 
+  it("tells a pilot their flight was cancelled by management, to contact them, whether a manager cancelled it here or wrote CANCELLED in the sheet", async () => {
+    off(alice);
+    off(bob);
+    h.jobs.reserve(idOf('a'), [1], USER_A);
+    h.jobs.reserve(idOf('b'), [1], USER_B);
+    h.jobs.cancelByManager(h.store.getPanel(pid())!, idOf('a'));
+    h.jobs.sync(pid(), [sj('a', 'EGLL-EGKK'), sj('b', 'EGKK-EGCC', { closed: true, cancelled: true })]);
+    await settle();
+    const wording = (code: string) => new RegExp(`^Heads up: flight \\*\\*${code}\\*\\* \\(leg 1\\) has been cancelled by your airline's management, so your reservation was released\\. Please contact them for further details\\.$`);
+    assert.match(alice.lastText, wording('TST-001'));
+    assert.match(bob.lastText, wording('TST-002'));
+  });
+
   it('tells a pilot their reservation was released when its route changed', async () => {
     off(alice);
     h.jobs.reserve(idOf('a'), [1], USER_A);

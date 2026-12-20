@@ -74,8 +74,12 @@ export class FakeGoogle {
   readonly spilled = new Set<string>();
   /** The number format of cells that have one (by A1 address): what `columnNumberFormats` reads and `setNumberFormat` changes. */
   readonly formats = new Map<string, { type: string; pattern?: string }>();
+  /** Every `values:batchClear` payload, in order. */
+  readonly clears: Array<{ ranges: string[] }> = [];
   /** The format changes asked for, in order (each is the `requests` of one call). */
   readonly formatChanges: any[][] = [];
+  /** The tab's number of rows, when a test wants writes past the end of it refused as Google refuses them (null: no limit). */
+  maxRows: number | null = null;
   /** Makes the next number-format change fail, as a sheet the bot may write values to but not format would. */
   failFormatChange = false;
   /** Runs once, just before the next values read answers (to simulate the sheet changing under the bot). */
@@ -164,8 +168,9 @@ export class FakeGoogle {
     if (method === 'GET' && rest.includes('/values/')) {
       const range = decodeURIComponent(rest.split('/values/')[1]!.split('?')[0]!);
       if (range !== `'${this.title}'`) return this.json(400, { error: { message: 'Unable to parse range' } });
-      this.beforeNextRead?.();
-      this.beforeNextRead = null;
+      const hook = this.beforeNextRead;
+      this.beforeNextRead = null; // cleared first, so that the hook can set the next one
+      hook?.();
       // The real API leaves off empty trailing cells and rows. A FORMULA read shows a cell's formula where it has one (its shown value may be empty).
       const stored = rest.includes('valueRenderOption=FORMULA');
       const source = this.values.map((r) => [...r]);
@@ -186,6 +191,25 @@ export class FakeGoogle {
       while (rows.length > 0 && rows.at(-1)!.length === 0) rows.pop();
       return this.json(200, { range, majorDimension: 'ROWS', values: rows });
     }
+    if (method === 'POST' && rest.endsWith('/values:batchClear')) {
+      if (this.mode === 'view-only') return this.json(403, { error: { message: 'The caller does not have permission' } });
+      this.clears.push(body);
+      for (const range of body.ranges as string[]) {
+        const m = /^'((?:[^']|'')*)'!([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/.exec(range);
+        if (!m || m[1]!.replace(/''/g, "'") !== this.title) return this.json(400, { error: { message: 'Unable to parse range' } });
+        const [c1, r1, c2, r2] = [colIndex(m[2] as string), Number(m[3]), colIndex((m[4] ?? m[2]) as string), Number(m[5] ?? m[3])];
+        for (let row = r1; row <= r2; row++) {
+          for (let col = c1; col <= c2; col++) {
+            const a1 = `${String.fromCharCode(65 + col)}${row}`;
+            this.formulas.delete(a1);
+            if (this.spilled.has(a1)) continue;
+            const cells = this.values[row - 1];
+            if (cells && col < cells.length) cells[col] = '';
+          }
+        }
+      }
+      return this.json(200, { spreadsheetId: SHEET_ID, clearedRanges: body.ranges });
+    }
     if (method === 'POST' && rest.endsWith('/values:batchUpdate')) {
       if (this.mode === 'view-only') return this.json(403, { error: { message: 'The caller does not have permission' } });
       const hook = this.beforeNextWrite;
@@ -197,11 +221,14 @@ export class FakeGoogle {
         if (!m || m[1]!.replace(/''/g, "'") !== this.title) return this.json(400, { error: { message: 'Unable to parse range' } });
         const row = Number(m[3]) - 1;
         const col = colIndex(m[2] as string);
+        if (this.maxRows !== null && row >= this.maxRows) return this.json(400, { error: { message: 'Range exceeds grid limits' } });
         while (this.values.length <= row) this.values.push([]);
         const cells = this.values[row]!;
         while (cells.length <= col) cells.push('');
         const v = item.values[0]?.[0];
-        cells[col] = typeof v === 'boolean' ? (v ? 'TRUE' : 'FALSE') : String(v ?? '');
+        // A number in a cell with the date format shows as a date, as in a real sheet (days since 30 December 1899).
+        const date = typeof v === 'number' && ['DATE', 'DATE_TIME'].includes(this.formats.get(`${m[2]}${m[3]}`)?.type ?? '') ? new Date(Date.UTC(1899, 11, 30) + v * 86_400_000) : null;
+        cells[col] = typeof v === 'boolean' ? (v ? 'TRUE' : 'FALSE') : date ? `${date.getUTCMonth() + 1}/${date.getUTCDate()}/${date.getUTCFullYear()}` : String(v ?? '');
       }
       return this.json(200, { totalUpdatedCells: body.data.length });
     }

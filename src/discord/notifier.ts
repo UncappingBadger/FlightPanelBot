@@ -12,7 +12,8 @@ const REASON: Record<ReleasedNotice['reason'], string> = {
   removed: 'is no longer listed, so your reservation was released',
   changed: 'changed (different route), so your reservation was released. Check the panel and reserve again if you still want it',
   admin: "was released by your airline's management",
-  cancelled: 'was cancelled by the airline, so your reservation was released',
+  // A flight is cancelled by a manager, in the Cancel flight task or by writing CANCELLED in the sheet: the same message either way.
+  cancelled: "has been cancelled by your airline's management, so your reservation was released. Please contact them for further details",
 };
 
 /** A server's members are listed this many at a time, and at most this many times (so a very large server is not read in full). */

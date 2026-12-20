@@ -375,6 +375,13 @@ What to do:
     a person would have waited for.
  3. Press buttons, reserve and complete flights, run /setup refresh, as you would. Then quit from the icon's menu.
 
+To try the manager tasks (Clear sheet, Import schedule, Cancel flight): on the setup page, under "Who can do what", choose a channel for
+"Server owner and admins". Its menu is posted there, with every task. They write into the made-up sheet (a file), never into Google.
+ * Clear sheet empties the made-up airline's flights and keeps its headings; the made-up sheet then stops adding flights of its own.
+ * Import schedule asks for the contract's CSV and adds one week of it at a time, so press it again for each week. A week whose
+   window is already over by this build's fast clock is skipped, and a file already in is called old. Clear sheet starts the count again.
+ * Cancel flight marks a flight CANCELLED and ticked in the made-up sheet and tells the pilot who held it.
+
 Please do not enable "Start with Windows" for this build, and do not give it your real bot's token.
 `;
 

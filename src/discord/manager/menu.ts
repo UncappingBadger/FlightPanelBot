@@ -22,6 +22,27 @@ export const MENU_PERMS = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.
 
 export const menuTasks = (access: RoleAccess): TaskDef[] => access.tasks.map((id) => taskOf(id) as TaskDef).filter((t) => t.menu);
 
+/** A drop-down holds at most this many choices. */
+const MAX_CHOICES = 25;
+
+/**
+ * The tasks of a menu in as few drop-downs as hold them, each keeping whole groups together (the Flights tasks are never split between two). One drop-down
+ * where they fit, as it always was; with more than 25 choices the groups are shared out in the order they come.
+ */
+export function menuRows(tasks: readonly TaskDef[]): TaskDef[][] {
+  const rows: TaskDef[][] = [];
+  const groups = [...new Set(tasks.map((t) => t.group))].map((g) => tasks.filter((t) => t.group === g));
+  for (const group of groups) {
+    for (let i = 0; i < group.length; i += MAX_CHOICES) {
+      const part = group.slice(i, i + MAX_CHOICES);
+      const last = rows.at(-1);
+      if (last && last.length + part.length <= MAX_CHOICES) last.push(...part);
+      else rows.push([...part]);
+    }
+  }
+  return rows;
+}
+
 /** The menu message of an entry, or null when it has nothing to choose (only reports ticked). */
 export function menuMessage(store: Store, access: RoleAccess): { content: string; components: ActionRowBuilder<MessageActionRowComponentBuilder>[]; allowedMentions: typeof noPings } | null {
   const tasks = menuTasks(access);
@@ -31,14 +52,15 @@ export function menuMessage(store: Store, access: RoleAccess): { content: string
   const covers = access.roleId === null ? 'every airline' : airlines.length > 0 ? airlines.map((a) => plainText(a)).join(', ') : 'no airline yet';
   return {
     content: [`**What would you like to do?**`, `For ${forWhom} · ${truncate(covers, 300)}. What you do next is shown only to you.`].join('\n'),
-    components: [
+    components: menuRows(tasks).map((rowTasks, n, all) =>
       new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
         new StringSelectMenuBuilder()
-          .setCustomId(`mgr:menu:${access.id}`)
-          .setPlaceholder('Choose a task')
-          .addOptions(tasks.slice(0, 25).map((t) => ({ label: truncate(t.label, 100), description: truncate(t.help, 100), value: t.id }))),
+          // A message's components each need an ID of their own; whichever drop-down is used, the key after `menu` is the entry.
+          .setCustomId(n === 0 ? `mgr:menu:${access.id}` : `mgr:menu:${access.id}:${n + 1}`)
+          .setPlaceholder(all.length === 1 ? 'Choose a task' : truncate(`Choose a task: ${[...new Set(rowTasks.map((t) => t.group))].join(', ')}`, 150))
+          .addOptions(rowTasks.map((t) => ({ label: truncate(t.label, 100), description: truncate(t.help, 100), value: t.id }))),
       ),
-    ],
+    ),
     allowedMentions: noPings,
   };
 }

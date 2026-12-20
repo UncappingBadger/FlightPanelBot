@@ -970,6 +970,35 @@ export class JobService {
     return this.store.listBackupsByUser(panelId, discordId);
   }
 
+  /**
+   * A manager cancels an open flight: every pilot holding a leg is taken off it and told, the backup's spot ends, and the flight is closed, as a flight
+   * the airline's sheet marks CANCELLED is (the same notices). It is not shown as completed: nobody flew it. Returns who was told. Throws if the flight is
+   * no longer open on this panel.
+   */
+  cancelByManager(panel: Panel, jobId: number): ReleasedNotice[] {
+    const view = this.store.getJobView(jobId);
+    if (!view || view.job.panelId !== panel.id || view.job.status !== 'open' || view.job.completedAt !== null) {
+      throw new JobError('NOT_FOUND', 'That flight is no longer open on this panel.');
+    }
+    const notices: ReleasedNotice[] = [];
+    const ended: BackupNotice[] = [];
+    this.store.tx(() => {
+      for (const leg of view.legs) {
+        if (leg.holder && this.store.deleteReservation(view.job.id, leg.legNo)) {
+          notices.push({ panelId: panel.id, discordId: leg.holder.discordId, jobCode: view.job.code, legNos: [leg.legNo], reason: 'cancelled' });
+        }
+      }
+      this.endBackup(view.job.id, 'cancelled', ended);
+      this.store.updateJob(view.job.id, { status: 'expired' });
+    });
+    const merged = mergeNotices(notices);
+    this.events.emit({ type: 'changed', panelId: panel.id });
+    for (const n of merged) this.events.emit({ type: 'released', notice: n });
+    for (const notice of ended) this.events.emit({ type: 'backup-ended', notice });
+    this.log.info(`A manager cancelled ${view.job.code}: ${merged.length} reservation holder(s) taken off${ended.length > 0 ? ', the backup spot ended' : ''}`);
+    return merged;
+  }
+
   /** Admin: free every reservation on a job, or one leg of it. The holders are told. */
   adminRelease(panel: Panel, codeInput: string, legNo?: number): ReleasedNotice[] {
     const several = this.datedChoices(panel, codeInput);

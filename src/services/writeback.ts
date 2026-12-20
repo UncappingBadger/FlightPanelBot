@@ -1,4 +1,5 @@
 import type { Panel } from '../db/store.js';
+import { toCsv } from '../google/localSheet.js';
 import { SheetsError, type Cell, type SheetsPort } from '../google/sheetsApi.js';
 import { parseLegChain } from '../jobs/import.js';
 import { normalizeFlightNumber, type NumberlessRow } from '../jobs/types.js';
@@ -9,6 +10,7 @@ import { findPilotInfoColumns } from './payroll.js';
 import { isPilotInfoTab, type PilotInfoPlan } from './pilotInfo.js';
 import { clearFerryCells, doneFerryCells, ferryPayKey, isFerryTab, isOpenFerry, matchingRows, newFerryCells, OPEN_MARK, parseLandBy, readFerrySheet, routeChangeCells, routeKey, type FerryDone, type FerryMatch, type FerrySheet } from './ferrySheet.js';
 import { carry, differences, isRight, repair, targetOf } from './sheetCheck.js';
+import { planClear, planImport, type ClearPlan, type ContractFlight, type ImportPlan, type SheetGrid } from './scheduleImport.js';
 import { DEBUG_BUILD, callerPath, dbg } from '../util/debugBuild.js';
 import { silentLogger, type Logger } from '../util/log.js';
 import { appNow, realMs } from '../util/clock.js';
@@ -33,7 +35,9 @@ export type WriteBackErrorCode =
   /** The write was sent, but the tab couldn't be read again to see that it is there. */
   | 'UNCHECKED'
   /** The sheet changed while it was being written to, and could not be made to say what was meant. */
-  | 'NOT_APPLIED';
+  | 'NOT_APPLIED'
+  /** The tab's layout is not one the task can work with (no heading row, a formula where the flights go), or the sheet is not as it was when a person looked. */
+  | 'LAYOUT';
 
 /** The failures that may pass: such a write is worth making again a little later. */
 export const RETRYABLE: ReadonlySet<WriteBackErrorCode> = new Set(['GOOGLE', 'UNCHECKED', 'NOT_APPLIED', 'NO_COLUMNS', 'ROWS_CHANGED', 'FLIGHT_NOT_FOUND']);
@@ -419,6 +423,25 @@ export class SheetWriteBack {
       else cells.push(...idFillsBlank(at.idCell, at.idText, id));
       if (!at.ticked) cells.push({ a1: at.doneCell, value: true });
       await this.write(at, cells);
+    });
+  }
+
+  /**
+   * Cancel a flight in the sheet, as an airline marks one it will not fly: the Pilot cell becomes CANCELLED (whoever it named is replaced, and the FsHub ID
+   * beside the name goes with it) and the Flight Completed box is ticked. `named` is what the bot knows is in the row, to find it among rows that look alike.
+   * A flight the sheet already shows as cancelled only has its box ticked, if it is not; one it shows as flown (the box ticked beside a pilot's name) is never
+   * cancelled: that is a record of a flight that took place. Returns whether anything was written.
+   */
+  cancelFlight(panel: Panel, sourceKey: string, named: { pilot?: string; backup?: string } = {}): Promise<boolean> {
+    const hint = this.hint(panel, sourceKey);
+    return this.serial(panel, async () => {
+      const at = await this.locate(panel, sourceKey, hint, named);
+      const cancelled = isCancelled(at.pilot);
+      if (at.ticked && !cancelled) throw new WriteBackError('CLOSED', 'The sheet already shows that flight as completed, so I have not cancelled it.');
+      const cells: Cell[] = [];
+      if (!cancelled) cells.push({ a1: at.pilotCell, value: 'CANCELLED' }, ...idLeavesWithName(at.idCell, at.idText));
+      if (!at.ticked) cells.push({ a1: at.doneCell, value: true });
+      return (await this.write(at, cells)) > 0;
     });
   }
 
@@ -1070,6 +1093,112 @@ export class SheetWriteBack {
           return { ...made, cells: writing };
         }
         return made;
+      } catch (e) {
+        throw this.wrap(e);
+      }
+    });
+  }
+
+  /** Wait a moment (a few of them, if asked) for the sheet to finish what was written to it: the public copy of a tab a few seconds behind. */
+  pause(times = 1): Promise<void> {
+    return new Promise<void>((r) => setTimeout(r, this.settleMs * times));
+  }
+
+  /* ------------------------------------------------------------------ emptying the schedule, and adding a week of flights to it */
+
+  /** The schedule tab as it shows and as it is stored (a formula where a cell has one). Nothing is changed. */
+  private async gridOf(ref: SheetRef): Promise<{ title: string; grid: SheetGrid }> {
+    const shown = await this.api.readTab(ref);
+    const stored = await this.api.readTab(ref, 'FORMULA');
+    return { title: shown.title, grid: { values: shown.values, stored: stored.values } };
+  }
+
+  /** What emptying the schedule would do to the sheet as it is now. Nothing is changed. */
+  async previewClear(panel: Panel): Promise<ClearPlan> {
+    const ref = this.refOf(panel);
+    try {
+      return planClear((await this.gridOf(ref)).grid);
+    } catch (e) {
+      throw this.wrap(e);
+    }
+  }
+
+  /** The week of `flights` that would be added to the sheet as it is now, or why none would be. Nothing is changed. */
+  async previewImport(panel: Panel, flights: readonly ContractFlight[]): Promise<ImportPlan> {
+    const ref = this.refOf(panel);
+    try {
+      return planImport(flights, (await this.gridOf(ref)).grid, this.now());
+    } catch (e) {
+      throw this.wrap(e);
+    }
+  }
+
+  /**
+   * Empty the schedule: every cell below the heading row that has something typed in it, except where a formula is (see `planClear`). Headings, formatting,
+   * colours, checkboxes and formulas stay. The tab is read again afterwards, and `left` is how many cells still hold something (someone typing while it was
+   * emptied). A ticked box is set back to unticked. `backup` is the tab as it was, as CSV text, for the person who asked to keep. Nothing is asked of Google when there is nothing to empty.
+   */
+  clearSchedule(panel: Panel): Promise<{ plan: Extract<ClearPlan, { kind: 'ready' }>; backup: string; left: number }> {
+    return this.serial(panel, async () => {
+      const ref = this.refOf(panel);
+      try {
+        if (!this.api.clear) throw new WriteBackError('GOOGLE', "This connection to the sheet can't empty cells.");
+        const { title, grid } = await this.gridOf(ref);
+        const plan = planClear(grid);
+        if (plan.kind === 'problem') throw new WriteBackError('LAYOUT', plan.message);
+        const backup = toCsv(grid.values);
+        if (plan.ranges.length === 0 && plan.unticks.length === 0) return { plan, backup, left: 0 };
+        if (plan.ranges.length > 0) await this.api.clear(ref, title, plan.ranges);
+        for (let i = 0; i < plan.unticks.length; i += 3000) await this.api.update(ref, title, plan.unticks.slice(i, i + 3000).map((a1) => ({ a1, value: false })));
+        const again = planClear((await this.gridOf(ref)).grid);
+        const left = again.kind === 'ready' ? again.cells : 0;
+        this.log.info(`Emptied the airline's schedule: ${plan.cells} cell${plan.cells === 1 ? '' : 's'} (${plan.flights} flight${plan.flights === 1 ? '' : 's'}) in ${plan.ranges.length} range${plan.ranges.length === 1 ? '' : 's'}${left > 0 ? `; ${left} still held something afterwards` : ''}`);
+        return { plan, backup, left };
+      } catch (e) {
+        throw this.wrap(e);
+      }
+    });
+  }
+
+  /**
+   * Add the next week of `flights` to the end of the schedule (see `planImport`). The week is worked out again from the sheet as it is now, and what `expect`
+   * says was shown to the person who asked (the week and how many flights) has to still be right: if the sheet changed since, nothing is written. The date
+   * cells are given the date format where they have none, the cells are written, and the tab is read again to check every route is where it should be.
+   */
+  importWeek(panel: Panel, flights: readonly ContractFlight[], expect: { weekStart: number; flights: number }): Promise<{ plan: Extract<ImportPlan, { kind: 'ready' }> }> {
+    return this.serial(panel, async () => {
+      const ref = this.refOf(panel);
+      try {
+        const { title, grid } = await this.gridOf(ref);
+        const plan = planImport(flights, grid, this.now());
+        if (plan.kind === 'problem') throw new WriteBackError('LAYOUT', plan.message);
+        if (plan.kind === 'old') throw new WriteBackError('LAYOUT', 'There is nothing left in that file to import: its weeks are in the sheet already, or are over.');
+        if (plan.weekStart !== expect.weekStart || plan.flights.length !== expect.flights) {
+          throw new WriteBackError('LAYOUT', 'The sheet changed after you looked at the week, so nothing was written. Start the import again to see the week as it is now.');
+        }
+        try {
+          // A date typed into a cell that does not show dates would show as a number: those cells are given the date format first.
+          const rows = plan.flights.map((_, k) => plan.firstRow + k);
+          const formats = await this.api.columnNumberFormats(ref, title, plan.dateColumn, plan.firstRow, plan.lastRow);
+          const plain = rows.filter((r) => !['DATE', 'DATE_TIME'].includes(formats.types.get(r) ?? ''));
+          if (plain.length > 0) await this.api.setNumberFormat(ref, formats.sheetId, plan.dateColumn, plain, { type: 'DATE', pattern: 'm/d/yyyy' });
+          // In one request where it can be: a week that stopped half written would look to the next import like a week that was already done.
+          for (let i = 0; i < plan.cells.length; i += 3000) await this.api.update(ref, title, plan.cells.slice(i, i + 3000));
+        } catch (e) {
+          // Google answers "not found" for rows past the end of the tab, which is the usual reason the flights would not go in.
+          if (e instanceof SheetsError && e.code === 'NOT_FOUND') {
+            throw new WriteBackError('GOOGLE', `Google wouldn't take the flights, and nothing was added. The tab may be out of rows (it needs rows ${plan.firstRow} to ${plan.lastRow}): add some at the bottom of it and try again.`);
+          }
+          throw e;
+        }
+        // Every route is read back from where it was written.
+        const after = await this.readBack(ref);
+        const wrong = plan.flights.filter((f, k) => (after[plan.firstRow - 1 + k]?.[plan.routeColumn] ?? '').trim() !== `${f.dep}-${f.arr}`).length;
+        if (wrong > 0) {
+          throw new WriteBackError('NOT_APPLIED', `The sheet changed while I was writing the flights, so ${wrong} of them are not where they should be. Please check rows ${plan.firstRow} to ${plan.lastRow} of the sheet.`);
+        }
+        this.log.info(`Added a week of ${plan.flights.length} flight${plan.flights.length === 1 ? '' : 's'} to the airline's schedule (rows ${plan.firstRow} to ${plan.lastRow})`);
+        return { plan };
       } catch (e) {
         throw this.wrap(e);
       }

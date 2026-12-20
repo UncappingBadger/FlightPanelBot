@@ -24,13 +24,16 @@ import {
 } from 'discord.js';
 import { AeroconomyError } from '../../aeroconomy/http.js';
 import type { BankAccount } from '../../aeroconomy/banking.js';
-import type { Panel, RoleAccess } from '../../db/store.js';
+import type { JobView, Panel, RoleAccess } from '../../db/store.js';
 import { sheetViewUrl } from '../../jobs/sheet.js';
+import { ImportError } from '../../jobs/import.js';
 import { AirlineSettings, SettingsError, type FleetView, type SafetyView } from '../../services/airlineSettings.js';
 import { DEPART_WARNING_DEFAULT_MINUTES, DEPART_WARNING_MAX_MINUTES, DEPART_WARNING_MIN_MINUTES } from '../../services/departureWarnings.js';
 import { PANEL_DAYS_MAX, PANEL_DAYS_MIN } from '../../services/jobs.js';
 import { PayrollError } from '../../services/payrollService.js';
 import { planTestTransfer, TEST_MAX_CENTS, TestTransferError } from '../../services/payTest.js';
+import { MAX_SCHEDULE_BYTES, parseContractSchedule, shortDay, weekDays, type ContractFlight } from '../../services/scheduleImport.js';
+import { WriteBackError, type SheetWriteBack } from '../../services/writeback.js';
 import { taskOf, type TaskDef, type TaskId } from '../../services/roleTasks.js';
 import { DEFAULT_WEATHER_AIRPORTS } from '../../services/weatherAirports.js';
 import { plainText, routeText, truncate } from '../../util/format.js';
@@ -38,7 +41,9 @@ import { commandInteraction, type CommandReply } from '../commandRun.js';
 import { setupCommand } from '../commands/setup.js';
 import type { BotContext, ComponentHandler } from '../context.js';
 import { FerryError, ferryAircraftText, ferryRoute, isFromSheet, type OpenFerry } from '../../services/ferry.js';
+import { cancelFlightByManager, cancelProblem, cancelSummary, flightTyped } from '../cancelFlight.js';
 import { completeAsDiversion, divertable, parseDivertAirports } from '../divertOverride.js';
+import { downloadAttachment } from '../attachments.js';
 import { answerOrPutBack, describeError, UserError } from '../errors.js';
 import { askTest } from '../payTestUi.js';
 import { historyText, openList, runTimeText } from '../payrollUi.js';
@@ -87,7 +92,7 @@ interface Session {
   /** What the Apply button will do, once a change has been chosen and shown. */
   pending: ((i: Pressed) => Promise<Result>) | null;
   /** What a screen remembers between presses. */
-  data: { accounts?: BankAccount[]; accountsProblem?: string; fleet?: FleetView; aircraft?: string; movingId?: number; divertPick?: { jobId: number }; ferryPick?: { value: string; open?: OpenFerry; ferryId?: number } };
+  data: { accounts?: BankAccount[]; accountsProblem?: string; fleet?: FleetView; aircraft?: string; movingId?: number; divertPick?: { jobId: number }; ferryPick?: { value: string; open?: OpenFerry; ferryId?: number }; schedule?: { name: string; flights: ContractFlight[] } | undefined };
 }
 
 /** Everything a screen needs. */
@@ -213,9 +218,9 @@ async function working(i: Pressed, text = WORKING): Promise<void> {
 }
 
 /** Show a change back before it is made. */
-async function ask(c: Cx, i: Pressed, lines: string[], run: (i: Pressed) => Promise<Result>, o: { label?: string; danger?: boolean } = {}): Promise<void> {
+async function ask(c: Cx, i: Pressed, lines: string[], run: (i: Pressed) => Promise<Result>, o: { label?: string; danger?: boolean; /** The button that leaves without changing anything, where "Cancel" would be confusing. */ dismiss?: string } = {}): Promise<void> {
   c.s.pending = run;
-  await show(i, view(c, ['**Check before applying**', ...lines], [row(button(c, 'apply', o.label ?? 'Apply', o.danger ? ButtonStyle.Danger : ButtonStyle.Primary), button(c, 'home', 'Go back'), closeButton(c, 'Cancel'))]));
+  await show(i, view(c, ['**Check before applying**', ...lines], [row(button(c, 'apply', o.label ?? 'Apply', o.danger ? ButtonStyle.Danger : ButtonStyle.Primary), button(c, 'home', 'Go back'), closeButton(c, o.dismiss ?? 'Cancel'))]));
 }
 
 const afterRows = (c: Cx, final = false): Row => (final ? row(closeButton(c, 'Done')) : row(button(c, 'home', 'Back'), closeButton(c, 'Done')));
@@ -224,7 +229,7 @@ const afterRows = (c: Cx, final = false): Row => (final ? row(closeButton(c, 'Do
 function refusalText(e: unknown): string | null {
   if (e instanceof UserError) return menuWords(e.message, false);
   if (e instanceof SettingsError) return e.message.replace(/\bthis page\b/g, 'the settings page').replace(/\bof the settings page\b/g, 'on the settings page');
-  if (e instanceof PayrollError || e instanceof TestTransferError || e instanceof AeroconomyError) return menuWords(e.message, false);
+  if (e instanceof PayrollError || e instanceof TestTransferError || e instanceof AeroconomyError || e instanceof WriteBackError) return menuWords(e.message, false);
   return null;
 }
 
@@ -361,6 +366,58 @@ const releaseScreen: Screen = {
       return;
     }
     await ask(c, i, [`Remove <@${held.who}> from **${held.code}**${held.leg === null ? '' : ` (leg ${held.leg})`}?`, 'They are told in a private message, and the flight opens again.'], (p) => fullResult(c, p, 'release', { code: held.code, leg: held.leg }));
+  },
+};
+
+/* ------------------------------------------------------------------ cancelling a flight */
+
+/** Flights with a pilot or a backup, soonest first: the ones whose cancelling someone has to be told about. Any other open flight is cancelled by typing its ID. */
+function cancelView(c: Cx, page: number): View {
+  const panel = c.panel as Panel;
+  const problem = cancelProblem(c.ctx, panel);
+  if (problem) return view(c, [problem], [row(closeButton(c))]);
+  const held = c.ctx.jobs.open(panel.id).filter((v) => v.legs.some((l) => l.holder) || v.backup);
+  const pages = Math.max(1, Math.ceil(held.length / 25));
+  const at = Math.min(Math.max(0, page), pages - 1);
+  const rows: Row[] = [];
+  if (held.length > 0) {
+    rows.push(row(select(c, 'pick', 'A flight with a pilot', held.slice(at * 25, at * 25 + 25).map((v) => ({ label: `${v.job.code} · ${routeText(v.legs)} · ${[...new Set(v.legs.flatMap((l) => (l.holder ? [l.holder.username] : [])))].join(', ') || `backup ${v.backup?.username ?? ''}`}`, value: String(v.job.id) })))));
+  }
+  const nav = pages > 1 ? [button(c, `page:${at - 1}`, '◀', ButtonStyle.Secondary, at === 0), button(c, `page:${at + 1}`, '▶', ButtonStyle.Secondary, at >= pages - 1)] : [];
+  rows.push(row(...nav, button(c, 'type', 'Type a flight ID', ButtonStyle.Primary), closeButton(c, 'Close')));
+  return view(
+    c,
+    [
+      'Choose the flight to cancel, or type its ID. The pilot (if any) is taken off it and told in a private message that management cancelled it and to contact them. In the sheet its Pilot cell becomes CANCELLED and its Flight Completed box is ticked.',
+      held.length === 0 ? 'No flight has a pilot or a backup right now, so type the ID of the flight.' : pages > 1 ? `Page ${at + 1} of ${pages}` : null,
+    ],
+    rows,
+  );
+}
+
+async function askToCancel(c: Cx, i: Pressed, flight: JobView): Promise<void> {
+  const panel = c.panel as Panel;
+  const jobId = flight.job.id;
+  await ask(c, i, cancelSummary(c.ctx, panel, flight), async (p) => ({ content: await cancelFlightByManager(c.ctx, panel, jobId, { id: p.user.id }) }), { label: 'Cancel the flight', danger: true, dismiss: 'Keep the flight' });
+}
+
+const cancelFlightScreen: Screen = {
+  async home(c) {
+    return cancelView(c, 0);
+  },
+  async press(c, action, i) {
+    if (action.startsWith('page:')) return show(i, cancelView(c, Number(action.slice(5))));
+    if (action === 'type') {
+      await i.showModal(modal(c, 'id', 'Which flight?', textField('code', 'Flight ID', { placeholder: 'As on the panel, e.g. SKY123 or SKY123-17NOV', max: 40 })));
+      return;
+    }
+    if (action !== 'pick' || !i.isStringSelectMenu()) return;
+    const flight = c.ctx.store.getJobView(Number(i.values[0]));
+    if (!flight || flight.job.panelId !== (c.panel as Panel).id || flight.job.status !== 'open' || flight.job.completedAt !== null) return show(i, cancelView(c, 0));
+    await askToCancel(c, i, flight);
+  },
+  async submit(c, _form, i) {
+    await askToCancel(c, i, flightTyped(c.ctx, c.panel as Panel, textOf(i, 'code')));
   },
 };
 
@@ -610,6 +667,238 @@ const importScreen: Screen = {
     if (!file) throw new UserError('Attach a file first.');
     const attached = { name: file.name, size: file.size, url: file.url };
     await ask(c, i, [`Load **${plainText(truncate(file.name, 60))}** into this airline?`, 'Flights that are not in the file are closed, and anyone holding one is told.'], (p) => fullResult(c, p, 'import', { file: attached }));
+  },
+};
+
+/* ------------------------------------------------------------------ clearing the sheet, and importing a week of flights */
+
+/** Why the airline's schedule sheet can't be changed from here, or null when it can. */
+function sheetWriteProblem(c: Cx, panel: Panel): string | null {
+  if (!panel.sheetId) return "This airline doesn't read its flights from a Google Sheet, so there is no sheet to change. (**Change the Google Sheet connection** links one.)";
+  if (!c.ctx.writeback) return "I can't change the sheet: this bot has no Google key. Whoever runs the bot sets that up once (the Google Sheet write-back guide explains how).";
+  if (!panel.writeback) return 'Writing into the sheet is turned off for this airline, so I will not change it. Turn it on under **Change the Google Sheet connection** first.';
+  return null;
+}
+
+const dateStamp = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+const countOf = (n: number, one: string, many = `${one}s`): string => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
+
+/** After the sheet has changed: read it again now (Google's public copy of a tab can be a few seconds behind what was written), and redraw the panel. */
+async function readAgain(c: Cx, panel: Panel, expectNew: number): Promise<{ added: number; updated: number; warnings: string[]; problem: string | null }> {
+  let added = 0;
+  let updated = 0;
+  let warnings: string[] = [];
+  try {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) await (c.ctx.writeback as SheetWriteBack).pause(3);
+      const r = await c.ctx.refresher.refresh(panel);
+      added += r.added;
+      updated += r.updated;
+      warnings = r.warnings;
+      if (added >= expectNew) break;
+    }
+    await c.ctx.panels.refresh(panel.id);
+    return { added, updated, warnings, problem: null };
+  } catch (e) {
+    c.ctx.log.warn(`Reading ${panel.airlineName}'s sheet again after a change from the task menu failed: ${e instanceof Error ? e.message : String(e)}`);
+    return { added, updated, warnings, problem: "I couldn't read the sheet again just now, so the panel will catch up with the next hourly check (or use **Update the flight list now**)." };
+  }
+}
+
+const clearSheetScreen: Screen = {
+  async home(c) {
+    const panel = c.panel as Panel;
+    const problem = sheetWriteProblem(c, panel);
+    if (problem) return view(c, [problem], [row(closeButton(c))]);
+    const plan = await (c.ctx.writeback as SheetWriteBack).previewClear(panel);
+    if (plan.kind === 'problem') return view(c, [`⚠️ ${plan.message}`], [row(closeButton(c))]);
+    const open = c.ctx.store.listOpenJobViews(panel.id);
+    return view(
+      c,
+      [
+        `Sheet: [open it](${sheetViewUrl({ id: panel.sheetId as string, gid: panel.sheetGid })})`,
+        'This takes **every flight and everything typed against it** (pilots, aircraft, ticks, profit, pay and deductions) out of the schedule tab, ready for a new schedule.',
+        'The heading row, the formatting and colours, and any formulas stay as they are.',
+        plan.flights === 0 ? 'The sheet has **no flights** in it now.' : `The sheet has **${countOf(plan.flights, 'flight')}** in it now.`,
+        open.length > 0 ? `The panel has ${countOf(open.length, 'open flight')}, and ${open.length === 1 ? 'it is' : 'they are'} closed too.` : '',
+      ],
+      [row(button(c, 'clear', 'Clear the sheet…', ButtonStyle.Danger), closeButton(c, 'Cancel'))],
+    );
+  },
+  async press(c, action, i) {
+    if (action !== 'clear') return;
+    await working(i);
+    const panel = c.panel as Panel;
+    const problem = sheetWriteProblem(c, panel);
+    if (problem) return void (await show(i, view(c, [problem], [row(closeButton(c))])));
+    const wb = c.ctx.writeback as SheetWriteBack;
+    const plan = await wb.previewClear(panel);
+    if (plan.kind === 'problem') return void (await show(i, view(c, [`⚠️ ${plan.message}`], [row(closeButton(c))])));
+    const open = c.ctx.store.listOpenJobViews(panel.id);
+    const held = new Set(open.flatMap((v) => v.legs.filter((l) => l.holder).map((l) => l.holder?.discordId))).size;
+    await ask(
+      c,
+      i,
+      [
+        `Clear the schedule sheet of the **${plainText(panel.airlineName)}** airline?`,
+        `**${countOf(plan.flights, 'flight')}** will be removed from the sheet with everything typed against them (${countOf(plan.cells, 'cell')}), pay included.`,
+        plan.unpaid !== null && plan.unpaid > 0 ? `⚠️ **${countOf(plan.unpaid, 'flight')}** ${plan.unpaid === 1 ? 'has' : 'have'} a pilot pay in the sheet that is **not ticked as paid**. That pay is gone from the sheet once it is cleared.` : '',
+        'The heading row, formatting, colours and formulas stay. A copy of the sheet as it is now is attached to the answer.',
+        open.length > 0 ? `The panel's ${countOf(open.length, 'open flight')} are closed${held > 0 ? `, and the ${countOf(held, 'pilot')} holding a flight ${held === 1 ? 'is' : 'are'} told` : ''}.` : '',
+        '**This cannot be undone from here.**',
+      ],
+      async () => {
+        const fresh = c.ctx.store.getPanel(panel.id) ?? panel;
+        const stopped = sheetWriteProblem(c, fresh);
+        if (stopped) return { content: `⚠️ ${stopped} Nothing was changed.` };
+        const { plan: done, backup, left } = await wb.clearSchedule(fresh);
+        const file = new AttachmentBuilder(Buffer.from(backup, 'utf8'), { name: `schedule-before-clear-${dateStamp(c.ctx.now())}.csv` });
+        if (left > 0) {
+          return {
+            content: [
+              `⚠️ The sheet was cleared, but ${countOf(left, 'cell')} still held something afterwards (somebody may have been typing in it). The panel has **not** been changed. Run **Clear sheet** again to finish.`,
+              'A copy of the sheet from before is attached.',
+            ].join('\n'),
+            files: [file],
+          };
+        }
+        // The sheet is empty now, so the panel's flights are closed here: reading an empty sheet is refused while flights are still to come (it is
+        // usually a mistake), and these are not.
+        const r = c.ctx.jobs.sync(fresh.id, []);
+        c.ctx.store.updatePanel(fresh.id, { lastRefreshAt: c.ctx.now(), lastRefreshError: null, lastRefreshNote: null });
+        let redrawn = true;
+        try {
+          await c.ctx.panels.refresh(fresh.id);
+        } catch (e) {
+          redrawn = false;
+          c.ctx.log.warn(`Redrawing ${fresh.airlineName}'s panel after clearing its sheet failed: ${e instanceof Error ? e.message : String(e)}`);
+        }
+        c.ctx.log.info(`Task menu: clear-sheet on ${fresh.airlineName} by ${i.user.id}: ${done.flights} flight(s), ${done.cells} cell(s); ${r.removed} panel flight(s) closed`);
+        return {
+          content: [
+            done.cells === 0 ? '✅ The sheet had nothing in it to clear.' : `✅ **Sheet cleared.** ${countOf(done.flights, 'flight')} removed (${countOf(done.cells, 'cell')}); the headings, formatting, colours and formulas are as they were.`,
+            r.removed > 0 ? `The panel's ${countOf(r.removed, 'open flight')} ${r.removed === 1 ? 'was' : 'were'} closed${r.released.length > 0 ? `, and ${countOf(r.released.length, 'pilot')} told their reservation was released` : ''}.` : '',
+            !redrawn ? "⚠️ I couldn't redraw the panel just now; it will catch up shortly." : '',
+            done.cells > 0 ? 'A copy of the sheet from before is attached. Keep it if the pay in it has not all been sent.' : '',
+            'To fill it again, use **Import schedule**.',
+          ]
+            .filter(Boolean)
+            .join('\n'),
+          files: done.cells > 0 ? [file] : [],
+        };
+      },
+      { label: 'Clear the sheet', danger: true },
+    );
+  },
+};
+
+/** The preview of the next week of the schedule file this person uploaded: what would be added, or why nothing would be. */
+async function weekPreview(c: Cx): Promise<View> {
+  const panel = c.panel as Panel;
+  const file = c.s.data.schedule;
+  const problem = sheetWriteProblem(c, panel);
+  if (problem) return view(c, [problem], [row(closeButton(c))]);
+  if (!file) return view(c, ['Upload the schedule file first.'], [row(button(c, 'upload', 'Upload the CSV file', ButtonStyle.Primary), closeButton(c))]);
+  const wb = c.ctx.writeback as SheetWriteBack;
+  const plan = await wb.previewImport(panel, file.flights);
+  const another = button(c, 'upload', 'Use a different file');
+  const name = `**${plainText(truncate(file.name, 60))}**`;
+  if (plan.kind === 'problem') return view(c, [`⚠️ ${plan.message}`, 'Nothing was changed.'], [row(another, closeButton(c))]);
+  if (plan.kind === 'old') {
+    return view(
+      c,
+      [
+        `⚠️ **This schedule is old.** Every week in ${name} is already in the sheet, or is over, so there is nothing new to import. Nothing was changed.`,
+        `The file has ${countOf(plan.flights, 'flight')}, with landing windows from ${shortDay(plan.from)} to ${shortDay(plan.to)}.`,
+        plan.sheetThrough !== null ? `The sheet already has flights up to ${shortDay(plan.sheetThrough)}.` : '',
+        plan.inSheet > 0 ? `${countOf(plan.inSheet, 'flight')} of the file ${plan.inSheet === 1 ? 'is' : 'are'} in weeks the sheet already has.` : '',
+        plan.over > 0 ? `${countOf(plan.over, 'flight')} ${plan.over === 1 ? 'is' : 'are'} in weeks that are already over.` : '',
+        '**Please check the CSV file:** it may be one you have already imported, or an old download. Get the latest schedule from Aeroconomy and upload that.',
+      ],
+      [row(button(c, 'upload', 'Upload a different file', ButtonStyle.Primary), closeButton(c))],
+    );
+  }
+  const week = `**${weekDays(plan.weekStart)}**${plan.weekLabel ? ` (${plan.weekLabel})` : ''}`;
+  c.s.pending = async () => {
+    const fresh = c.ctx.store.getPanel(panel.id) ?? panel;
+    const stopped = sheetWriteProblem(c, fresh);
+    if (stopped) return { content: `⚠️ ${stopped} Nothing was changed.` };
+    const done = await wb.importWeek(fresh, file.flights, { weekStart: plan.weekStart, flights: plan.flights.length });
+    const now = c.ctx.now();
+    const after = await readAgain(c, fresh, done.plan.flights.filter((f) => f.end > now).length);
+    c.ctx.log.info(`Task menu: import-schedule on ${fresh.airlineName}: ${done.plan.flights.length} flight(s) for the week of ${dateStamp(done.plan.weekStart)}, rows ${done.plan.firstRow}-${done.plan.lastRow}`);
+    const more = done.plan.weeksLeft;
+    if (more === 0) c.s.data.schedule = undefined;
+    return {
+      content: [
+        `✅ **Added ${countOf(done.plan.flights.length, 'flight')}** for ${week} to rows ${done.plan.firstRow} to ${done.plan.lastRow} of the sheet.`,
+        after.problem ?? `The panel has them now (${after.added} new).`,
+        after.warnings.length > 0 ? `⚠️ ${truncate(after.warnings.join('; '), 400)}` : '',
+        more > 0 && done.plan.nextWeekStart !== null ? `${countOf(more, 'more week')} in the file, the next starting ${shortDay(done.plan.nextWeekStart)}.` : 'That was the last week in the file.',
+        'Flight numbers, distances, aircraft and pilots are for you to fill in (the bot fills in flight numbers and distances itself if those are turned on).',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      components: more > 0 ? [row(button(c, 'next', 'Import the next week', ButtonStyle.Primary))] : [],
+      final: more === 0,
+    };
+  };
+  return view(
+    c,
+    [
+      '**Check before applying**',
+      `Add ${week} from ${name} to the sheet?`,
+      `**${countOf(plan.flights.length, 'flight')}** (${plan.passengers} passenger, ${plan.cargo} cargo), in the order their landing windows open, go in rows ${plan.firstRow} to ${plan.lastRow}, after the last flight already there.`,
+      `Filled in: ${plan.columns.map((n) => `**${n}**`).join(', ')}. ${plan.leftToSheet.length > 0 ? `Left to the sheet's own formulas: ${plan.leftToSheet.map((n) => `**${n}**`).join(', ')}. ` : ''}Everything else in those rows is left empty.`,
+      plan.inSheet > 0 ? `${countOf(plan.inSheet, 'flight')} in the file ${plan.inSheet === 1 ? 'belongs' : 'belong'} to weeks the sheet already has, and ${plan.inSheet === 1 ? 'is' : 'are'} not added.` : '',
+      plan.over > 0 ? `${countOf(plan.over, 'flight')} in weeks that are over ${plan.over === 1 ? 'is' : 'are'} not added.` : '',
+      plan.weeksLeft > 0 && plan.nextWeekStart !== null ? `${countOf(plan.weeksLeft, 'more week')} in the file after this one, starting ${shortDay(plan.nextWeekStart)}: import them one at a time afterwards.` : 'This is the last week in the file.',
+    ],
+    [row(button(c, 'apply', 'Import this week', ButtonStyle.Primary), another, closeButton(c, 'Cancel'))],
+  );
+}
+
+const importScheduleScreen: Screen = {
+  async home(c) {
+    const panel = c.panel as Panel;
+    const problem = sheetWriteProblem(c, panel);
+    if (problem) return view(c, [problem], [row(closeButton(c))]);
+    if (c.s.data.schedule) return weekPreview(c);
+    return view(
+      c,
+      [
+        'Upload the **CSV file** you downloaded from Aeroconomy for the contract (the future contract schedule). I add **one week** of its flights to the end of the sheet at a time, Sunday to Saturday, and ask you first.',
+        'Each flight gets its route, date and landing window. Flight numbers, distances, aircraft and pilots are left for you.',
+        'If every week in the file is in the sheet already, I tell you the file is old, and change nothing.',
+      ],
+      [row(button(c, 'upload', 'Upload the CSV file', ButtonStyle.Primary), closeButton(c))],
+    );
+  },
+  async press(c, action, i) {
+    if (action === 'upload') {
+      const field = new LabelBuilder().setLabel('Schedule file (CSV)').setDescription('The CSV from Aeroconomy, up to 1 MB').setFileUploadComponent(new FileUploadBuilder().setCustomId('file').setRequired(true));
+      return void (await i.showModal(modal(c, 'upload', 'Import a schedule', field)));
+    }
+    if (action === 'next') {
+      await working(i);
+      return void (await show(i, await weekPreview(c)));
+    }
+  },
+  async submit(c, _form, i) {
+    const file = i.fields.getUploadedFiles('file')?.first();
+    if (!file) throw new UserError('Attach a file first.');
+    await working(i);
+    let flights: ContractFlight[];
+    try {
+      flights = parseContractSchedule(await downloadAttachment(c.ctx.fetchFn, file, MAX_SCHEDULE_BYTES));
+    } catch (e) {
+      if (e instanceof ImportError) {
+        return void (await show(i, view(c, [`⚠️ ${e.message}`, ...e.problems.map((p) => `• ${truncate(p, 160)}`), 'Nothing was changed.'], [row(button(c, 'upload', 'Try another file', ButtonStyle.Primary), closeButton(c))])));
+      }
+      throw e;
+    }
+    c.s.data.schedule = { name: file.name ?? 'schedule.csv', flights };
+    await show(i, await weekPreview(c));
   },
 };
 
@@ -1276,10 +1565,13 @@ const SCREENS: Partial<Record<TaskId, Screen>> = {
   safety: safetyScreen,
   refresh: refreshScreen,
   release: releaseScreen,
+  'cancel-flight': cancelFlightScreen,
   divert: divertScreen,
   ferry: ferryScreen,
   import: importScreen,
   sheet: sheetScreen,
+  'clear-sheet': clearSheetScreen,
+  'import-schedule': importScheduleScreen,
   numbers: numbersScreen,
   'panel-add': panelAddScreen,
   'panel-remove': panelRemoveScreen,

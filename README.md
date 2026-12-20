@@ -238,7 +238,7 @@ you gave with `name <your name>`, otherwise your Discord name, so if the sheet h
 It only answers for airlines in servers you are in, and needs the airline's sheet to be linked (the **Google Sheet** tab) and to have
 a *Profit Made* column.
 
-If a flight is removed, cancelled by the airline, its route changes, or an admin frees it, the people affected get a DM.
+If a flight is removed, cancelled by the airline's management, its route changes, or an admin frees it, the people affected get a DM. For a cancelled flight it says management cancelled it, and to contact them for further details.
 
 **Your FsHub pilot ID.** So an airline's managers can match a Discord account to the right pilot on their FsHub
 roster, even when the names differ, the bot needs your FsHub pilot ID before your first flight. It
@@ -429,7 +429,7 @@ The **Who can do what** section of the settings page lets the people you choose 
 - Ticks are read again on every press, so unticking a box takes effect on screens already open. A screen left alone for 30 minutes expires.
 - **Server owner and admins** is a built-in entry: they may always do everything, and choosing a channel for the entry gives them a menu with every task.
 - The tasks: **Pay** (pay pilots; add profit and pay to the sheet; change how pay works; change hard landing pay cuts; receive hard landing reports), **Flights** (update
-  the flight list now; remove a pilot from a flight; complete a flight that diverted; upload a flight list; change the Google Sheet connection; turn automatic flight numbers on or off; manage ferry flights; and
+  the flight list now; remove a pilot from a flight; **cancel a flight** (see *Cancelling a flight*); complete a flight that diverted; upload a flight list; change the Google Sheet connection; **clear the sheet** and **import a schedule** (see *Clear sheet and Import schedule*); turn automatic flight numbers on or off; manage ferry flights; and
   **be told when a pilot gives up a flight** and **be told when an aircraft needs servicing**, which are things the role is sent in its channel rather than choices in its menu), **Flight panels**
   (add or move; delete; change how the panel looks; choose who can reserve), **Pilots** (correct a FsHub ID; the FsHub connection; live tracking; late departure
   warnings; daily reminders) and **Server boards** (market prices; airport weather; hubs). Adding a panel, correcting a FsHub ID and the three boards apply to the whole server.
@@ -861,7 +861,7 @@ The tab is found by its column headings, in any order. The layout it understands
 | `Route` | `EGLL-EGCC` (one row per leg; `EGLL-EGCC-EGPH` would be two legs) |
 | `Date` | the day the landing window opens, month first (`11/12/2026`) or `2026-11-12` |
 | `Landing Window Zulu` | `0600-2359z`, ` 1200 - 0600z` (an end earlier than the start runs into the next day), weekday words ignored. Times are UTC and shown to each pilot in their own timezone. |
-| `Pilot` | a name already against the flight. It shows on the panel as *(in the schedule)* and can't be reserved. `CANCELLED` closes the flight: whoever had reserved it or was its backup is released and told, and it can't be completed. |
+| `Pilot` | a name already against the flight. It shows on the panel as *(in the schedule)* and can't be reserved. `CANCELLED` closes the flight: whoever had reserved it or was its backup is released and told (that their airline's management cancelled it and to contact them for further details), and it can't be completed. A manager can do this from Discord with [**Cancel flight**](#cancelling-a-flight). |
 | `Backup Pilot` | shown as a note on the flight (the bot also writes a backup pilot's name here when they stand by, see [Writing to the sheet](#writing-to-the-sheet)) |
 | `FsHub ID` (optional) | the pilot's FsHub ID, written beside their name in the **Pilot** cell by the bot (see [Writing to the sheet](#writing-to-the-sheet)). Also read as `Pilot ID` or `Pilot FsHub ID`. |
 | `Backup FsHub ID` (optional) | the backup pilot's FsHub ID, written beside their name in the **Backup Pilot** cell. Also read as `Backup Pilot ID` or `Backup Pilot FsHub ID`. |
@@ -1626,7 +1626,7 @@ the **Distance (NM)** of a flight, if the sheet has that column (into an empty c
 [Profit and loss from Aeroconomy](#profit-and-loss-from-aeroconomy-optional)), and the *blank* cells of the **Flight Number** column when
 the **Flight numbers** tab is on (see [Flight numbers from Aeroconomy](#flight-numbers-from-aeroconomy)). One more case changes the **Pilot** cell of a
 flight that already has a pilot: when the flight's backup flew it instead, the cell takes the backup's name, but only if it still holds the name the bot
-wrote for the pilot. On the schedule it never changes any other cell that has anything in it. It refuses rather than overwrite if the
+wrote for the pilot. On the schedule it never changes any other cell that has anything in it, apart from the tasks a person runs on purpose: [Clear sheet and Import schedule](#clear-sheet-and-import-schedule), and [Cancel flight](#cancelling-a-flight), which writes `CANCELLED` over a flight's Pilot cell. It refuses rather than overwrite if the
 sheet already names someone else or shows the flight finished, and a *completion* is never recorded if the sheet
 can't be updated, so the two never disagree. Names are written as plain text, never as formulas.
 
@@ -1663,6 +1663,54 @@ is the step-by-step (about ten minutes), and it suggests trying it on a copy of 
 the **Sheet write-back** tab checks it and can switch it off per panel. Without credentials nothing changes: the bot only
 reads, and **Complete** on a sheet-fed panel explains that the box has to be ticked in the sheet (unless the panel
 [works from FsHub](#completing-from-fshub), where Complete works from FsHub's record without write-back).
+
+### Cancelling a flight
+
+The task **Cancel flight** (*Flights* group of *Who can do what*; nothing is ticked for a role until you tick it, and the server owner and admins always have it) is how a manager cancels a flight without opening the sheet.
+The manager **chooses the flight** from the list of flights that have a pilot or a backup, or **types the ID** of any open flight (a flight number flown on several days needs its day, `SKY123-17NOV`), and checks the screen, which says who is told and what the sheet gets. Pressing **Cancel the flight** then:
+
+- **takes the pilot off it.** Every pilot holding a leg is released, and a backup's spot ends. Each is sent a private message that the flight **has been cancelled by their airline's management, so the reservation was released, and to contact them for further details**. (A pilot the sheet names that nobody reserved here is replaced too, but the bot has no one to message: the screen says so, and the manager tells them.)
+- **writes `CANCELLED` in the flight's Pilot cell**, in place of any name (and the FsHub ID beside it goes with the name), **and ticks its Flight Completed box**: the way an airline marks a flight it will not fly. The flight is closed on the panel. It is *not* shown as ✅ completed (nobody flew it) and a cancelled flight is skipped when pilots are paid.
+- **writes the sheet first.** If the sheet will not take it (the flight's row cannot be found, or the sheet already shows the flight as flown) nothing is cancelled and the manager is told why. The sheet is where the panel reads its flights, so a flight cancelled only on the panel would open again the next time the sheet was read.
+
+Where an airline's panel reads a sheet the bot cannot write to (no Google key, or writing switched off for it), the task says so and cancels nothing: write `CANCELLED` in the Pilot cell and tick the box yourself, and the bot does the rest (the same message, the same release) when it next reads the sheet. An airline with **no sheet** (its flights come from an uploaded list) has only its panel changed, and importing the list again would open the flight again unless it is left out of the file. A flight already completed cannot be cancelled.
+
+### Clear sheet and Import schedule
+
+Two tasks for a manager's menu (*Flights* group of *Who can do what*). **Nothing is ticked for a role until you tick it**; the server owner and admins always have both. They change the
+airline's **schedule tab** (the tab the panel reads) and nothing else: the **Ferry Flights** and **Pilot Info** tabs are never touched. They need what writing names needs: the
+[write-back setup](docs/WRITEBACK_SETUP.md) (the bot's Google key, the sheet shared with it as an editor) and **writing into the sheet switched on** for that airline. Without that the
+screen says what is missing and changes nothing. They are the one place the bot changes cells that already hold something, and only when a person presses the button.
+
+**Clear sheet** empties the schedule so a new one can be put in.
+
+- **What goes:** everything typed in the tab **below the heading row**: the flights, their pilots, aircraft, ticks, profit, pay and deductions. Pay that has not been sent is in that too:
+  the screen says how many flights have a pilot pay that is **not ticked as paid** before it asks.
+- **What stays:** the heading row (and anything above it), the formatting and colours, drop-downs and checkboxes (a ticked box comes back unticked), and **formulas**. A cell that holds a formula,
+  and a column that an `ARRAYFORMULA` fills, is left alone, so helper columns keep working. Only cells with something typed in them are emptied, and only their contents.
+- **It asks first,** shows how many flights will go, and has a red **Clear the sheet** button. **A copy of the whole tab as it was** (a CSV file) is attached to the answer, which only the person who
+  pressed the button can see, so keep it if there is pay that has not been sent. Pressing the button twice clears once.
+- **The panel follows.** The panel's open flights are closed at once (a pilot holding one is told, as for any flight that leaves the sheet) and the panel is redrawn. (The hourly check
+  would not do this itself: it refuses to believe a sheet that suddenly has no flights while several are still to come.) If something was typed into the sheet while it was being cleared
+  and is still there afterwards, the screen says so and leaves the panel alone: run it again.
+- **It cannot be undone by the bot.** Use the attached copy, or Google Sheets' own version history.
+
+**Import schedule** adds the flights of an Aeroconomy contract to the sheet, **one week at a time**.
+
+- **The file** is the CSV Aeroconomy gives for a contract (its future contract schedule). It needs the columns `departure`, `arrival`, `landing_slot_start_time` and `landing_slot_end_time` (times in UTC); other columns
+  (payload, payment) are ignored. The person uploads it in the screen's pop-up. It may be up to 1 MB and 5,000 flights, and the **whole file is refused, and nothing is written,** if any row is
+  not an airport pair and a window the bot can read.
+- **A week is Sunday to Saturday (UTC)**, by the day each flight's landing window opens. Each press imports the **first week of the file that is not in the sheet already and is not over**. The screen shows
+  the week, how many flights (passenger and cargo), and which rows they will go in, and asks first; afterwards it offers **Import the next week**.
+- **What is written,** in the rows after the last flight, in the order the windows open: **Route** (`KORD-KSFO`), **Date** (a real date: the cells are given the date format if they have none),
+  **Landing Window Zulu** (`1200-0600z`: a window that ends at 05:59:59 is written as ending 0600, and one that ends at 23:59:59 as 2359), and where the tab has the columns, **Week #** (`Week 8`, counted on
+  from the weeks already in the sheet, or `Week 1` in an empty one) and **Landing Window US Central** (`Sat 0600 - Sun 0000 CT`). **Everything else in the row is left empty** for the managers:
+  flight number, distance, aircraft, pilots, ticks and pay. (The bot's own fills, the *Flight numbers* and *Distance* ones, put theirs in afterwards when they are on.) A column the sheet fills with a formula is left
+  to it, and the screen says so. It refuses, and changes nothing, if the tab has no heading row with **Route**, **Date** and **Landing Window Zulu**, if one of those is a formula, if the cells
+  where the week would go are not empty, or if the tab has run out of rows (add some at the bottom).
+- **The sheet is the memory.** A week counts as imported when the sheet has any flight dated in it, so nothing else is kept, and **Clear sheet** starts the count again. Once every week of the file is in the sheet (or is over),
+  importing the file again changes nothing and says **This schedule is old**, with the file's dates and the sheet's last date, and to check the CSV file: it is probably one that was imported already, or an old download.
+- **Afterwards** the bot reads the sheet at once, so the new flights are on the panel straight away.
 
 ## The refresh
 
@@ -1733,6 +1781,8 @@ server members for the Reserve conversation to work; if they haven't, the bot sa
 Paying pilots keeps, per airline, how it is set up (the airline's account number, the link of the Pilot Info tab, the first day to pay and the time of the daily list), and a **ledger** of every payment it has made or tried (the pilot's name and FsHub ID, the account number paid into, the amount, the unique ID, the result and when). A pay list waiting to be checked (it carries the pilots' account numbers, read from the airline's own sheet) is kept for a day at most, and is deleted once it is paid or replaced. Nothing of this is sent anywhere but Aeroconomy, with each payment.
 
 An airline that turns on the **Landing safety** tab also gets one plain file beside the database, `hard-landings.csv`: a row for each Tier 1 or Tier 2 landing with the pilot's Discord name, FsHub ID and FsHub name, the flight number, route, time of landing and landing rate. Nothing reads it but you; delete it whenever you like (the bot makes a new one with its heading the next time it has a row to add). The same facts are sent as a private message to the people with the airline's manager roles, or to the server owner when there are none the bot can find.
+
+**Clear sheet** attaches a copy of the schedule tab (pilot names and pay included, as the sheet shows them) to the answer that only the person who pressed the button sees, in Discord; the bot keeps no copy. **Import schedule** downloads the file a manager uploads from Discord (`cdn.discordapp.com` or `media.discordapp.net`, nothing else) and keeps what it read of it in memory for the 30 minutes the screen stays open, and never in the database.
 
 **What the bot contacts**, and when: Discord (always); Google Sheets (`docs.google.com`, for a linked sheet, and
 the Sheets API only if write-back is set up); `aerodaq.com` (only for `/fuel` or a market board); `aeroconomy.com` (its public airport pages, with no token, only for a server with a hubs board and only the airport codes are sent; its public contract pages, for a panel that has the **Flight numbers** tab on or a server with a hubs board; and the airline's aircraft and their logbooks, read with the FsHub token in plain `GET` requests, when the **Profit and pay** or **Landing safety** tab is used, when a hard landing has to be checked against them, for ferry flights, once a day for a server with a hubs board, and, once an hour, the lists of the airline's aircraft for an airline somebody is set up to be told about when an aircraft needs servicing);

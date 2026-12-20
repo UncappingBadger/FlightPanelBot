@@ -31,6 +31,7 @@ import type { BotContext, Command } from '../context.js';
 import { checkPilotId, pilotLabel, rememberPilotId } from '../dm.js';
 import { isDmClosed, UserError } from '../errors.js';
 import { applyPilotId, syncPilotInfo } from '../pilotRecord.js';
+import { ATTACHMENT_HOSTS } from '../attachments.js';
 import { requireAdmin } from '../guard.js';
 import { reachText, safetyPayCommand } from '../safetyUi.js';
 import type { PanelRefreshResult } from '../panel.js';
@@ -43,8 +44,6 @@ const REQUIRED_CHANNEL_PERMS = [
   PermissionFlagsBits.EmbedLinks,
   PermissionFlagsBits.ReadMessageHistory,
 ] as const;
-
-const ATTACHMENT_HOSTS = new Set(['cdn.discordapp.com', 'media.discordapp.net']);
 
 /** What to tell an admin when the panel couldn't be drawn, or an empty string if it was. */
 export function panelProblem(result: PanelRefreshResult): string {

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { localSheetFile, localSheetFetch } from '../src/google/localSheet.js';
+import { localSheetFile, localSheetFetch, toCsv } from '../src/google/localSheet.js';
 import { parseSheetCsv, parseSheetUrl } from '../src/jobs/sheet.js';
 import { PerfMonitor } from '../src/testbuild/perfMonitor.js';
-import { TEST_SHEET_ID, TEST_SHEET_URL, TestSheetFeeder, startingCsv } from '../src/testbuild/testSheet.js';
+import { HEADER, TEST_SHEET_ID, TEST_SHEET_URL, TestSheetFeeder, startingCsv } from '../src/testbuild/testSheet.js';
 import { TEST_BUILD, TIME_SCALE, appNow, scaledClock } from '../src/util/clock.js';
 import type { Logger } from '../src/util/log.js';
 
@@ -117,6 +117,23 @@ describe('the feeder, which keeps the made-up schedule changing', () => {
     assert.ok(Math.max(...after.jobs.map((j) => j.availableFrom ?? 0)) >= last + 2 * DAY);
     assert.deepEqual(after.warnings, []);
     assert.equal(new Set(after.jobs.map((j) => j.flightNumber)).size, after.jobs.length, 'flight numbers stay their own');
+  });
+
+  it('lets go of a sheet that was cleared, and of one with a schedule of the person\'s own in it', async () => {
+    const { feeder, fetchFn } = boot();
+    await read(fetchFn);
+    const file = localSheetFile(dir, refOf);
+    // cleared: the headings and nothing else
+    writeFileSync(file, toCsv([HEADER]));
+    clock += 5 * DAY;
+    assert.deepEqual(feeder.feed(), { added: 0, signedUp: 0, completed: 0, cancelled: 0 });
+    assert.equal(readFileSync(file, 'utf8'), toCsv([HEADER]));
+    // a schedule put in by hand or by the Import schedule task: no flight number of the feeder's
+    const mine = [HEADER, ['KORD-KSFO', '12/20/2026', '0600-2359z', 'Sun 0000 - Sun 1759 CT', 'Alex Morgan', '', 'A320', 'FALSE', 'FALSE', '', '', '', '', '']];
+    writeFileSync(file, toCsv(mine));
+    clock += 30 * DAY;
+    for (let i = 0; i < 20; i++) feeder.feed();
+    assert.equal(readFileSync(file, 'utf8'), toCsv(mine), 'not a day added, not a name or a tick');
   });
 
   it('has pilots put their names against flights, ticks flown flights, and cancels a few, and what it makes is still readable', async () => {
