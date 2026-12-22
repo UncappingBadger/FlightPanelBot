@@ -11,6 +11,7 @@ import { menuWords } from '../src/discord/manager/words.js';
 import { RoleConsole } from '../src/discord/roleConsole.js';
 import { mayDo } from '../src/discord/roleAccess.js';
 import { FerryService, type FerrySheetWriter } from '../src/services/ferry.js';
+import { cancelRecord } from '../src/services/cancellations.js';
 import { ALL_TASKS, TASKS, type TaskId } from '../src/services/roleTasks.js';
 import { SheetWriteBack, WriteBackError } from '../src/services/writeback.js';
 import { toCsv } from '../src/google/localSheet.js';
@@ -945,6 +946,9 @@ describe('the task screens', () => {
     /** The open flight EGLL-EGKK, which is row 4 of the sheet the tests use. */
     const flightRow4 = () => h.jobs.open(pid()).find((v) => v.legs[0]!.dep === 'EGLL' && v.legs[0]!.arr === 'EGKK')!;
     const alexReserves = (id: number) => h.jobs.reserve(id, [1], { discordId: PILOT, username: 'alex' });
+    const WHY = 'Choose the reason';
+    /** The answer to "why is it cancelled?": the value of one of the drop-down's choices. */
+    const because = (why: Screen, value: string) => component(idOf(why, WHY), 'string', [value]);
 
     it('shows who is told and what the sheet gets, does nothing until the button, then marks the sheet, takes the pilot off and tells them', async () => {
       const g = withSheet();
@@ -962,10 +966,17 @@ describe('the task screens', () => {
       assert.deepEqual(list.options.map((o: any) => o.value), [String(flight.job.id)], 'only the flight with a pilot is listed');
       assert.match(list.options[0].label, /EGLL → EGKK · alex/);
 
-      const check = await component(idOf(home, PICK), 'string', [String(flight.job.id)]);
+      const why = await component(idOf(home, PICK), 'string', [String(flight.job.id)]);
+      clean(why, 'cancel why');
+      assert.match(why.content, new RegExp(`Why is \\*\\*${code}\\*\\* \\(EGLL → EGKK\\) being cancelled\\?`));
+      assert.deepEqual(parts(why.components).find((c) => c.placeholder === WHY).options.map((o: any) => o.label), ['Not enough staffing', 'Sim issues', 'Other']);
+      assert.deepEqual(labels(why), [WHY, 'Go back', 'Keep the flight']);
+      assert.equal(g.cell('H4'), '', 'nothing is written while the reason is asked');
+      const check = await because(why, 'staffing');
       clean(check, 'cancel check');
       assert.match(check.content, /Check before applying/);
       assert.match(check.content, new RegExp(`Cancel \\*\\*${code}\\*\\* \\(EGLL → EGKK\\)\\?`));
+      assert.match(check.content, /Reason: \*\*Not enough staffing\*\*/);
       assert.match(check.content, new RegExp(`<@${PILOT}> holds it\\. They are taken off it and told in a private message that management cancelled it and to contact them for further details`));
       assert.match(check.content, /Pilot cell becomes \*\*CANCELLED\*\* and the Flight Completed box is ticked/);
       assert.deepEqual(labels(check), ['Cancel the flight', 'Go back', 'Keep the flight']);
@@ -974,8 +985,10 @@ describe('the task screens', () => {
 
       const done = await click(check, 'Cancel the flight');
       clean(done, 'cancel done');
-      assert.match(done.content, new RegExp(`✅ \\*\\*${code}\\*\\* \\(EGLL → EGKK\\) is cancelled\\. <@${PILOT}> was taken off it and told in a private message\\.`));
+      assert.match(done.content, new RegExp(`✅ \\*\\*${code}\\*\\* \\(EGLL → EGKK\\) is cancelled\\. Reason noted: Not enough staffing\\. <@${PILOT}> was taken off it and told in a private message\\.`));
       assert.match(done.content, /shows CANCELLED against it, with the Flight Completed box ticked/);
+      assert.match(done.content, /Reason noted: Not enough staffing\./);
+      assert.equal(cancelRecord(h.store, pid(), flight.job.id)?.reason, 'Not enough staffing');
       assert.equal(g.cell('H4'), 'CANCELLED');
       assert.equal(g.cell('J4'), 'TRUE');
       assert.equal(h.store.getJob(flight.job.id)!.status, 'expired');
@@ -1001,14 +1014,49 @@ describe('the task screens', () => {
       const home = await choose('cancel-flight');
       assert.match(home.content, /No flight has a pilot or a backup right now, so type the ID of the flight\./);
       assert.deepEqual(labels(home), ['Type a flight ID', 'Close']);
-      const check = await submit(await open(home, 'Type a flight ID'), { text: { code: ` ${flight.job.code.toLowerCase()} ` } });
+      const why = await submit(await open(home, 'Type a flight ID'), { text: { code: ` ${flight.job.code.toLowerCase()} ` } });
+      assert.match(why.content, new RegExp(`Why is \\*\\*${flight.job.code}\\*\\*`));
+      const check = await because(why, 'sim');
       clean(check, 'cancel typed');
+      assert.match(check.content, /Reason: \*\*Sim issues\*\*/);
       assert.match(check.content, /Nobody has reserved it\./);
       const done = await click(check, 'Cancel the flight');
       assert.match(done.content, /Nobody had reserved it\./);
+      assert.equal(cancelRecord(h.store, pid(), flight.job.id)?.reason, 'Sim issues');
       assert.deepEqual([g.cell('H4'), g.cell('J4')], ['CANCELLED', 'TRUE']);
       assert.equal(h.store.getJob(flight.job.id)!.status, 'expired');
       assert.equal(h.emitted.filter((e) => e.type === 'released').length, 0);
+    });
+
+    it('asks what the reason is when "Other" is chosen, and keeps the words typed', async () => {
+      const g = withSheet();
+      await d.ctx.refresher.refresh(panel());
+      const flight = flightRow4();
+      const why = await submit(await open(await choose('cancel-flight'), 'Type a flight ID'), { text: { code: flight.job.code } });
+      const asked = await because(why, 'other');
+      assert.equal(asked.modals.length, 1, 'Other opens a form that asks what the reason is');
+      const form = asked.modals[0].custom_id;
+      // Nothing typed is no reason: the manager is told, and nothing is changed.
+      assert.match((await submit(form, { text: { why: '   ' } })).content, /Say what the reason is, in a few words\./);
+      assert.equal(h.store.getJob(flight.job.id)!.status, 'open');
+      const check = await submit(form, { text: { why: '  Aircraft   unserviceable @everyone ' } });
+      assert.match(check.content, /Reason: \*\*Aircraft unserviceable /);
+      assert.doesNotMatch(check.content, /@everyone(?!\*)/);
+      await click(check, 'Cancel the flight');
+      assert.match(cancelRecord(h.store, pid(), flight.job.id)!.reason!, /^Aircraft unserviceable /);
+      assert.deepEqual([g.cell('H4'), g.cell('J4')], ['CANCELLED', 'TRUE']);
+    });
+
+    it('keeps no reason for a flight the sheet says is CANCELLED, which no manager cancelled here', async () => {
+      const g = withSheet();
+      await d.ctx.refresher.refresh(panel());
+      const flight = flightRow4();
+      g.values[3]![7] = 'CANCELLED';
+      await d.ctx.refresher.refresh(panel());
+      assert.equal(h.store.getJob(flight.job.id)!.status, 'expired');
+      const record = cancelRecord(h.store, pid(), flight.job.id);
+      assert.ok(record, 'the cancellation is remembered');
+      assert.equal(record!.reason, null);
     });
 
     it('says when a typed ID is not an open flight of this airline, or is empty', async () => {
@@ -1025,7 +1073,7 @@ describe('the task screens', () => {
       g.values[3]![7] = 'Taylor';
       await d.ctx.refresher.refresh(panel());
       const flight = flightRow4();
-      const check = await submit(await open(await choose('cancel-flight'), 'Type a flight ID'), { text: { code: flight.job.code } });
+      const check = await because(await submit(await open(await choose('cancel-flight'), 'Type a flight ID'), { text: { code: flight.job.code } }), 'staffing');
       assert.match(check.content, /The sheet names \*\*Taylor\*\* for it\. That is replaced by CANCELLED, and I can't message them: tell them yourself\./);
       await click(check, 'Cancel the flight');
       assert.equal(g.cell('H4'), 'CANCELLED');
@@ -1036,7 +1084,7 @@ describe('the task screens', () => {
       await d.ctx.refresher.refresh(panel());
       const flight = flightRow4();
       alexReserves(flight.job.id);
-      const check = await component(idOf(await choose('cancel-flight'), PICK), 'string', [String(flight.job.id)]);
+      const check = await because(await component(idOf(await choose('cancel-flight'), PICK), 'string', [String(flight.job.id)]), 'sim');
       g.values[3]![9] = 'TRUE'; // ticked in the sheet since the screen was opened
       const done = await click(check, 'Cancel the flight');
       assert.match(done.content, new RegExp(`⚠️ \\*\\*${flight.job.code}\\*\\* isn't cancelled: The sheet already shows that flight as completed`));
@@ -1050,7 +1098,7 @@ describe('the task screens', () => {
       h.jobs.sync(pid(), [sj('a', 'EGLL-EGKK')]);
       const flight = h.jobs.open(pid())[0]!;
       alexReserves(flight.job.id);
-      const check = await component(idOf(await choose('cancel-flight'), PICK), 'string', [String(flight.job.id)]);
+      const check = await because(await component(idOf(await choose('cancel-flight'), PICK), 'string', [String(flight.job.id)]), 'staffing');
       assert.match(check.content, /This airline has no sheet, so only the panel changes\. Importing the flight list again would open the flight again unless it is left out of the file\./);
       const done = await click(check, 'Cancel the flight');
       assert.match(done.content, /The airline has no sheet, so only the panel changed\./);

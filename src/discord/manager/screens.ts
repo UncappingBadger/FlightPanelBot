@@ -32,6 +32,7 @@ import { DEPART_WARNING_DEFAULT_MINUTES, DEPART_WARNING_MAX_MINUTES, DEPART_WARN
 import { PANEL_DAYS_MAX, PANEL_DAYS_MIN } from '../../services/jobs.js';
 import { PayrollError } from '../../services/payrollService.js';
 import { planTestTransfer, TEST_MAX_CENTS, TestTransferError } from '../../services/payTest.js';
+import { CANCEL_REASONS, MAX_REASON_LENGTH, reasonWords } from '../../services/cancellations.js';
 import { MAX_SCHEDULE_BYTES, parseContractSchedule, shortDay, weekDays, type ContractFlight } from '../../services/scheduleImport.js';
 import { WriteBackError, type SheetWriteBack } from '../../services/writeback.js';
 import { taskOf, type TaskDef, type TaskId } from '../../services/roleTasks.js';
@@ -395,10 +396,28 @@ function cancelView(c: Cx, page: number): View {
   );
 }
 
-async function askToCancel(c: Cx, i: Pressed, flight: JobView): Promise<void> {
+/** Why the flight is being cancelled: a drop-down of the usual reasons, and "Other", which asks what it was. */
+async function askWhy(c: Cx, i: Pressed, flight: JobView): Promise<void> {
+  await show(
+    i,
+    view(
+      c,
+      [`Why is **${flight.job.code}** (${routeText(flight.legs)}) being cancelled?`, "The reason goes in the airline's next Operations Update."],
+      [row(select(c, `why:${flight.job.id}`, 'Choose the reason', CANCEL_REASONS.map((r) => ({ label: r.label, value: r.value, description: r.description })))), row(button(c, 'home', 'Go back'), closeButton(c, 'Keep the flight'))],
+    ),
+  );
+}
+
+/** The flight a reason is being asked for: still open on this panel, or null (and the list is shown again). */
+function openFlight(c: Cx, jobId: number): JobView | null {
+  const flight = c.ctx.store.getJobView(jobId);
+  return flight && flight.job.panelId === (c.panel as Panel).id && flight.job.status === 'open' && flight.job.completedAt === null ? flight : null;
+}
+
+async function askToCancel(c: Cx, i: Pressed, flight: JobView, reason: string): Promise<void> {
   const panel = c.panel as Panel;
   const jobId = flight.job.id;
-  await ask(c, i, cancelSummary(c.ctx, panel, flight), async (p) => ({ content: await cancelFlightByManager(c.ctx, panel, jobId, { id: p.user.id }) }), { label: 'Cancel the flight', danger: true, dismiss: 'Keep the flight' });
+  await ask(c, i, cancelSummary(c.ctx, panel, flight, reason), async (p) => ({ content: await cancelFlightByManager(c.ctx, panel, jobId, { id: p.user.id }, reason) }), { label: 'Cancel the flight', danger: true, dismiss: 'Keep the flight' });
 }
 
 const cancelFlightScreen: Screen = {
@@ -411,13 +430,36 @@ const cancelFlightScreen: Screen = {
       await i.showModal(modal(c, 'id', 'Which flight?', textField('code', 'Flight ID', { placeholder: 'As on the panel, e.g. SKY123 or SKY123-17NOV', max: 40 })));
       return;
     }
-    if (action !== 'pick' || !i.isStringSelectMenu()) return;
-    const flight = c.ctx.store.getJobView(Number(i.values[0]));
-    if (!flight || flight.job.panelId !== (c.panel as Panel).id || flight.job.status !== 'open' || flight.job.completedAt !== null) return show(i, cancelView(c, 0));
-    await askToCancel(c, i, flight);
+    if (action === 'pick' && i.isStringSelectMenu()) {
+      const flight = openFlight(c, Number(i.values[0]));
+      if (!flight) return show(i, cancelView(c, 0));
+      return askWhy(c, i, flight);
+    }
+    if (action.startsWith('why:') && i.isStringSelectMenu()) {
+      const jobId = Number(action.slice(4));
+      const flight = openFlight(c, jobId);
+      if (!flight) return show(i, cancelView(c, 0));
+      const value = i.values[0] ?? '';
+      // "Other" asks what it was; the others are the words they are.
+      if (value === 'other') {
+        await i.showModal(modal(c, `other:${jobId}`, 'Why is it cancelled?', textField('why', 'The reason', { placeholder: 'e.g. Aircraft unserviceable', max: MAX_REASON_LENGTH })));
+        return;
+      }
+      const reason = reasonWords(value);
+      if (!reason) return askWhy(c, i, flight);
+      await askToCancel(c, i, flight, reason);
+    }
   },
-  async submit(c, _form, i) {
-    await askToCancel(c, i, flightTyped(c.ctx, c.panel as Panel, textOf(i, 'code')));
+  async submit(c, form, i) {
+    if (form.startsWith('other:')) {
+      const flight = openFlight(c, Number(form.slice(6)));
+      if (!flight) return show(i, cancelView(c, 0));
+      const reason = reasonWords('other', textOf(i, 'why'));
+      if (!reason) throw new UserError('Say what the reason is, in a few words.');
+      await askToCancel(c, i, flight, reason);
+      return;
+    }
+    await askWhy(c, i, flightTyped(c.ctx, c.panel as Panel, textOf(i, 'code')));
   },
 };
 

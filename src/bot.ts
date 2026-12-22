@@ -4,7 +4,7 @@ import { AeroDaqClient } from './aerodaq/client.js';
 import { MetarClient } from './metar/client.js';
 import type { Config } from './config.js';
 import { openDatabase } from './db/db.js';
-import { Store } from './db/store.js';
+import { Store, type Panel } from './db/store.js';
 import { watchClock } from './discord/clockWatch.js';
 import { commandsFingerprint, forgetGuildCommands, registerGuildCommands, type CommandRegistration } from './discord/commandRegistration.js';
 import { commands } from './discord/commands/index.js';
@@ -38,6 +38,7 @@ import { FlightNumberFiller } from './services/flightNumberFill.js';
 import { AutoCompleter } from './services/autoComplete.js';
 import { DailyNote } from './services/dailyNote.js';
 import { Doris } from './services/doris.js';
+import { OperationsUpdate } from './services/operationsUpdate.js';
 import { FerryDesk } from './discord/ferryUi.js';
 import { FerryService } from './services/ferry.js';
 import { fshubFlightFacts } from './services/fshubDistances.js';
@@ -69,6 +70,7 @@ import { ReminderService } from './services/reminders.js';
 import { CoverService } from './services/cover.js';
 import { tellCoverTeam } from './discord/coverNotice.js';
 import { postServiceNotice, removeServiceNotice, serviceChannels } from './discord/serviceNotice.js';
+import { askManagers, canAskManagers } from './discord/opsReferral.js';
 import { ServiceWatch } from './services/serviceWatch.js';
 import { ManagerNoticeCleanup } from './discord/managerNotices.js';
 import { ACK_LOG_NAME, AckLog } from './services/ackLog.js';
@@ -350,6 +352,8 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   let payrollDaily: PayrollDaily | null = null;
   // Which aircraft need servicing, told to the managers once an hour (made once Discord's client exists, below).
   let serviceWatch: ServiceWatch | null = null;
+  // The Operations Update (made once Discord's client exists, below).
+  let operations: OperationsUpdate | null = null;
   // Made once Discord's client exists, below.
   let noticeCleanup: ManagerNoticeCleanup | null = null;
   // Who acknowledged what in the managers' channels, beside the other logs.
@@ -408,6 +412,8 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     ...(config.fshubToken ? { service: timed('aircraft service', { run: async () => void (await serviceWatch?.run()) }) } : {}),
     ...(dailyNote ? { daily: timed('daily note', dailyNote) } : {}),
     ...(doris ? { doris: timed('Doris', doris) } : {}),
+    // A daily post in the channel built into the program, which is also where Doris is, whoever has switched her off.
+    ...(config.doris ? { operations: timed('Operations Update', { run: async () => void (await operations?.run()) }) } : {}),
     ...(fshubSync ? { fshub: timed('FsHub sync', fshubSync) } : {}),
     ...(autoComplete ? { autoComplete: timed('auto-complete', autoComplete) } : {}),
   });
@@ -422,8 +428,9 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
 
   // The airline's aircraft and their logbooks on Aeroconomy, read with the host's FsHub token, which Aeroconomy accepts too: when an admin asks
   // for a profit check or the fleet, and by itself to check whose flight a hard landing was (see landingCheck.ts). Reads only.
-  const profits = config.fshubToken
-    ? new AirlineProfits({ store, account: new AeroconomyAccountClient(config.fshubToken, { logger: log, userAgent: `FlightPanelBot/${process.env.FPB_VERSION ?? 'dev'}` }), publicClient: aeroPublic, ...(fshub ? { fshub } : {}), onHeld: (panel, held) => tellDoubts({ store, send: async (discordId, content) => (await notifier?.dm(discordId, content)) === true, managers: managersOf, now: appNow, log }, panel, held), logger: log })
+  const aeroAccount = config.fshubToken ? new AeroconomyAccountClient(config.fshubToken, { logger: log, userAgent: `FlightPanelBot/${process.env.FPB_VERSION ?? 'dev'}` }) : null;
+  const profits = aeroAccount
+    ? new AirlineProfits({ store, account: aeroAccount, publicClient: aeroPublic, ...(fshub ? { fshub } : {}), onHeld: (panel, held) => tellDoubts({ store, send: async (discordId, content) => (await notifier?.dm(discordId, content)) === true, managers: managersOf, now: appNow, log }, panel, held), logger: log })
     : null;
 
   const ctx: BotContext = { ...(sheetRetries ? { sheetRetries } : {}), config, store, jobs, panels, refresher, aerodaq, market, metar, weather, economy, hubs: hubBoards, banking, monitors, writeback, fshub, fshubSync, autoComplete, dailyNote, etas, numbers: aeroNumbers, slot, profits, payroll, managerCheck: async (panel) => (await notifier?.managerCheck(panel.guildId, managerRoles(store, panel))) ?? { ids: [], found: 0, readable: true }, log, now: appNow, fetchFn: fetch };
@@ -459,6 +466,25 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     slot,
     logger: log,
   });
+  // The Operations Update: how the airline did when the windows of a day's flights closed, in the one channel built into the program, as a plain post from the bot.
+  const operationsChannel = config.doris?.channelId;
+  if (operationsChannel) {
+    operations = new OperationsUpdate({
+      store,
+      channelId: operationsChannel,
+      reachable: (channelId) => notifier?.channelState(channelId)?.canPost === true,
+      panels: () => {
+        const guildId = notifier?.channelState(operationsChannel)?.guildId;
+        return guildId ? store.listAllPanels().filter((p) => p.guildId === guildId) : [];
+      },
+      ...(profits ? { fleet: (panel: Panel) => profits.companyHistory(panel) } : {}),
+      ...(aeroAccount ? { performance: async (panel: Panel) => (panel.fshubAirlineId === null ? null : aeroAccount.performance(panel.fshubAirlineId)) } : {}),
+      post: async (channelId, message) => (await notifier?.postEmbed(channelId, message)) ?? null,
+      canRefer: (panel) => canAskManagers(store, panel),
+      refer: (panel, question) => askManagers(store, client, log, panel, question),
+      logger: log,
+    });
+  }
   noticeCleanup = new ManagerNoticeCleanup(store, client, log);
   ctx.ackLog = ackLog;
   registerInteractionRouter(client, ctx);

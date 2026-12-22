@@ -1,0 +1,205 @@
+/** The Operations Update's ferry advice: which aircraft a cancelled flight left idle, and whether it has to be moved. Everything below is made up. */
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import type { AeroAircraft } from '../src/aeroconomy/account.js';
+import { adviseChosen, adviseFerries, candidatesFor, fitsType, takenFlights, type AdviceFlight, type FerryAdvice } from '../src/services/ferryAdvice.js';
+import { adviceLine } from '../src/services/operationsUpdate.js';
+
+const at = (day: number, hour = 0, minute = 0, second = 0): number => Date.UTC(2026, 11, day, hour, minute, second);
+
+const plane = (serial: number, registration: string | null, type: string | null, airport?: string, over: Partial<AeroAircraft> = {}): AeroAircraft => ({
+  serial,
+  registration,
+  type,
+  ...(airport ? { airport } : {}),
+  ownerType: 'airline',
+  ownerAirlineId: 111,
+  businessId: 11,
+  ...over,
+});
+
+const flight = (code: string, aircraft: string | null, dep: string, arr: string, opens: number | null = at(22, 12), closes: number | null = at(23, 5, 59, 59)): AdviceFlight => ({ code, aircraft, dep, route: `${dep} → ${arr}`, opens, closes });
+
+const FLEET = [
+  plane(1, 'N100', 'B738', 'EGLL'),
+  plane(2, 'N101', 'B738', 'EGLL'),
+  plane(3, 'N200', 'A320', 'EGKK'),
+  plane(4, 'N201', 'A20N', 'EGCC'),
+  plane(5, 'N300', 'B738', 'EGLL', { lessee: { airlineId: 999 } }),
+  plane(6, 'N400', 'B738'),
+];
+
+describe('which aircraft a type asks for', () => {
+  it('matches a type as the schedule writes it, a list of types, and a compatible one', () => {
+    assert.equal(fitsType('B738', plane(1, 'N1', 'B738')), true);
+    assert.equal(fitsType('b738', plane(1, 'N1', 'B738')), true);
+    assert.equal(fitsType('A320/B738', plane(1, 'N1', 'B738')), true);
+    assert.equal(fitsType('A320', plane(1, 'N1', 'A20N')), true, 'an A20N for an A320 job is the aircraft asked for');
+    assert.equal(fitsType('A320', plane(1, 'N1', 'B738')), false);
+    assert.equal(fitsType(null, plane(1, 'N1', 'B738')), false);
+    assert.equal(fitsType('B738', plane(1, 'N1', null)), false);
+  });
+});
+
+describe('the advice for an aircraft a cancelled flight left idle', () => {
+  it('says to ferry it when it is not where it is needed next', () => {
+    const [a] = adviseFerries([flight('TST-003', 'A320', 'EGKK', 'EGLL')], [flight('TST-014', 'A320', 'EGPH', 'EGCC')], FLEET, 111);
+    assert.ok(a && a.kind === 'ferry');
+    assert.deepEqual(a.aircraft, { name: 'N200', type: 'A320', at: 'EGKK' });
+    assert.equal(a.next.code, 'TST-014');
+  });
+
+  it('says no ferry is needed when it is already where it is needed next', () => {
+    const [a] = adviseFerries([flight('TST-003', 'A320', 'EGKK', 'EGLL')], [flight('TST-014', 'A320', 'EGKK', 'EGPH')], FLEET, 111);
+    assert.equal(a!.kind, 'in-place');
+  });
+
+  it('passes over a flight that another aircraft of the type is already waiting for, and moves on to the next', () => {
+    // N201 (an A20N, which an A320 flight accepts) is at EGCC, so the flight from EGCC is covered.
+    const needs = [flight('TST-010', 'A320', 'EGCC', 'EGPH', at(22, 6)), flight('TST-014', 'A320', 'EGPH', 'EGCC', at(22, 12))];
+    const [a] = adviseFerries([flight('TST-003', 'A320', 'EGKK', 'EGLL')], needs, FLEET, 111);
+    assert.equal(a!.kind, 'ferry');
+    assert.equal((a as { next: AdviceFlight }).next.code, 'TST-014');
+  });
+
+  it('looks at the soonest flight first, whatever order they are given in', () => {
+    const needs = [flight('TST-020', 'A320', 'EGPH', 'EGCC', at(23, 6)), flight('TST-014', 'A320', 'EGBB', 'EGCC', at(22, 12))];
+    const [a] = adviseFerries([flight('TST-003', 'A320', 'EGKK', 'EGLL')], needs, FLEET, 111);
+    assert.equal((a as { next: AdviceFlight }).next.code, 'TST-014');
+  });
+
+  it('says so when no open flight needs an aircraft of its type', () => {
+    const [a] = adviseFerries([flight('TST-003', 'A320', 'EGKK', 'EGLL')], [flight('TST-014', 'B738', 'EGPH', 'EGCC')], FLEET, 111);
+    assert.equal(a!.kind, 'no-later-flight');
+  });
+
+  it('names one aircraft and says which others are there too, and leaves out one leased to another airline or with no position', () => {
+    const [a] = adviseFerries([flight('TST-003', 'B738', 'EGLL', 'EGKK')], [flight('TST-014', 'B738', 'EGPH', 'EGCC')], FLEET, 111);
+    assert.ok(a && a.kind === 'ferry');
+    assert.equal(a.aircraft.name, 'N100');
+    assert.deepEqual(a.others, ['N101']);
+  });
+
+  it('gives each aircraft and each flight to one cancelled flight only', () => {
+    const cancelled = [flight('TST-003', 'B738', 'EGLL', 'EGKK'), flight('TST-004', 'B738', 'EGLL', 'EGCC'), flight('TST-005', 'B738', 'EGLL', 'EGPH')];
+    const out = adviseFerries(cancelled, [flight('TST-014', 'B738', 'EGPH', 'EGCC')], FLEET, 111);
+    assert.deepEqual(out.map((a) => a.kind), ['ferry', 'no-later-flight', 'no-aircraft']);
+    assert.deepEqual(out.map((a) => (a.kind === 'no-aircraft' || a.kind === 'not-used' ? null : a.aircraft.name)), ['N100', 'N101', null]);
+  });
+
+  it('cannot tell which aircraft it was when none of the type is at the departure airport, or the schedule names no type', () => {
+    const [none, untyped] = adviseFerries([flight('TST-003', 'B738', 'EGPH', 'EGLL'), flight('TST-004', null, 'EGLL', 'EGKK')], [], FLEET, 111);
+    assert.deepEqual(none, { kind: 'no-aircraft', flight: flight('TST-003', 'B738', 'EGPH', 'EGLL'), why: 'none-there' });
+    assert.equal((untyped as { why: string }).why, 'no-type');
+  });
+
+  it('manages an airline whose own number is not known by using only aircraft that nobody has leased', () => {
+    const out = adviseFerries([flight('TST-003', 'B738', 'EGLL', 'EGKK')], [], FLEET, null);
+    assert.equal(out[0]!.kind, 'no-later-flight');
+    assert.equal((out[0] as { aircraft: { name: string } }).aircraft.name, 'N100');
+  });
+});
+
+describe('how the advice reads', () => {
+  const [ferry, inPlace, nothing] = [
+    adviseFerries([flight('TST-003', 'A320', 'EGKK', 'EGLL')], [flight('TST-014', 'A320', 'EGPH', 'EGCC')], FLEET, 111)[0]!,
+    adviseFerries([flight('TST-003', 'A320', 'EGKK', 'EGLL')], [flight('TST-014', 'A320', 'EGKK', 'EGPH')], FLEET, 111)[0]!,
+    adviseFerries([flight('TST-003', 'A320', 'EGKK', 'EGLL')], [], FLEET, 111)[0]!,
+  ];
+
+  it('says what aircraft has to be ferried, which flight it was for, where it is, and where and when it is needed next', () => {
+    assert.equal(
+      adviceLine(ferry),
+      ['```diff', '- N200 (A320)', '```', '🛫 For TST-003, now at EGKK.', 'Next needed at EGPH: TST-014 (EGPH → EGCC), landing window 22 Dec 12:00 to 23 Dec 06:00 UTC.', '**Needs ferrying EGKK → EGPH.**'].join('\n'),
+    );
+  });
+
+  it('says "no action required" beside an aircraft that is where it is needed next, and one nothing needs', () => {
+    assert.equal(adviceLine(inPlace), '**N200** (A320) - no action required\n✅ For TST-003, now at EGKK.\nNext needed here: TST-014 (EGKK → EGPH), landing window 22 Dec 12:00 to 23 Dec 06:00 UTC.');
+    assert.equal(adviceLine(nothing), '**N200** (A320) - no action required\n✅ For TST-003, now at EGKK.\nNo open flight needs one of its type after this.');
+  });
+
+  it('says what it could not tell, and why, and does not call that "no action required"', () => {
+    const none = adviceLine({ kind: 'no-aircraft', flight: flight('TST-003', 'B738', 'EGPH', 'EGLL'), why: 'none-there' });
+    assert.equal(none, "**TST-003**\nNo B738 is at EGPH now, so I can't tell which aircraft it was for.");
+    assert.equal(adviceLine({ kind: 'no-aircraft', flight: flight('TST-003', null, 'EGPH', 'EGLL'), why: 'no-type' }), "**TST-003**\nThe schedule does not say what type of aircraft it needs, so I can't tell which aircraft it was for.");
+    assert.doesNotMatch(none, /no action required/);
+  });
+
+  it('mentions the other aircraft there, and a window that has only one end', () => {
+    const [a] = adviseFerries([flight('TST-003', 'B738', 'EGLL', 'EGKK')], [flight('TST-014', 'B738', 'EGPH', 'EGCC', null, at(23, 5, 59, 59))], FLEET, 111);
+    assert.match(adviceLine(a!), /now at EGLL \(N101 is there too\)\.\nNext needed at EGPH: TST-014 \(EGPH → EGCC\), to land by 23 Dec 06:00 UTC\./);
+  });
+
+  it('puts only the tail number and type of an aircraft that has to be ferried in a red block, and what is said about it under the block as ordinary text', () => {
+    for (const a of [inPlace, nothing, adviseFerries([flight('TST-003', 'B738', 'EGPH', 'EGLL')], [], FLEET, 111)[0]!]) assert.doesNotMatch(adviceLine(a), /```|^- /m);
+    const lines = adviceLine(ferry).split('\n');
+    assert.deepEqual(lines.slice(0, 3), ['```diff', '- N200 (A320)', '```'], 'a block of one line');
+    for (const line of lines.slice(3)) assert.doesNotMatch(line, /^- |```/, 'the rest is not in the block');
+    assert.match(lines.at(-1)!, /^\*\*Needs ferrying EGKK → EGPH\.\*\*$/);
+  });
+
+  it('shows an aircraft that has to be ferried as it is named, with nothing escaped, and nothing in it able to close the block', () => {
+    const odd = plane(9, 'N_1*`x`', 'B738', 'EGLL');
+    const [a] = adviseFerries([flight('TST-`9`', 'B738', 'EGLL', 'EGKK')], [flight('TST-014', 'B738', 'EGPH', 'EGCC')], [odd], 111);
+    const text = adviceLine(a!);
+    assert.ok(text.startsWith('```diff\n- N_1* x  (B738)\n```\n🛫 For TST-\\`9\\`, now at EGLL.'), text);
+    assert.equal((text.match(/```/g) ?? []).length, 2, 'one block, opened and closed');
+    assert.ok(!text.split('\n```')[0]!.includes('\\'), 'a block shows backslashes as they are, so none is added inside it');
+  });
+
+  it('names no more than a few of the other aircraft at the same airport, and keeps an entry short however long the names are', () => {
+    const crowd = ['N1', 'N2', 'N3', 'N4', 'N5', 'N6'].map((n, i) => plane(10 + i, n, 'B738', 'EGLL'));
+    const [many] = adviseFerries([flight('TST-003', 'B738', 'EGLL', 'EGKK')], [flight('TST-014', 'B738', 'EGPH', 'EGCC')], crowd, 111);
+    assert.match(adviceLine(many!), /now at EGLL \(N2, N3, N4 and 2 more are there too\)/);
+    const long = 'X'.repeat(80);
+    for (const needs of [[{ ...flight(long, 'B738', 'EGPH', 'EGCC'), route: long }], []]) {
+      const [roomy] = adviseFerries([{ ...flight(long, 'B738', 'EGLL', 'EGKK'), route: long }], needs, [plane(1, long, 'B738', 'EGLL')], 111);
+      assert.ok(adviceLine(roomy!).length < 600, `${adviceLine(roomy!).length} characters`);
+    }
+  });
+});
+
+describe('the aircraft management can choose from, and what their choice means', () => {
+  const [n200, n201] = [FLEET[2]!, FLEET[3]!];
+
+  it('offers the airline\'s aircraft of the type, those at the flight\'s airport first, and not those leased out or with no known position', () => {
+    assert.deepEqual(candidatesFor(flight('TST-003', 'A320', 'EGCC', 'EGLL'), FLEET, 111).map((a) => a.registration), ['N201', 'N200']);
+    assert.deepEqual(candidatesFor(flight('TST-003', 'A320', 'EGKK', 'EGLL'), FLEET, 111).map((a) => a.registration), ['N200', 'N201']);
+    assert.deepEqual(candidatesFor(flight('TST-003', 'B738', 'EGPH', 'EGLL'), FLEET, 111).map((a) => a.registration), ['N100', 'N101'], 'N300 is leased to another airline, N400 has no position');
+  });
+
+  it('offers every aircraft with a position when the schedule names no type, and no more than the most asked for', () => {
+    assert.deepEqual(candidatesFor(flight('TST-003', null, 'EGKK', 'EGLL'), FLEET, 111).map((a) => a.registration), ['N200', 'N100', 'N101', 'N201']);
+    assert.equal(candidatesFor(flight('TST-003', null, 'EGKK', 'EGLL'), FLEET, 111, 2).length, 2);
+  });
+
+  it('says the chosen aircraft has to be ferried when it is not where it is needed next, and marks it as management\'s word', () => {
+    const a = adviseChosen(flight('TST-003', 'A320', 'EGPH', 'EGLL'), n200, [flight('TST-014', 'A320', 'EGPH', 'EGCC')], FLEET, 111, new Set());
+    assert.deepEqual(a, { kind: 'ferry', flight: flight('TST-003', 'A320', 'EGPH', 'EGLL'), aircraft: { name: 'N200', type: 'A320', at: 'EGKK' }, others: [], next: flight('TST-014', 'A320', 'EGPH', 'EGCC'), confirmed: true });
+  });
+
+  it('says no ferry is needed when it is already where it is needed, and that there is nothing to do when no flight needs it', () => {
+    const here = adviseChosen(flight('TST-003', 'A320', 'EGPH', 'EGLL'), n200, [flight('TST-014', 'A320', 'EGKK', 'EGPH')], FLEET, 111, new Set());
+    assert.equal(here.kind, 'in-place');
+    assert.equal(adviseChosen(flight('TST-003', 'A320', 'EGPH', 'EGLL'), n201, [], FLEET, 111, new Set()).kind, 'no-later-flight');
+  });
+
+  it('does not give the chosen aircraft a flight that another aircraft is already wanted for', () => {
+    const needs = [flight('TST-014', 'A320', 'EGPH', 'EGCC', at(22, 6)), flight('TST-015', 'A320', 'EGBB', 'EGCC', at(22, 12))];
+    const first = adviseChosen(flight('TST-003', 'A320', 'EGPH', 'EGLL'), n200, needs, FLEET, 111, new Set());
+    assert.equal((first as { next: AdviceFlight }).next.code, 'TST-014');
+    const second = adviseChosen(flight('TST-004', 'A320', 'EGPH', 'EGLL'), n200, needs, FLEET, 111, takenFlights([first]));
+    assert.equal((second as { next: AdviceFlight }).next.code, 'TST-015');
+  });
+
+  it('counts only the flights an aircraft is wanted for as taken', () => {
+    const f = flight('TST-014', 'A320', 'EGPH', 'EGCC');
+    const advice: FerryAdvice[] = [
+      { kind: 'ferry', flight: f, aircraft: { name: 'N1', type: 'A320', at: 'EGKK' }, others: [], next: f },
+      { kind: 'no-later-flight', flight: f, aircraft: { name: 'N2', type: 'A320', at: 'EGKK' }, others: [] },
+      { kind: 'not-used', flight: f },
+    ];
+    assert.deepEqual([...takenFlights(advice)], ['TST-014']);
+  });
+});

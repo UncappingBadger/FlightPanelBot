@@ -1667,13 +1667,15 @@ reads, and **Complete** on a sheet-fed panel explains that the box has to be tic
 ### Cancelling a flight
 
 The task **Cancel flight** (*Flights* group of *Who can do what*; nothing is ticked for a role until you tick it, and the server owner and admins always have it) is how a manager cancels a flight without opening the sheet.
-The manager **chooses the flight** from the list of flights that have a pilot or a backup, or **types the ID** of any open flight (a flight number flown on several days needs its day, `SKY123-17NOV`), and checks the screen, which says who is told and what the sheet gets. Pressing **Cancel the flight** then:
+The manager **chooses the flight** from the list of flights that have a pilot or a backup, or **types the ID** of any open flight (a flight number flown on several days needs its day, `SKY123-17NOV`). The bot then asks **why**, with a drop-down of **Not enough staffing**, **Sim issues** and **Other**; **Other** opens a box for the reason in the manager's own words (up to 100 characters). The screen then shows the reason, who is told and what the sheet gets. Pressing **Cancel the flight** then:
 
 - **takes the pilot off it.** Every pilot holding a leg is released, and a backup's spot ends. Each is sent a private message that the flight **has been cancelled by their airline's management, so the reservation was released, and to contact them for further details**. (A pilot the sheet names that nobody reserved here is replaced too, but the bot has no one to message: the screen says so, and the manager tells them.)
 - **writes `CANCELLED` in the flight's Pilot cell**, in place of any name (and the FsHub ID beside it goes with the name), **and ticks its Flight Completed box**: the way an airline marks a flight it will not fly. The flight is closed on the panel. It is *not* shown as ✅ completed (nobody flew it) and a cancelled flight is skipped when pilots are paid.
 - **writes the sheet first.** If the sheet will not take it (the flight's row cannot be found, or the sheet already shows the flight as flown) nothing is cancelled and the manager is told why. The sheet is where the panel reads its flights, so a flight cancelled only on the panel would open again the next time the sheet was read.
 
 Where an airline's panel reads a sheet the bot cannot write to (no Google key, or writing switched off for it), the task says so and cancels nothing: write `CANCELLED` in the Pilot cell and tick the box yourself, and the bot does the rest (the same message, the same release) when it next reads the sheet. An airline with **no sheet** (its flights come from an uploaded list) has only its panel changed, and importing the list again would open the flight again unless it is left out of the file. A flight already completed cannot be cancelled.
+
+**The reason is kept for the [Operations Update](#the-operations-update)** (for 90 days) and is not in the private message to the pilot. A flight cancelled by writing `CANCELLED` in the sheet by hand has no reason, and the update says **No reason given** for it.
 
 ### Clear sheet and Import schedule
 
@@ -1711,6 +1713,24 @@ screen says what is missing and changes nothing. They are the one place the bot 
 - **The sheet is the memory.** A week counts as imported when the sheet has any flight dated in it, so nothing else is kept, and **Clear sheet** starts the count again. Once every week of the file is in the sheet (or is over),
   importing the file again changes nothing and says **This schedule is old**, with the file's dates and the sheet's last date, and to check the CSV file: it is probably one that was imported already, or an old download.
 - **Afterwards** the bot reads the sheet at once, so the new flights are on the panel straight away.
+
+### The Operations Update
+
+Once a day, **an hour after the last landing window of a day's flights has closed**, the bot posts an **Operations Update** for each airline. It is a plain message from the bot, with no buttons, and it pings nobody. It is posted in one fixed channel that is chosen when the app is built: there is no setting for it and nothing to switch off, and a copy of the bot built without a channel posts no update. It says:
+
+- **Airline profit** and **flights completed** for the flights that landed in that period, read from the logbooks of the airline's aircraft in Aeroconomy (the same source as the *Profit and pay* tab, so it needs the airline's FsHub airline to be linked and Aeroconomy to be reachable), and **profit by aircraft**. A period starts where the one before it ended, so no flight is counted twice or missed.
+- **Flights cancelled, and why**, grouped by reason, with the most common first. A flight with no reason (cancelled in the sheet by hand) is listed as *No reason given*.
+- **Aircraft from cancelled flights.** The schedule says only which *type* of aircraft a flight needs, so the aircraft is taken to be the one of that type that Aeroconomy now shows at the flight's departure airport. For each, the update says where it is now and where it is **needed next**: the soonest open flight of that type that has no other aircraft of that type waiting at its departure airport. An aircraft that is not already there is shown in **red** (the tail number and type; Discord has no coloured text, so this is a code block that Discord draws red) with **Needs ferrying** from one airport to the other. An aircraft that needs nothing done says **no action required**.
+- **Customer service** with an arrow up or down against the rating in the previous update, and the **government subsidy** (what it stands at for the month, whether the airline is eligible, and when it is next paid), read from Aeroconomy.
+
+Where something cannot be read (Aeroconomy is down, or will not show it to the account the bot reads with) its place says **not available** and why, and the rest of the update still goes. An update waits up to six hours for a read that failed for a reason that may pass. If the bot was off, an update is posted for a day whose windows closed up to three days ago, never a pile of older ones.
+
+**When the bot cannot tell which aircraft a cancelled flight was for** (the schedule names no type of aircraft, or none of that type is at its departure airport) it **asks management**:
+
+- The entry says *I've asked management and will update this when they answer.* A question goes to the channel of every role ticked for **Cancel flight** on that airline (or, where no role is ticked, the server owner's and admins' channel), pinging the roles. It names the flight, its route and why it was cancelled, and has a drop-down of the airline's aircraft that could have flown it (those at its departure airport first), with a last choice, **No aircraft was used**. If there is no such channel, or no aircraft to choose from, nobody is asked and the entry says it cannot tell.
+- **Who can answer:** the server owner, admins, and roles ticked for **Cancel flight** on that airline. Anyone else is refused. Only the first answer counts.
+- **The bot then changes its own Operations Update** to say what they chose: the aircraft with where it is and whether it needs ferrying (or no action required), followed by **Confirmed by management**, or **Management confirmed no aircraft was used**. Where the aircraft is taken to be is where Aeroconomy showed it when the update was posted. The question is changed to say it was answered, and is deleted a day later. Nobody is named in the update.
+- A question that could not be sent is tried again every half hour for up to three days. What the bot needs to change an update is kept for 14 days, so an answer after that is refused. If somebody has deleted the update, the answer is kept and there is nothing to change.
 
 ## The refresh
 

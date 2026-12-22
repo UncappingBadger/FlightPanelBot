@@ -1,6 +1,8 @@
 import type { JobView, Panel } from '../db/store.js';
+import { recordCancel } from '../services/cancellations.js';
 import { JobError } from '../services/jobs.js';
 import { WriteBackError } from '../services/writeback.js';
+import { appNow } from '../util/clock.js';
 import { plainText, routeText, truncate } from '../util/format.js';
 import type { BotContext } from './context.js';
 import { UserError } from './errors.js';
@@ -12,9 +14,9 @@ import { UserError } from './errors.js';
  */
 
 /** What a manager is shown before it is done, one line each (the ask screen puts them under its heading). */
-export function cancelSummary(ctx: BotContext, panel: Panel, view: JobView): string[] {
+export function cancelSummary(ctx: BotContext, panel: Panel, view: JobView, reason: string): string[] {
   const code = view.job.code;
-  const lines = [`Cancel **${code}** (${routeText(view.legs)})?`];
+  const lines = [`Cancel **${code}** (${routeText(view.legs)})?`, `Reason: **${plainText(reason)}**. It goes in the airline's next Operations Update.`];
   const holders = [...new Set(view.legs.flatMap((l) => (l.holder ? [l.holder.discordId] : [])))];
   if (holders.length > 0) lines.push(`${holders.map((h) => `<@${h}>`).join(', ')} ${holders.length === 1 ? 'holds' : 'hold'} it. They are taken off it and told in a private message that management cancelled it and to contact them for further details.`);
   else lines.push('Nobody has reserved it.');
@@ -51,7 +53,7 @@ export function flightTyped(ctx: BotContext, panel: Panel, typed: string): JobVi
  * Cancel the flight. Returns what to tell the manager (a refusal starts with ⚠️); nothing is changed when it refuses. The sheet is written first, as
  * every other change to a flight is: a flight the sheet won't take is not cancelled. The pilots are told by the notifier, from the notices this makes.
  */
-export async function cancelFlightByManager(ctx: BotContext, panelIn: Panel, jobId: number, manager: { id: string }): Promise<string> {
+export async function cancelFlightByManager(ctx: BotContext, panelIn: Panel, jobId: number, manager: { id: string }, reason: string): Promise<string> {
   const panel = ctx.store.getPanel(panelIn.id) ?? panelIn;
   const view = ctx.store.getJobView(jobId);
   if (!view || view.job.panelId !== panel.id || view.job.status !== 'open' || view.job.completedAt !== null) return '⚠️ That flight is no longer open, so nothing was changed.';
@@ -74,17 +76,21 @@ export async function cancelFlightByManager(ctx: BotContext, panelIn: Panel, job
 
   let told: string[];
   try {
-    told = ctx.jobs.cancelByManager(panel, jobId).map((n) => n.discordId);
+    told = ctx.jobs.cancelByManager(panel, jobId, reason).map((n) => n.discordId);
   } catch (e) {
     if (!(e instanceof JobError)) throw e;
     // The sheet was marked, and a read of it got in before this: the panel already shows it cancelled, and whoever held it was told by that read.
-    if (marked) return `✅ **${code}** is marked CANCELLED in the airline's sheet. The panel had already picked that up, and any pilot on it has been told.`;
+    if (marked) {
+      // That read noted the cancellation with no reason: the manager's goes in.
+      recordCancel(ctx.store, panel.id, jobId, appNow(), reason);
+      return `✅ **${code}** is marked CANCELLED in the airline's sheet. The panel had already picked that up, and any pilot on it has been told.`;
+    }
     return `⚠️ **${code}**: ${e.message}`;
   }
-  ctx.log.info(`${code} cancelled by manager ${manager.id}: ${told.length} pilot(s) taken off${marked ? ', marked CANCELLED in the sheet' : ''}`);
+  ctx.log.info(`${code} cancelled by manager ${manager.id}: ${told.length} pilot(s) taken off${marked ? ', marked CANCELLED in the sheet' : ''}; reason: ${reason}`);
 
   return [
-    `✅ **${code}** (${routeText(view.legs)}) is cancelled.`,
+    `✅ **${code}** (${routeText(view.legs)}) is cancelled. Reason noted: ${plainText(reason)}.`,
     told.length > 0 ? `${told.map((t) => `<@${t}>`).join(', ')} ${told.length === 1 ? 'was' : 'were'} taken off it and told in a private message.` : 'Nobody had reserved it.',
     view.backup ? `<@${view.backup.discordId}> was its backup and has been told.` : null,
     marked ? "The airline's sheet shows CANCELLED against it, with the Flight Completed box ticked." : 'The airline has no sheet, so only the panel changed.',

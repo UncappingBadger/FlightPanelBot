@@ -1,4 +1,4 @@
-import { PermissionFlagsBits, type Client } from 'discord.js';
+import { EmbedBuilder, PermissionFlagsBits, type Client } from 'discord.js';
 import { dbg } from '../util/debugBuild.js';
 import type { Logger } from '../util/log.js';
 import type { JobEvent, JobEvents, ReleasedNotice } from '../services/events.js';
@@ -37,6 +37,24 @@ export interface ManagerCheck {
 }
 
 /** Redraws panels when jobs change, and tells people when a reservation of theirs is taken away. */
+/** A message made of a title, a description and some fields, with a line at the foot. */
+export interface EmbedMessage {
+  title: string;
+  description: string;
+  fields: Array<{ name: string; value: string }>;
+  footer: string;
+}
+
+/** The card for a message, cut to what Discord takes. */
+export function embedOf(message: EmbedMessage): EmbedBuilder {
+  return new EmbedBuilder()
+    .setTitle(truncate(message.title, 250))
+    .setDescription(truncate(message.description, 4000))
+    .addFields(message.fields.slice(0, 25).map((f) => ({ name: truncate(f.name, 250), value: truncate(f.value, 1020) })))
+    .setFooter({ text: truncate(message.footer, 2000) })
+    .setColor(0x2b6cb0);
+}
+
 export class Notifier {
   private readonly managerCache = new Map<string, { at: number; check: ManagerCheck }>();
 
@@ -113,6 +131,22 @@ export class Notifier {
     } catch (e) {
       this.log.debug(`Could not post in channel ${channelId}`, e);
       return false;
+    }
+  }
+
+  /**
+   * Post a message made of a title, a description and some fields in a channel, pinging nobody. The message it landed as (with its ID, so the bot can change it later),
+   * or null when it could not be done.
+   */
+  async postEmbed(channelId: string, message: EmbedMessage): Promise<{ id: string | null } | null> {
+    try {
+      const channel = await this.client.channels.fetch(channelId);
+      if (!channel || !channel.isSendable()) return null;
+      const sent = (await channel.send({ embeds: [embedOf(message)], allowedMentions: noPings })) as { id?: unknown } | null | undefined;
+      return { id: typeof sent?.id === 'string' && sent.id ? sent.id : null };
+    } catch (e) {
+      this.log.debug(`Could not post in channel ${channelId}`, e);
+      return null;
     }
   }
 

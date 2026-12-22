@@ -6,8 +6,8 @@ import { AeroHttp, AeroconomyError, type AeroHttpOptions } from './http.js';
  * 100-hour check and how worn it is) and each aircraft's logbook (every flight with the profit or loss Aeroconomy worked out for it). The token is the host's FsHub personal access token, which Aeroconomy accepts too.
  *
  * It only ever sends GET requests, only to Aeroconomy (the address is fixed, and a redirect is never followed, so the token cannot be sent
- * anywhere else), and it is only used when an admin asks for a profit check or the fleet, and for the hourly look at the fleet's service. Nothing is
- * ever written to Aeroconomy.
+ * anywhere else), and it is only used when an admin asks for a profit check or the fleet, for the hourly look at the fleet's service, and for the daily
+ * Operations Update (which also reads the airline's customer service and government subsidy). Nothing is ever written to Aeroconomy.
  */
 
 /** An aircraft of an airline. */
@@ -64,6 +64,32 @@ export interface LogFlight {
   payment?: number;
   /** What the flight cost (fuel, landing fee, tie-down, slot fine and interest added up), when the entry names at least its fuel. */
   cost?: number;
+}
+
+/**
+ * How Aeroconomy says an airline is doing (`GET /airlines/{id}/performance`): its customer satisfaction over the last 30 days, and the government subsidy it is
+ * on course for this month. Aeroconomy answers only to an account that controls the airline.
+ */
+export interface AirlinePerformance {
+  /** The airline's customer satisfaction in percent, or null when Aeroconomy has none for it (an airline with no gates or cargo pads has none). */
+  satisfaction: number | null;
+  /** How many days that rolling figure covers. */
+  satisfactionDays: number | null;
+  subsidy: {
+    /** False when the airline gets no subsidy at all (it has no gates or cargo pads). */
+    available: boolean;
+    eligible: boolean | null;
+    /** What this month's subsidy comes to as things stand, in dollars. */
+    amount: number | null;
+    /** What kind of airline Aeroconomy counts it as (`Network carrier`), when it says. */
+    classification: string | null;
+    /** The satisfaction and reliability the subsidy is judged by, and the satisfaction it needs, in percent. */
+    satisfaction: number | null;
+    satisfactionRequired: number | null;
+    reliability: number | null;
+    /** When the next subsidy is paid, in epoch ms. */
+    nextPaymentAt: number | null;
+  };
 }
 
 const objectOrMissing = (v: unknown): unknown => (v !== null && typeof v === 'object' && !Array.isArray(v) ? v : undefined);
@@ -142,6 +168,38 @@ function nauticalMiles(value: unknown): number | null {
   return Number.isFinite(n) && n >= 0 && n <= 100_000 ? n : null;
 }
 
+/** A percentage as Aeroconomy writes it (a number or text), or null when it is not one between 0 and 100. */
+const percentage = (value: unknown): number | null => {
+  const n = amount(value);
+  return n !== null && n >= 0 && n <= 100 ? n : null;
+};
+
+const asRecord = (value: unknown): Record<string, unknown> => (value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {});
+
+/** What `GET /airlines/{id}/performance` says, read leniently: a figure that is missing or odd is null, never a failure. */
+export function performanceFrom(body: unknown): AirlinePerformance | null {
+  const data = asRecord(asRecord(body).data);
+  if (Object.keys(data).length === 0) return null;
+  const sat = asRecord(data.customer_satisfaction);
+  const sub = asRecord(data.government_subsidy);
+  const next = typeof sub.next_payment_at === 'string' ? Date.parse(sub.next_payment_at) : Number.NaN;
+  const days = amount(sat.period_days);
+  return {
+    satisfaction: sat.available === false ? null : percentage(sat.percentage),
+    satisfactionDays: days !== null && days > 0 && days <= 366 ? Math.round(days) : null,
+    subsidy: {
+      available: sub.available === true,
+      eligible: typeof sub.eligible === 'boolean' ? sub.eligible : null,
+      amount: sub.available === true && amount(sub.calculated_amount) !== null && (amount(sub.calculated_amount) as number) >= 0 ? (amount(sub.calculated_amount) as number) : null,
+      classification: typeof sub.classification_label === 'string' && sub.classification_label.trim() ? sub.classification_label.trim().slice(0, 60) : null,
+      satisfaction: percentage(sub.satisfaction_percentage),
+      satisfactionRequired: percentage(sub.satisfaction_required_percentage),
+      reliability: percentage(sub.reliability_percentage),
+      nextPaymentAt: Number.isFinite(next) ? next : null,
+    },
+  };
+}
+
 const ROUTE = /^Flight \[([A-Za-z0-9]{3,5}) > ([A-Za-z0-9]{3,5})\]$/;
 
 /** The FsHub airline whose pilots may fly an aircraft (`pilot_access.airline.fshub_airline_id`), or null when the aircraft names none or the value is not one. */
@@ -191,6 +249,19 @@ export class AeroconomyAccountClient extends AeroHttp {
     if (body === null) return null;
     const page = OnePage.safeParse(body);
     return page.success ? aircraftFrom(page.data.data) : null;
+  }
+
+  /**
+   * How the airline is doing: its customer satisfaction and subsidy. Null when Aeroconomy has no such airline. Throws an `AeroconomyError` with status 403 when the
+   * account the token belongs to does not control the airline.
+   */
+  async performance(fshubAirlineId: number): Promise<AirlinePerformance | null> {
+    if (!Number.isSafeInteger(fshubAirlineId) || fshubAirlineId <= 0) return null;
+    const body = await this.fetchJson(`/airlines/${fshubAirlineId}/performance`, this.token);
+    if (body === null) return null;
+    const read = performanceFrom(body);
+    if (!read) throw new AeroconomyError('Aeroconomy sent the airline\'s performance in a form I do not understand.');
+    return read;
   }
 
   /** The aircraft a business (an airline's backing business) owns. An aircraft that cannot be read is left out. */

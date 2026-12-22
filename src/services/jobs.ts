@@ -2,6 +2,7 @@ import type { Holder, Job, JobView, Panel, Store } from '../db/store.js';
 import { normalizeFlightNumber, type SourceJob, type UnreadableRow } from '../jobs/types.js';
 import { DEBUG_BUILD, dbg } from '../util/debugBuild.js';
 import { silentLogger, type Logger } from '../util/log.js';
+import { recordCancel } from './cancellations.js';
 import { mergeNotices, type BackupNotice, type JobEvents, type ReleasedNotice } from './events.js';
 import { dayCode, flightIdChunks, MAX_ID_WORDS, MAX_SHOWN_ID } from './flightIds.js';
 import { movedKeys, plainNumber } from './flightPairing.js';
@@ -225,6 +226,8 @@ export class JobService {
           sj.legs.forEach((l, i) => this.store.insertLeg(job.id, i + 1, l.dep, l.arr, l.heldBy ?? null));
           if (DEBUG_BUILD) dbg(this.log, `sync: NEW ${job.code} key=${sj.key} status=${expired ? 'expired' : 'open'}${sj.legs.some((l) => l.heldBy) ? ` sheet-name=${sj.legs.find((l) => l.heldBy)?.heldBy}` : ''}`);
           seen.add(job.id);
+          // A flight the sheet already marks CANCELLED when it is first seen (no reason is known).
+          if (sj.cancelled === true && !completed) recordCancel(this.store, panelId, job.id, now, null);
           if (completed) out.completed++;
           else out.added++;
           continue;
@@ -313,7 +316,10 @@ export class JobService {
         if (out.released.length > releasedBefore || (backed.has(existing.id) && status === 'open' && completedAt === null)) {
           this.endBackup(existing.id, 'freed', out.backupEnded!, [], ids.was.get(existing.id));
         }
-        if (sj.cancelled === true && !completed) this.cancelFlight(existing, now, knownAs(existing), out);
+        if (sj.cancelled === true && !completed) {
+          this.cancelFlight(existing, now, knownAs(existing), out);
+          recordCancel(this.store, panelId, existing.id, now, null);
+        }
       }
 
       for (const job of this.store.listJobs(panelId, 'open')) {
@@ -972,10 +978,10 @@ export class JobService {
 
   /**
    * A manager cancels an open flight: every pilot holding a leg is taken off it and told, the backup's spot ends, and the flight is closed, as a flight
-   * the airline's sheet marks CANCELLED is (the same notices). It is not shown as completed: nobody flew it. Returns who was told. Throws if the flight is
-   * no longer open on this panel.
+   * the airline's sheet marks CANCELLED is (the same notices). It is not shown as completed: nobody flew it. The reason the manager gave is kept for the
+   * airline's Operations Update. Returns who was told. Throws if the flight is no longer open on this panel.
    */
-  cancelByManager(panel: Panel, jobId: number): ReleasedNotice[] {
+  cancelByManager(panel: Panel, jobId: number, reason: string | null = null): ReleasedNotice[] {
     const view = this.store.getJobView(jobId);
     if (!view || view.job.panelId !== panel.id || view.job.status !== 'open' || view.job.completedAt !== null) {
       throw new JobError('NOT_FOUND', 'That flight is no longer open on this panel.');
@@ -990,6 +996,7 @@ export class JobService {
       }
       this.endBackup(view.job.id, 'cancelled', ended);
       this.store.updateJob(view.job.id, { status: 'expired' });
+      recordCancel(this.store, panel.id, view.job.id, this.now(), reason);
     });
     const merged = mergeNotices(notices);
     this.events.emit({ type: 'changed', panelId: panel.id });
