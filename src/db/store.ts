@@ -1133,6 +1133,14 @@ export class Store {
     ).map(toJob);
   }
 
+  /**
+   * When each of a panel's flights (those not taken off its schedule) opens and closes, and nothing else: the Operations Update looks at this every minute, and it
+   * grows with every flight the airline has ever had, so it is not worth reading whole rows for.
+   */
+  listFlightWindows(panelId: number): Array<{ availableFrom: number | null; deadline: number | null }> {
+    return this.all("SELECT available_from, deadline FROM jobs WHERE panel_id = ? AND status != 'removed'", panelId).map((r) => ({ availableFrom: nn(r.available_from), deadline: nn(r.deadline) }));
+  }
+
   listLegs(jobId: number): Leg[] {
     return this.all('SELECT * FROM job_legs WHERE job_id = ? ORDER BY leg_no', jobId).map((r) => ({
       jobId: n(r.job_id),

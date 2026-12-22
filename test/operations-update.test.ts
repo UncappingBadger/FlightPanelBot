@@ -798,3 +798,152 @@ describe('asking management which aircraft a cancelled flight was for', () => {
     assert.match(String(calls.edits[0].content), /^✅/);
   });
 });
+
+/* ------------------------------------------------------------------ staying light */
+
+describe('staying light on the bot', () => {
+  const tick = () => new Promise<void>((r) => setImmediate(r));
+  /** Count the times the airline's schedule is read. */
+  const countReads = () => {
+    const state = { reads: 0 };
+    const original = h.store.listFlightWindows.bind(h.store);
+    h.store.listFlightWindows = (panelId: number) => {
+      state.reads++;
+      return original(panelId);
+    };
+    return state;
+  };
+
+  it('reads only when each flight opens and closes, and the same days come out of it as out of the whole flights', () => {
+    stageDay21();
+    h.jobs.sync(h.panel.id, schedule([sj('f', 'EGLL-EGPH', { availableFrom: at(22, 6), deadline: at(22, 23, 59, 59) })], true));
+    h.jobs.sync(h.panel.id, schedule([], true));
+    assert.deepEqual(flightDays(h.store.listFlightWindows(h.panel.id)), flightDays(h.store.listJobs(h.panel.id)));
+    assert.equal(h.store.listFlightWindows(h.panel.id).length, h.store.listJobs(h.panel.id).filter((j) => j.status !== 'removed').length, 'a flight taken off the schedule is not in it');
+  });
+
+  it('does not read the schedule every minute, and still posts in the minute the hour is up', async () => {
+    stageDay21();
+    const { service, sent } = make();
+    const state = countReads();
+    let postedAt: number | null = null;
+    for (let t = at(22, 3); t <= at(22, 7, 5); t += MIN) {
+      h.clock.now = t;
+      if ((await service.run()) > 0 && postedAt === null) postedAt = t;
+    }
+    assert.equal(postedAt, at(22, 7, 0), 'an hour after the last window closed, to the minute');
+    assert.equal(sent.length, 1);
+    assert.ok(state.reads < 40, `the schedule was read ${state.reads} times in 245 minutes`);
+  });
+
+  it('notices flights that appear in a day already over within ten minutes, and not before', async () => {
+    const { service, sent } = make();
+    h.clock.now = at(22, 12);
+    assert.equal(await service.run(), 0, 'no flights yet');
+    stageDay21();
+    h.clock.now = at(22, 12, 5);
+    assert.equal(await service.run(), 0, 'not looked at again yet');
+    h.clock.now = at(22, 12, 10);
+    assert.equal(await service.run(), 1);
+    assert.equal(sent.length, 1);
+  });
+
+  it('looks through old cancellation records once an hour, not every minute', async () => {
+    const { service } = make();
+    h.clock.now = at(22, 7, 30);
+    await service.run();
+    const old = `cancel.${h.panel.id}.99`;
+    h.store.setKv(old, JSON.stringify({ at: h.clock.now - 100 * 24 * HOUR, reason: null }));
+    h.clock.now += 5 * MIN;
+    await service.run();
+    assert.notEqual(h.store.getKv(old), null, 'not looked through yet');
+    h.clock.now += HOUR;
+    await service.run();
+    assert.equal(h.store.getKv(old), null, 'forgotten within the hour');
+  });
+
+  it('looks for questions that did not go every half hour, not every minute', async () => {
+    const original = h.store.listKvStartingWith.bind(h.store);
+    const seen: string[] = [];
+    h.store.listKvStartingWith = (prefix: string) => (seen.push(prefix), original(prefix));
+    const { service } = make();
+    for (let t = at(22, 8); t < at(22, 9); t += MIN) {
+      h.clock.now = t;
+      await service.run();
+    }
+    assert.equal(seen.filter((p) => p === 'ops.post.').length, 3, 'one look to retry questions (first pass, then every half hour) and one to tidy up, in an hour');
+  });
+
+  it('starts a pass without waiting for it, and starts no second one while one is under way', async () => {
+    stageDay21();
+    h.clock.now = at(22, 7, 30);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let reads = 0;
+    const { service, sent } = make({ fleet: async () => (reads++, await gate, FLEET) });
+    service.kick();
+    service.kick();
+    await tick();
+    assert.equal(reads, 1, 'one read, not two');
+    assert.equal(sent.length, 0, 'still waiting for Aeroconomy');
+    release();
+    await service.idle();
+    assert.equal(sent.length, 1);
+    service.kick();
+    await service.idle();
+    assert.equal(sent.length, 1, 'nothing more is due');
+  });
+
+  it('starts nothing once stopped, and a pass stopped while it was reading posts nothing and writes nothing down', async () => {
+    stageDay21();
+    h.clock.now = at(22, 7, 30);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let reads = 0;
+    const { service, sent } = make({ fleet: async () => (reads++, await gate, FLEET) });
+    service.kick();
+    await tick();
+    service.stop();
+    release();
+    await service.idle();
+    assert.equal(sent.length, 0);
+    assert.equal(h.store.getKv(`ops.cut.${h.panel.id}`), null, 'so the next start makes it');
+    service.kick();
+    await service.idle();
+    assert.equal(reads, 1);
+    assert.equal(await service.run(), 0);
+    assert.equal(await make().service.run(), 1, 'the next start posts it');
+  });
+
+  it('does not read every logbook again for a retry, but does when the last read is old', async () => {
+    stageDay21();
+    h.clock.now = at(22, 7, 30);
+    let reads = 0;
+    let up = false;
+    const { service, sent } = make({
+      fleet: async () => (reads++, FLEET),
+      performance: async () => {
+        if (!up) throw new AeroconomyError('Aeroconomy could not be reached (TypeError).');
+        return reading(93.14);
+      },
+    });
+    assert.equal(await service.run(), 0, 'one read could not be made, so it waits');
+    assert.equal(reads, 1);
+    up = true;
+    h.clock.now = at(22, 8, 5);
+    assert.equal(await service.run(), 1);
+    assert.equal(reads, 1, 'the logbooks read the first time were used again');
+    assert.match(sent[0]!.message.description, /\*\*Airline profit:\*\* \$/);
+
+    // Two hours on, a read is made afresh.
+    h.store.deleteKv(`ops.cut.${h.panel.id}`);
+    up = false;
+    h.clock.now = at(22, 9, 0);
+    const again = make({ fleet: async () => (reads++, FLEET), performance: async () => { throw new AeroconomyError('Aeroconomy could not be reached (TypeError).'); } });
+    await again.service.run();
+    assert.equal(reads, 2);
+    h.clock.now = at(22, 11, 30);
+    await again.service.run();
+    assert.equal(reads, 3, 'the last read is more than two hours old');
+  });
+});

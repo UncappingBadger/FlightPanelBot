@@ -413,7 +413,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     ...(dailyNote ? { daily: timed('daily note', dailyNote) } : {}),
     ...(doris ? { doris: timed('Doris', doris) } : {}),
     // A daily post in the channel built into the program, which is also where Doris is, whoever has switched her off.
-    ...(config.doris ? { operations: timed('Operations Update', { run: async () => void (await operations?.run()) }) } : {}),
+    ...(config.doris ? { operations: timed('Operations Update', { run: async () => operations?.kick() }) } : {}),
     ...(fshubSync ? { fshub: timed('FsHub sync', fshubSync) } : {}),
     ...(autoComplete ? { autoComplete: timed('auto-complete', autoComplete) } : {}),
   });
@@ -612,12 +612,13 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     scheduler.stop();
     // Nothing new starts from here: no new reads or redraws, and the slow Aeroconomy read stops at its next step.
     aeroNumbers.stop();
+    operations?.stop();
     economy.stop();
     panels.stop();
     // The FsHub lane, any redraw and any write to a sheet may be mid-request; give them a moment to finish rather than closing the database under
     // them (a sheet write cut off half way is a reservation the sheet never heard of). The host waits about eight seconds for the bot, so this stays under that.
     const GRACE_MS = 5_000;
-    await Promise.race([Promise.all([scheduler.idle(), aeroNumbers.idle(), panels.drain(GRACE_MS), writeback?.idle()]), new Promise<void>((r) => setTimeout(r, GRACE_MS).unref?.())]);
+    await Promise.race([Promise.all([scheduler.idle(), aeroNumbers.idle(), operations?.idle(), panels.drain(GRACE_MS), writeback?.idle()]), new Promise<void>((r) => setTimeout(r, GRACE_MS).unref?.())]);
     await client.destroy();
     store.close();
   };

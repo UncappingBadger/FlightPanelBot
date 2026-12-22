@@ -33,6 +33,12 @@ const RETRY_MS = 30 * MIN;
 const LOOKBACK_MS = 72 * HOUR;
 /** The most updates one run posts (after the bot was off for a day or two). */
 const MAX_PER_RUN = 3;
+/** Old bookkeeping (cancellations, the records kept to change a post) is looked through this often, not every minute. */
+const HOUSEKEEPING_MS = HOUR;
+/** With nothing due, the schedule is looked at again after this long at the latest (it may have changed), and sooner if a day's windows close before then. */
+const LOOK_MS = 10 * MIN;
+/** What was read from Aeroconomy for an update is used again for a retry this soon after, instead of reading every logbook again. */
+const REUSE_MS = 2 * HOUR;
 
 const KV = { cut: 'ops.cut.', satisfaction: 'ops.satisfaction.' } as const;
 
@@ -51,7 +57,7 @@ export interface FlightDay {
  * The days the airline has flights on, soonest first, each with when its last window closes. A flight with no window end closes at the end of its day; a flight
  * that has been taken off the schedule is not counted.
  */
-export function flightDays(jobs: readonly Job[]): FlightDay[] {
+export function flightDays(jobs: ReadonlyArray<Pick<Job, 'availableFrom' | 'deadline'> & { status?: Job['status'] }>): FlightDay[] {
   const closes = new Map<string, number>();
   for (const job of jobs) {
     if (job.status === 'removed') continue;
@@ -375,6 +381,15 @@ export class OperationsUpdate {
   private retryAt = 0;
   /** Not before this are questions to management that did not go put again. */
   private referRetryAt = 0;
+  /** Not before this is old bookkeeping looked through again. */
+  private housekeepAt = 0;
+  /** The logbooks and aircraft last read for each airline, kept for a retry (an update is read once; a failed one is not read again from the start). */
+  private readonly lastRead = new Map<number, { at: number; read: Array<{ aircraft: AeroAircraft; flights: LogFlight[] }> }>();
+  /** Not before this is an airline's schedule looked at again: it was looked at, and nothing was due. */
+  private readonly lookAt = new Map<number, number>();
+  /** The pass under way, if one is (see `kick`). */
+  private working: Promise<number> | null = null;
+  private stopped = false;
 
   constructor(private readonly o: OperationsOptions) {
     this.store = o.store;
@@ -389,16 +404,41 @@ export class OperationsUpdate {
     return Number.isFinite(n) ? n : null;
   }
 
+  /**
+   * Start a pass without waiting for it, unless one is under way. The scheduler uses this: a pass that has an update to make reads the airline's logbooks from
+   * Aeroconomy, which can take minutes (a request every two and a half seconds), and the scheduler's lane has live tracking and the warnings behind it.
+   */
+  kick(): void {
+    if (this.stopped || this.working) return;
+    this.working = this.run().finally(() => {
+      this.working = null;
+    });
+  }
+
+  /** Start nothing more: a pass under way ends at its next step (an update already posted is still written down). */
+  stop(): void {
+    this.stopped = true;
+  }
+
+  /** Resolves once no pass is under way. */
+  async idle(): Promise<void> {
+    await this.working?.catch(() => undefined);
+  }
+
   /** One pass: post each update that is due. Returns how many went. Never throws. */
   async run(): Promise<number> {
     try {
       const now = this.now();
-      if (now < this.retryAt || !this.o.reachable(this.o.channelId)) return 0;
+      if (this.stopped || now < this.retryAt || !this.o.reachable(this.o.channelId)) return 0;
       let posted = 0;
       for (const panel of this.o.panels()) posted += await this.runPanel(panel, now);
       await this.retryQuestions(now);
-      pruneCancellations(this.store, now);
-      prunePostRecords(this.store, now);
+      // Old bookkeeping is looked through now and then, not every minute: it means reading every record kept.
+      if (now >= this.housekeepAt) {
+        this.housekeepAt = now + HOUSEKEEPING_MS;
+        pruneCancellations(this.store, now);
+        prunePostRecords(this.store, now);
+      }
       return posted;
     } catch (e) {
       this.log.error('The Operations Update failed', e);
@@ -407,20 +447,26 @@ export class OperationsUpdate {
   }
 
   private async runPanel(panel: Panel, now: number): Promise<number> {
+    // The schedule is looked at when something may be due, not every minute: the flights an airline has had pile up, and reading them all is the cost.
+    if (now < (this.lookAt.get(panel.id) ?? 0)) return 0;
     const cutKey = `${KV.cut}${panel.id}`;
     let before = this.num(cutKey);
-    let due = flightDays(this.store.listJobs(panel.id)).filter((d) => (before === null || d.closesAt > before) && now >= d.closesAt + GRACE_MS);
+    const days = flightDays(this.store.listFlightWindows(panel.id));
+    let due = days.filter((d) => (before === null || d.closesAt > before) && now >= d.closesAt + GRACE_MS);
+    const dueCount = due.length;
     // The first time, only the latest: there is no earlier update for the rest to follow.
     if (before === null) due = due.slice(-1);
     let posted = 0;
     for (const day of due) {
-      if (posted >= MAX_PER_RUN) break;
+      if (posted >= MAX_PER_RUN || this.stopped) break;
       if (now - day.closesAt > LOOKBACK_MS) {
         before = day.closesAt;
         this.store.setKv(cutKey, String(before));
         continue;
       }
       const built = await this.build(panel, day, before ?? day.closesAt - DAY, now);
+      // (Stopped while the logbooks were being read: nothing is posted, and the update is made at the next start.)
+      if (this.stopped) break;
       const message = built === 'later' ? null : await this.o.post(this.o.channelId, composeOperationsUpdate(built.report));
       if (built === 'later' || !message) {
         this.retryAt = now + RETRY_MS;
@@ -435,6 +481,11 @@ export class OperationsUpdate {
       this.log.info(`Posted the Operations Update for ${panel.airlineName}, flights of ${day.day}`);
       await this.openQuestions(panel, built, message.id);
     }
+    // Nothing was due: look again when the next day's windows have closed, or in ten minutes if that is sooner. Something was: look again at the next pass.
+    if (dueCount === 0) this.lookAt.set(panel.id, Math.min(now + LOOK_MS, ...days.filter((d) => (before === null || d.closesAt > before) && d.closesAt + GRACE_MS > now).map((d) => d.closesAt + GRACE_MS)));
+    else this.lookAt.delete(panel.id);
+    // What was read for the updates is not needed once none is waiting (a later day reads afresh).
+    if (posted > 0 && !this.stopped) this.lastRead.delete(panel.id);
     return posted;
   }
 
@@ -471,7 +522,9 @@ export class OperationsUpdate {
 
   /** Questions that did not go when the update was posted, put again (for up to three days). */
   private async retryQuestions(now: number): Promise<void> {
-    if (now < this.referRetryAt) return;
+    if (this.stopped || now < this.referRetryAt) return;
+    // Looked at every half hour, not every minute: it means reading every record kept.
+    this.referRetryAt = now + RETRY_MS;
     for (const record of listPostRecords(this.store)) {
       if (record.unasked.length === 0 || now - record.postedAt > 3 * DAY) continue;
       const panel = this.o.panels().find((p) => p.id === record.panelId);
@@ -493,7 +546,10 @@ export class OperationsUpdate {
     if (this.o.fleet) {
       try {
         const aircraft: NonNullable<OperationsReport['profit']>['aircraft'] = [];
-        const history = await this.o.fleet(panel);
+        // A retry (the post did not go, or something else could not be read) does not read every logbook again.
+        const kept = this.lastRead.get(panel.id);
+        const history = kept && now - kept.at < REUSE_MS ? kept.read : await this.o.fleet(panel);
+        if (history !== kept?.read) this.lastRead.set(panel.id, { at: now, read: history });
         fleetNow = history.map((h) => h.aircraft);
         for (const { aircraft: a, flights } of history) {
           const flown = flights.filter((f) => f.landedAt > start && f.landedAt <= end);
