@@ -263,7 +263,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   });
   const hubBoards = new HubBoardService(store, economy, log);
   distances = new DistanceFiller({ writeback, airports, positions: (codes) => store.getAirportCoords(codes), getPanel: (id) => store.getPanel(id), logger: log });
-  flightNumbers = new FlightNumberFiller({ writeback, numbers: aeroNumbers, logger: log });
+  flightNumbers = new FlightNumberFiller({ writeback, numbers: aeroNumbers, store, send: async (discordId, content) => (await notifier?.dm(discordId, content)) === true, managers: managersOf, logger: log });
   windows = new WindowCheck({ store, numbers: aeroNumbers, send: async (discordId, content) => (await notifier?.dm(discordId, content)) === true, managers: managersOf, logger: log });
   // FsHub's public live feed (no token): who is flying now, so a warning skips a pilot already in the air, and a flight is looked for in
   // FsHub's own record the minute its pilot lands (it is only completed when FsHub shows it flown).
@@ -472,7 +472,8 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     operations = new OperationsUpdate({
       store,
       channelId: operationsChannel,
-      reachable: (channelId) => notifier?.channelState(channelId)?.canPost === true,
+      reachable: (channelId) => !!notifier?.channelState(channelId),
+      problem: (channelId) => notifier?.cardProblem(channelId) ?? null,
       panels: () => {
         const guildId = notifier?.channelState(operationsChannel)?.guildId;
         return guildId ? store.listAllPanels().filter((p) => p.guildId === guildId) : [];

@@ -43,10 +43,14 @@ export function cellShows(shown: string, value: Cell['value']): boolean {
   if (typeof value === 'boolean') return t.toUpperCase() === (value ? 'TRUE' : 'FALSE');
   if (typeof value === 'number') {
     const digits = t.replace(/[^0-9.-]/g, '');
-    return digits !== '' && Math.abs(Number(digits) - value) < 0.005;
+    if (digits === '') return false;
+    // A currency format may show a negative amount in brackets: ($1,234.00).
+    return Math.abs(Number(digits) * (bracketed(t) ? -1 : 1) - value) < 0.005;
   }
   return t.toLowerCase() === value.trim().toLowerCase();
 }
+
+const bracketed = (t: string): boolean => /^\(.*\)$/.test(t) && !t.includes('-');
 
 /** What to write to put a cell back as it was, given what was written over it: `before` is what the cell showed (or held) then. */
 export function putBack(before: string, written: Cell['value'], a1: string): Cell {
@@ -55,7 +59,7 @@ export function putBack(before: string, written: Cell['value'], a1: string): Cel
   if (t === '') return { a1, value: '' };
   if (typeof written === 'boolean' || /^(true|false)$/i.test(t)) return { a1, value: t.toUpperCase() === 'TRUE' };
   if (typeof written === 'number') {
-    const plain = t.replace(/[$,\s]/g, '');
+    const plain = t.replace(/[$,\s]/g, '').replace(/^\((\d+(?:\.\d+)?)\)$/, '-$1');
     if (/^-?\d+(\.\d+)?$/.test(plain)) return { a1, value: Number(plain) };
   }
   return { a1, value: before };

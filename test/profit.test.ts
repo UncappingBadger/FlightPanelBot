@@ -102,6 +102,20 @@ describe('reading Aeroconomy\'s aircraft and logbooks with the token', () => {
     });
   });
 
+  it('keeps the gap between requests when several things are asking at once', async () => {
+    let clock = 1_000_000;
+    const sent: number[] = [];
+    const slow = new AeroconomyAccountClient(TOKEN, {
+      fetchFn: (async () => (sent.push(clock), json({ data: [] }))) as typeof fetch,
+      gapMs: 1000,
+      sleep: async (ms) => void (clock += ms),
+      now: () => clock,
+    });
+    await slow.logbook(1);
+    await Promise.all([slow.logbook(2), slow.logbook(3), slow.logbook(4)]);
+    assert.deepEqual(sent.map((t) => t - sent[0]!), [0, 1000, 2000, 3000]);
+  });
+
   it('sends the token only as a bearer header, to Aeroconomy, as a plain GET that never follows a redirect', async () => {
     reply = () => json({ data: [aircraft('00000151')] });
     await client.ownedAircraft(BUSINESS);

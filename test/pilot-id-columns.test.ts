@@ -427,14 +427,14 @@ describe('an ID column the sheet fills with its own formulas', () => {
     assert.equal(g.writes.length, 0);
   });
 
-  it('asks the sheet for its formulas only when there is an ID to write', async () => {
+  it('asks the sheet for its formulas once for a write, with or without an ID to write', async () => {
     await wb.claim(panel(), K.open, 'Alex Smith'); // no ID known
-    assert.equal(formulaReads(), 0);
-    await wb.claim(panel(), 'KMIA-KORD@2026-11-12', 'Sam', 1);
     assert.equal(formulaReads(), 1);
+    await wb.claim(panel(), 'KMIA-KORD@2026-11-12', 'Sam', 1);
+    assert.equal(formulaReads(), 2);
     g.values[0] = [...HEADER];
     await wb.claim(panel(), 'EGLL-EGPH@2026-11-12', 'Alex Smith', 32411); // no ID columns
-    assert.equal(formulaReads(), 1);
+    assert.equal(formulaReads(), 3);
   });
 
   it('is left alone on the Ferry Flights tab too', async () => {

@@ -213,6 +213,7 @@ describe('filling the flight numbers as a schedule is read', () => {
   let wb: SheetWriteBack;
   let numbers: AeroNumbers;
   let filler: FlightNumberFiller;
+  let told: Array<[string, string]>;
   let refresher: SourceRefresher;
   const pid = () => h.panel.id;
   const panel = () => h.store.getPanel(pid())!;
@@ -237,7 +238,8 @@ describe('filling the flight numbers as a schedule is read', () => {
     wb = new SheetWriteBack(new SheetsApi(tokenProvider(account, g.fetchFn, () => h.clock.now), g.fetchFn), account.email, { now: () => h.clock.now });
     h.store.updatePanel(pid(), { sheetId: SHEET_ID, sheetGid: String(TAB_GID), fshubAirlineId: AIRLINE, flightNumbers: true });
     numbers = new AeroNumbers({ store: h.store, client: fakeClient, now: () => h.clock.now });
-    filler = new FlightNumberFiller({ writeback: wb, numbers });
+    told = [];
+    filler = new FlightNumberFiller({ writeback: wb, numbers, store: h.store, managers: async () => ['m1'], send: async (id, content) => (told.push([id, content]), true) });
     refresher = new SourceRefresher(h.store, h.jobs, () => source, undefined, () => h.clock.now, (p, list) => numbers.enrich(p, list), undefined, (p, fetched) => filler.run(p, fetched));
     await numbers.run();
     await numbers.idle();
@@ -275,6 +277,21 @@ describe('filling the flight numbers as a schedule is read', () => {
     assert.equal(await attempt(() => h.store.updatePanel(pid(), { writeback: false }), () => h.store.updatePanel(pid(), { writeback: true })), 0);
     assert.equal(await attempt(() => h.store.updatePanel(pid(), { fshubAirlineId: null }), () => h.store.updatePanel(pid(), { fshubAirlineId: AIRLINE })), 0);
     assert.equal(await attempt(() => undefined, () => undefined), 1, 'and with them all in place, it does (one request)');
+  });
+
+  it('tells the managers once when the column it was filling is renamed or removed', async () => {
+    const read = async () => {
+      await refresher.refresh(panel());
+      await settleBackground();
+      h.clock.now += HOUR;
+    };
+    await read();
+    assert.equal(told.length, 0);
+    g.values[0] = g.values[0]!.map((c) => (/flight (number|no|#|id)/i.test(c) ? 'Sector' : c));
+    await read();
+    await read();
+    assert.equal(told.length, 1);
+    assert.match(told[0]![1], /no longer has a \*\*Flight Number\*\* column/);
   });
 
   it('asks nothing of Google when none of the empty cells has a number to go in it', async () => {

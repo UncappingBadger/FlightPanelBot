@@ -562,10 +562,11 @@ export class FerryService {
     return kept.flights;
   }
 
-  /** Tell the pilot and the managers of something once. */
+  /** Tell the pilot and the managers of something once. Everything already told is kept: two flights with something wrong must not take turns. */
   private async note(panel: Panel, ferry: Ferry, about: string, text: string): Promise<void> {
-    if (this.d.store.getFerry(ferry.id)?.noted === about) return;
-    this.d.store.updateFerry(ferry.id, { noted: about });
+    const told = (this.d.store.getFerry(ferry.id)?.noted ?? '').split(' ').filter(Boolean);
+    if (told.includes(about)) return;
+    this.d.store.updateFerry(ferry.id, { noted: [...told, about].join(' ') });
     await this.d.tell(ferry.discordId, `⚠️ Your ferry ${ferryRoute(ferry)}: ${text}`).catch(() => false);
     await this.d.toManagers(panel, `⚠️ ${ferry.pilotName}'s ferry ${ferryRoute(ferry)} (${ferryAircraftText(ferry)}): ${text}`);
   }

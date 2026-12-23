@@ -219,6 +219,9 @@ export interface RouteIdea {
   hours: number;
 }
 
+/** The most hubs one answer can show route ideas for: each takes at least one of its ten messages. Working out more would be time spent for nothing. */
+export const MAX_ROUTE_HUBS = 10;
+
 /** A route shorter than this is not worth proposing. */
 export const MIN_ROUTE_NM = 80;
 

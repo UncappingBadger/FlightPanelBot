@@ -121,6 +121,25 @@ export class Notifier {
     return { name: channel.name, guildId: channel.guildId, canPost };
   }
 
+  /**
+   * Why a card (an embed) can't be posted in a channel the bot has, in words, or null when nothing is in the way (or the bot has no such channel at all). A card
+   * needs Embed Links on top of what a line of text needs, so a channel plain messages get through to may still refuse one.
+   */
+  cardProblem(channelId: string): string | null {
+    const channel = this.client.channels.cache.get(channelId);
+    if (!channel || channel.isDMBased()) return null;
+    const me = channel.guild.members.me;
+    if (!me || !channel.isSendable()) return `messages can't be sent in #${channel.name}`;
+    const perms = channel.permissionsFor(me);
+    const needed = [
+      ['View Channel', PermissionFlagsBits.ViewChannel],
+      ['Send Messages', PermissionFlagsBits.SendMessages],
+      ['Embed Links', PermissionFlagsBits.EmbedLinks],
+    ] as const;
+    const missing = needed.filter(([, permission]) => perms?.has(permission) !== true).map(([name]) => name);
+    return missing.length > 0 ? `the bot needs ${missing.join(' and ')} in #${channel.name}` : null;
+  }
+
   /** Post in a channel, pinging nobody. False when it could not be done. */
   async post(channelId: string, content: string): Promise<boolean> {
     try {
@@ -145,7 +164,7 @@ export class Notifier {
       const sent = (await channel.send({ embeds: [embedOf(message)], allowedMentions: noPings })) as { id?: unknown } | null | undefined;
       return { id: typeof sent?.id === 'string' && sent.id ? sent.id : null };
     } catch (e) {
-      this.log.debug(`Could not post in channel ${channelId}`, e);
+      this.log.warn(`Discord would not take the post for channel ${channelId}`, e);
       return null;
     }
   }

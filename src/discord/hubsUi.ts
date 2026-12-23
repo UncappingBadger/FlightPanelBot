@@ -1,7 +1,7 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, ModalBuilder, TextInputBuilder, TextInputStyle, type MessageActionRowComponentBuilder } from 'discord.js';
 import type { StoredAirport } from '../db/store.js';
 import { NEAR_HUB_NM, type LookedUp, type TopAirports } from '../services/economy.js';
-import { familyOf, lengthOf, ROUTE_FAMILIES, ROUTE_LENGTHS, supplyOf, type AirlineModel, type AirportFlag, type LoadKind, type RouteIdea } from '../services/routePlanner.js';
+import { familyOf, lengthOf, MAX_ROUTE_HUBS, ROUTE_FAMILIES, ROUTE_LENGTHS, supplyOf, type AirlineModel, type AirportFlag, type LoadKind, type RouteIdea } from '../services/routePlanner.js';
 import { durationText, plainText, truncate, ts } from '../util/format.js';
 import { COLORS } from './ui.js';
 
@@ -162,7 +162,7 @@ export function flagCards(view: { model: AirlineModel; flags: AirportFlag[]; unr
 }
 
 /** Messages of route buttons in one answer; hubs past that are counted. */
-export const MAX_ROUTE_MESSAGES = 10;
+export const MAX_ROUTE_MESSAGES = MAX_ROUTE_HUBS;
 /** The dot on a route's button says how long the flight is, one way. */
 export const LENGTH_DOT: Record<ReturnType<typeof lengthOf>, string> = { short: '🟢', medium: '🟡', long: '🔵' };
 

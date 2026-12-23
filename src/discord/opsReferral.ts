@@ -86,7 +86,7 @@ async function editPost(client: Client, record: PostRecord): Promise<'ok' | 'gon
   }
 }
 
-/** Answers being dealt with: a second person choosing at the same moment adds nothing. */
+/** Posts with an answer being recorded: one at a time, so two answers given at the same moment do not undo each other. */
 const answering = new Set<string>();
 
 export const opsHandler: ComponentHandler = {
@@ -105,8 +105,8 @@ export const opsHandler: ComponentHandler = {
     const index = Number(rawIndex);
     const picked = interaction.values[0] ?? '';
     const choice = picked === 'none' ? 'none' : Number(picked);
-    const key = `${postId}:${index}`;
-    if (answering.has(key)) return refuse('Someone is answering this right now. Nothing was changed.');
+    const key = String(postId);
+    if (answering.has(key)) return refuse('An answer for that update is being recorded right now. Choose again in a moment.');
     answering.add(key);
     try {
       const result = Number.isInteger(index) && (choice === 'none' || Number.isInteger(choice)) ? answerReferral(record, index, choice, panel.fshubAirlineId) : null;
@@ -118,7 +118,9 @@ export const opsHandler: ComponentHandler = {
         await interaction.followUp({ content: "⚠️ I couldn't change the Operations Update just now, so nothing was recorded. Choose again in a moment.", flags: MessageFlags.Ephemeral, allowedMentions: noPings });
         return;
       }
-      savePostRecord(ctx.store, result.record);
+      // (A question that went out while the post was being changed stays marked as sent.)
+      const unasked = (loadPostRecord(ctx.store, record.messageId) ?? result.record).unasked.filter((i) => i !== index);
+      savePostRecord(ctx.store, { ...result.record, unasked });
       const user = interaction.user;
       const shown = (interaction.member as { displayName?: string } | null)?.displayName ?? user.globalName ?? user.username;
       ctx.log.info(`@${user.username} (${user.id}) said which aircraft ${result.advice.flight.code} was for: ${summary(result.advice)}`);

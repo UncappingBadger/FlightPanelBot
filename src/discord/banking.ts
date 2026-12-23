@@ -185,6 +185,8 @@ export async function maybeTakeToken(ctx: BotContext, message: Message, text: st
   switch (r.kind) {
     case 'not-waiting':
       return false;
+    case 'dropped':
+      return true; // they were answered when they stopped it; the token is not to be read as an ordinary message
     case 'bad-shape':
       await say(user, r.gaveUp ? `${r.message}\nThat's ${MAX_TOKEN_TRIES} tries, so I've stopped and saved nothing. Send \`/banking\` to start again.` : `${r.message}\nSend it again, or say \`cancel\`.`);
       return true;
@@ -232,6 +234,8 @@ export async function tokenFromForm(ctx: BotContext, userId: string, token: stri
   switch (r.kind) {
     case 'not-waiting':
       return done('Payment messages are already set up for you. Send me `/banking` to change or stop them.');
+    case 'dropped':
+      return done('I saved nothing from that: payment messages were turned off or started again while I was checking the token. Send me `/banking` to see where you stand.');
     case 'bad-shape':
       return done(r.gaveUp ? `${r.message}\nThat's ${MAX_TOKEN_TRIES} tries, so I've stopped and saved nothing.` : r.message, !r.gaveUp);
     case 'rejected':

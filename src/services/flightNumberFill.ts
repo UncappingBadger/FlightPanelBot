@@ -1,4 +1,5 @@
-import type { Panel } from '../db/store.js';
+import type { Panel, Store } from '../db/store.js';
+import { plainText } from '../util/format.js';
 import type { FetchedJobs } from '../jobs/types.js';
 import { DEBUG_BUILD, dbg } from '../util/debugBuild.js';
 import { silentLogger, type Logger } from '../util/log.js';
@@ -20,8 +21,16 @@ export interface FlightNumberFillDeps {
   writeback: Pick<SheetWriteBack, 'enabledFor' | 'fillFlightNumbers'> | null;
   /** The numbers read from Aeroconomy. */
   numbers: Pick<AeroNumbers, 'numbersFor'>;
+  /** Where it is remembered that a sheet had the column, so that its going is noticed. */
+  store: Pick<Store, 'getKv' | 'setKv'>;
+  /** The airline's managers, and a message to one of them (true when it went). */
+  managers: (panel: Panel) => Promise<string[]>;
+  send: (discordId: string, content: string) => Promise<boolean>;
   logger?: Logger;
 }
+
+/** The sheet (tab) that was last read with a Flight Number column the bot fills in; empty once its going has been told. */
+const hadKey = (panelId: number) => `flightno.col.${panelId}`;
 
 export class FlightNumberFiller {
   /** Panels being filled right now: a second fill of the same sheet waits for the next read. */
@@ -33,8 +42,29 @@ export class FlightNumberFiller {
     return this.d.logger ?? silentLogger;
   }
 
+  /**
+   * A sheet that had a Flight Number column and now has none has had the heading renamed or removed. The numbers would just stop being read and
+   * filled in without a word, so the managers are told, once.
+   */
+  private async watchColumn(panel: Panel, present: boolean): Promise<void> {
+    if (!panel.sheetId || !panel.flightNumbers) return;
+    const tab = `${panel.sheetId}#${panel.sheetGid ?? ''}`;
+    const had = this.d.store.getKv(hadKey(panel.id));
+    if (present) {
+      if (had !== tab) this.d.store.setKv(hadKey(panel.id), tab);
+      return;
+    }
+    if (had !== tab) return;
+    const text = `⚠️ The sheet of the **${plainText(panel.airlineName)}** panel no longer has a **Flight Number** column I can fill in, so I have stopped filling in flight numbers. If the column was renamed, head it **Flight Number** again. If you meant to remove it, there is nothing to do.`;
+    let sent = 0;
+    for (const id of await this.d.managers(panel)) if (await this.d.send(id, text).catch(() => false)) sent++;
+    this.log.warn(`${panel.airlineName}'s sheet no longer has a Flight Number column to fill in; told ${sent} manager${sent === 1 ? '' : 's'}`);
+    if (sent > 0) this.d.store.setKv(hadKey(panel.id), '');
+  }
+
   /** Write the flight numbers the schedule just read is missing. Returns how many cells were written; never throws. */
   async run(panel: Panel, fetched: FetchedJobs): Promise<number> {
+    await this.watchColumn(panel, fetched.blankFlightNumbers !== undefined).catch((e) => this.log.warn(`Could not check the Flight Number column of ${panel.airlineName}`, e));
     const blank = fetched.blankFlightNumbers ?? [];
     if (DEBUG_BUILD) dbg(this.log, `flight numbers: ${panel.airlineName}: ${fetched.blankFlightNumbers === undefined ? 'the sheet has no Flight Number column' : `${blank.length} row(s) have a blank Flight Number cell`}; the panel ${panel.flightNumbers ? 'takes' : 'does not take'} Aeroconomy's numbers; write-back ${this.d.writeback?.enabledFor(panel) ? 'on' : 'off'}`);
     if (blank.length === 0 || !panel.sheetId || !panel.flightNumbers || panel.fshubAirlineId === null || !this.d.writeback?.enabledFor(panel)) return 0;

@@ -72,6 +72,55 @@ describe('payment messages (/banking)', () => {
     await d.banking.run();
   };
 
+  describe('turning it off while Aeroconomy is being asked', () => {
+    /** The next request for payments or accounts is answered only after the pilot has turned payment messages off. */
+    const offMeanwhile = (what: 'transactions' | 'accounts') => {
+      const real = (d.bank[what] as (...a: unknown[]) => Promise<unknown>).bind(d.bank);
+      (d.bank as unknown as Record<string, unknown>)[what] = async (...args: unknown[]) => {
+        (d.bank as unknown as Record<string, unknown>)[what] = real;
+        d.banking.turnOff(alice.id);
+        return real(...args);
+      };
+    };
+
+    it('stays off when a look at the accounts was under way, and says nothing', async () => {
+      await setUp();
+      d.bank.payments.set(PERSONAL.number, [tx(7)]);
+      const before = alice.dms.length;
+      offMeanwhile('transactions');
+      await later();
+      assert.equal(link(), null);
+      assert.equal(alice.dms.length, before);
+    });
+
+    it('stays off when accounts were being listed or chosen', async () => {
+      await setUp();
+      offMeanwhile('accounts');
+      assert.equal((await d.banking.offer(alice.id)).kind, 'none');
+      assert.equal(link(), null);
+
+      await say(alice, '/banking');
+      offMeanwhile('accounts');
+      assert.equal((await d.banking.submitToken(alice.id, TOKEN_A)).kind, 'dropped');
+      assert.equal(link(), null);
+
+      await say(alice, '/banking');
+      await say(alice, TOKEN_A);
+      offMeanwhile('transactions');
+      assert.equal((await d.banking.choose(alice.id, [PERSONAL.number])).kind, 'none');
+      assert.equal(link(), null);
+    });
+
+    it('does not take the token message for an ordinary one when it was cancelled meanwhile', async () => {
+      await say(alice, '/banking');
+      const before = alice.dms.length;
+      offMeanwhile('accounts');
+      await say(alice, TOKEN_A);
+      assert.equal(alice.dms.length, before);
+      assert.equal(link(), null);
+    });
+  });
+
   describe('asking for it', () => {
     it('explains what it does and where the token comes from, and what handing it over means', async () => {
       await say(alice, '/banking');

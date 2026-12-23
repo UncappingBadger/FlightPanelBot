@@ -98,8 +98,8 @@ describe('writes to the airline sheets', () => {
     assert.deepEqual(log, ['read sheet-A'], 'the second has not even started reading');
     g.open();
     await Promise.all([first, second]);
-    // Each write: a read, the write, and a read to check it; the second starts only when the first is done.
-    const one = ['read sheet-A', 'got sheet-A', 'wrote', 'read sheet-A', 'got sheet-A'];
+    // Each write: a read, a read of its formulas, the write, and a read to check it; the second starts only when the first is done.
+    const one = ['read sheet-A', 'got sheet-A', 'read sheet-A', 'got sheet-A', 'wrote', 'read sheet-A', 'got sheet-A'];
     assert.deepEqual(log.map((l) => (l.startsWith('wrote') ? 'wrote' : l)), [...one, ...one]);
   });
 

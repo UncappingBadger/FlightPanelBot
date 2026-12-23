@@ -457,6 +457,15 @@ describe('against the sheet', () => {
       assert.ok(g.clears[0]!.ranges.every((r) => /!([A-Z]+)(\d+)(:\1\d+)?$/.test(r)), g.clears[0]!.ranges.join(' '));
     });
 
+    it('does not take what a formula spreads down a column for something that was not cleared', async () => {
+      // Week # is one formula in E2 that fills the cells below it, which go on showing whatever it gives them.
+      g.formulas.set('E2', '=ARRAYFORMULA(IF(ROW(E2:E4),"Week 1"))');
+      g.spilled.add('E3');
+      g.spilled.add('E4');
+      const { left } = await wb.clearSchedule(panel());
+      assert.equal(left, 0);
+    });
+
     it('says when something was typed in the sheet while it was being cleared', async () => {
       // the two reads of the plan, then the two after the clearing: the second pair finds somebody typed
       g.beforeNextRead = () => {

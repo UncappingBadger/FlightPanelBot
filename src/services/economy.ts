@@ -13,6 +13,7 @@ import {
   emptyModel,
   fitLine,
   flagAirports,
+  MAX_ROUTE_HUBS,
   MODEL_VERSION,
   routeWith,
   suggestRoutes,
@@ -344,7 +345,8 @@ export class EconomyService {
     const hubFigures = this.d.store.getAirportEconomy(board.hubs);
     for (const [code, a] of hubFigures) airports.set(code, a);
     const positions = await this.d.airports.coords([...airports.keys(), ...board.hubs]);
-    return { model, hubs: board.hubs, ideas: suggestRoutes({ model, hubs: board.hubs, airports, positions }), unread: board.hubs.filter((h) => !hubFigures.has(h)) };
+    // Every hub is listed (the answer counts those it has no room for), but ideas are worked out only for those that can be shown.
+    return { model, hubs: board.hubs, ideas: suggestRoutes({ model, hubs: board.hubs.slice(0, MAX_ROUTE_HUBS), airports, positions }), unread: board.hubs.filter((h) => !hubFigures.has(h)) };
   }
 
   /** One route idea again, from the figures as they are now. Null when it would no longer pay, or the aircraft or an airport is not known any more. */

@@ -31,6 +31,8 @@ const MAX_PAGES = 4;
 
 export type TokenResult =
   | { kind: 'not-waiting' }
+  /** Cancelled, turned off or started again while the token was being checked: nothing was saved from it. */
+  | { kind: 'dropped' }
   /** The text is not a token at all (`message` says what one looks like), or Aeroconomy did not accept it. `gaveUp` is set when that was the last try. */
   | { kind: 'bad-shape'; message: string; gaveUp: boolean }
   | { kind: 'rejected'; gaveUp: boolean }
@@ -83,6 +85,15 @@ export class BankingService {
   constructor(private readonly d: BankingDeps) {
     this.now = d.now ?? appNow;
     this.log = d.logger ?? silentLogger;
+  }
+
+  /**
+   * The link as it is now, when it is still the one that was `read`. Null when the pilot turned messages off (or cancelled, or started again) while Aeroconomy
+   * was being asked: what was read before must not be saved back over that.
+   */
+  private stillLinked(read: BankingLink): BankingLink | null {
+    const now = this.d.store.getBankingLink(read.discordId);
+    return now && now.createdAt === read.createdAt && now.tokenSealed === read.tokenSealed ? now : null;
   }
 
   /* ------------------------------------------------------------------ the conversation */
@@ -141,10 +152,12 @@ export class BankingService {
       accounts = await this.d.client.accounts(token);
     } catch (e) {
       if (!(e instanceof AeroconomyError)) throw e;
+      if (!this.stillLinked(link)) return { kind: 'dropped' };
       if (e.status === 401) return this.failedTry(link, { kind: 'rejected', gaveUp: false });
       if (e.status === 403) return { kind: 'forbidden' };
       return { kind: 'unavailable', message: e.message };
     }
+    if (!this.stillLinked(link)) return { kind: 'dropped' };
     if (accounts.length === 0) {
       this.d.store.deleteBankingLink(discordId);
       return { kind: 'no-accounts' };
@@ -178,17 +191,20 @@ export class BankingService {
       accounts = await this.d.client.accounts(token);
     } catch (e) {
       if (!(e instanceof AeroconomyError)) throw e;
+      if (!this.stillLinked(link)) return { kind: 'none' };
       if (e.status === 401) {
         this.d.store.deleteBankingLink(discordId);
         return { kind: 'ended', why: 'rejected' };
       }
       return { kind: 'unavailable', message: e.message };
     }
+    const current = this.stillLinked(link);
+    if (!current) return { kind: 'none' };
     if (accounts.length === 0) {
       this.d.store.deleteBankingLink(discordId);
       return { kind: 'ended', why: 'no-accounts' };
     }
-    this.d.store.saveBankingLink({ ...link, offered: accounts.map((a) => ({ number: a.number, name: a.name, type: a.type })), ...(link.step === 'choose' ? { expiresAt: this.now() + TOKEN_WAIT_MS } : {}) });
+    this.d.store.saveBankingLink({ ...current, offered: accounts.map((a) => ({ number: a.number, name: a.name, type: a.type })), ...(link.step === 'choose' ? { expiresAt: this.now() + TOKEN_WAIT_MS } : {}) });
     return { kind: 'accounts', accounts, watched: new Set(this.d.store.listBankingAccounts(discordId).map((a) => a.number)) };
   }
 
@@ -229,6 +245,7 @@ export class BankingService {
         else kept.push({ number: o.number, name: o.name, kind: o.type, lastTxId: null });
       }
     }
+    if (!this.stillLinked(link)) return { kind: 'none' };
     if (kept.length === 0) return { kind: 'unreadable', names: unreadable };
     const now = this.now();
     this.d.store.replaceBankingAccounts(discordId, kept);
@@ -309,7 +326,7 @@ export class BankingService {
         collected.push(await this.collect(token, account));
       } catch (e) {
         if (!(e instanceof AeroconomyError)) throw e;
-        if (e.status === 401) return this.end(userId, TOKEN_REJECTED_TEXT);
+        if (e.status === 401) return this.stillLinked(link) ? this.end(userId, TOKEN_REJECTED_TEXT) : undefined;
         if (e.status === 403 || e.status === 404) lost.push(account);
         else {
           trouble = true;
@@ -317,6 +334,9 @@ export class BankingService {
         }
       }
     }
+
+    // Turned off while Aeroconomy was being asked: nothing more is said, and nothing of the old link is saved.
+    if (!this.stillLinked(link)) return;
 
     // One message for each payment, oldest first; a payment between two of their own accounts is one message, not two.
     const byId = new Map<number, { tx: BankTransaction; accounts: BankingAccount[] }>();
@@ -333,7 +353,7 @@ export class BankingService {
     if (all.length > shown.length && !(await this.d.send(userId, manyPaymentsText(all.length, shown.length)))) failed = true;
     const told = new Map<string, number>();
     for (const item of shown) {
-      if (failed) break;
+      if (failed || !this.stillLinked(link)) break;
       if (!(await this.d.send(userId, paymentMessage(item.tx, item.accounts)))) {
         failed = true;
         break;
@@ -351,8 +371,9 @@ export class BankingService {
       this.d.store.removeBankingAccount(userId, a.number);
       await this.d.send(userId, accountLostText(a)).catch(() => false);
     }
-    if (lost.length > 0 && this.d.store.listBankingAccounts(userId).length === 0) return this.end(userId, NO_ACCOUNTS_LEFT_TEXT);
+    if (lost.length > 0 && this.stillLinked(link) && this.d.store.listBankingAccounts(userId).length === 0) return this.end(userId, NO_ACCOUNTS_LEFT_TEXT);
 
-    this.d.store.saveBankingLink({ ...link, nextPollAt: now + (failed ? BANKING_RETRY_MS : BANKING_POLL_MS), lastOkAt: trouble || failed ? link.lastOkAt : now });
+    const current = this.stillLinked(link);
+    if (current) this.d.store.saveBankingLink({ ...current, nextPollAt: now + (failed ? BANKING_RETRY_MS : BANKING_POLL_MS), lastOkAt: trouble || failed ? current.lastOkAt : now });
   }
 }

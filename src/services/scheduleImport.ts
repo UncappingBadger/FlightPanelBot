@@ -326,6 +326,11 @@ export type ClearPlan =
       /** How many cells hold something typed in them now (a ticked box counts), and how many rows have a flight. */
       cells: number;
       flights: number;
+      /**
+       * How many of `cells` are in columns with no formula anywhere. In a column with one, a cell that shows something may be spread there by the formula
+       * (Google reads it back as if it had been typed), so only these say whether the clearing took.
+       */
+      typed: number;
       /** Flights with a pilot pay in the sheet that is not marked paid: null where the sheet has no Pilot Pay or no Pilot Paid column. */
       unpaid: number | null;
       /** The columns that hold a formula somewhere, which are emptied only where something was typed, and the formulas stay. */
@@ -349,8 +354,10 @@ export function planClear(grid: SheetGrid): ClearPlan {
   const ranges: string[] = [];
   const unticks: string[] = [];
   let cells = 0;
+  let typed = 0;
   const formulaNames = new Set<string>();
   for (let c = 0; c < width; c++) {
+    const before = cells;
     let runStart = -1;
     const close = (end: number) => {
       if (runStart < 0) return;
@@ -373,6 +380,7 @@ export function planClear(grid: SheetGrid): ClearPlan {
       } else close(r - 1);
     }
     close(rowsEnd - 1);
+    if (!hasFormula(grid.stored, cols.header, c)) typed += cells - before;
   }
 
   let flights = 0;
@@ -390,5 +398,5 @@ export function planClear(grid: SheetGrid): ClearPlan {
       if (owed !== null && owed > 0 && !cancelled && !isTicked(cellOf(grid.values, r, iPaid))) unpaid++;
     }
   }
-  return { kind: 'ready', headerRow: cols.header + 1, ranges, unticks, cells, flights, unpaid: iPay >= 0 && iPaid >= 0 ? unpaid : null, formulaColumns: [...formulaNames] };
+  return { kind: 'ready', headerRow: cols.header + 1, ranges, unticks, cells, typed, flights, unpaid: iPay >= 0 && iPaid >= 0 ? unpaid : null, formulaColumns: [...formulaNames] };
 }

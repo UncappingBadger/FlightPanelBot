@@ -1,7 +1,7 @@
 /** The Operations Update: a daily post of how the airline did, once the windows of a day's flights have closed. Everything below is made up. */
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import type { Client } from 'discord.js';
+import { PermissionFlagsBits, type Client } from 'discord.js';
 import { AeroconomyError } from '../src/aeroconomy/http.js';
 import { performanceFrom, type AeroAircraft, type AirlinePerformance, type LogFlight } from '../src/aeroconomy/account.js';
 import type { Panel } from '../src/db/store.js';
@@ -145,6 +145,22 @@ describe('what the update says', () => {
     assert.match(m.description, /\*\*Flights cancelled:\*\* 2$/);
     assert.equal(m.footer, 'Flights that landed 21 Dec 06:00 to 22 Dec 06:00 UTC');
     assert.equal(field(m, 'Cancelled flights and why'), `**Not enough staffing** (1): ${codeOf('c')} EGKK → EGLL\n**No reason given** (1): ${codeOf('d')} EGCC → EGLL`);
+  });
+
+  it('does not report a flight that was put back in the sheet after being cancelled', async () => {
+    stageDay21();
+    // A read begun before the cancellation was written arrives a moment later: the reason is kept.
+    h.clock.now += MIN;
+    h.jobs.sync(h.panel.id, schedule());
+    h.jobs.sync(h.panel.id, schedule([], true));
+    h.clock.now = at(22, 7, 30);
+    const first = make();
+    await first.service.run();
+    assert.match(field(first.sent[0]!.message, 'Cancelled flights and why'), /\*\*Not enough staffing\*\*/);
+
+    // The word is taken out of the sheet for both, hours after: neither is cancelled any more.
+    h.jobs.sync(h.panel.id, schedule());
+    assert.equal(h.store.listKvStartingWith(`cancel.${h.panel.id}.`).length, 0);
   });
 
   it('breaks the profit down by aircraft, counting only what landed in the period, best first', async () => {
@@ -791,6 +807,17 @@ describe('asking management which aircraft a cancelled flight was for', () => {
     assert.equal(loadPostRecord(h.store, post().id)?.report.ferries?.[0]?.kind, 'ferry');
   });
 
+  it('keeps both answers when two questions of one update are answered at the same moment', async () => {
+    await service().run();
+    const [forD, forC] = questions();
+    const [first, second] = await Promise.all([choose(forD!, '3'), choose(forC!, '4')]);
+    assert.match(String(first.edits[0].content), /^✅/);
+    assert.match(String(second.replies[0].content), /being recorded right now\. Choose again in a moment\./);
+    await choose(forC!, '4');
+    const kinds = loadPostRecord(h.store, post().id)!.report.ferries!.map((a) => a.kind);
+    assert.deepEqual(kinds.sort(), ['ferry', 'no-later-flight'], 'neither answer undid the other');
+  });
+
   it('is kept across a restart: a new service reading the same database still takes the answer', async () => {
     await service().run();
     // (Nothing is held in memory: the handler reads what it needs from the database.)
@@ -945,5 +972,121 @@ describe('staying light on the bot', () => {
     h.clock.now = at(22, 11, 30);
     await again.service.run();
     assert.equal(reads, 3, 'the last read is more than two hours old');
+  });
+});
+
+/* ------------------------------------------------------------------ when it cannot go */
+
+describe('saying why nothing was posted', () => {
+  const log = () => {
+    const warnings: string[] = [];
+    const errors: string[] = [];
+    return { warnings, errors, logger: { debug: () => {}, info: () => {}, warn: (m: string) => void warnings.push(m), error: (m: string) => void errors.push(m) } };
+  };
+
+  it('tells what a card needs that a plain line does not, in a channel the bot has', () => {
+    const channel = (denied: bigint[]) => ({
+      name: 'crew-room',
+      guildId: 'g1',
+      isDMBased: () => false,
+      isSendable: () => true,
+      guild: { members: { me: { id: 'bot' } } },
+      permissionsFor: () => ({ has: (p: bigint | bigint[]) => ![p].flat().some((one) => denied.includes(one)) }),
+    });
+    const notifier = (c: unknown) => new Notifier({ channels: { cache: new Map(c ? [[CH, c]] : []) } } as unknown as Client, {} as PanelService, silentLogger);
+    assert.equal(notifier(channel([])).cardProblem(CH), null);
+    const noEmbed = notifier(channel([PermissionFlagsBits.EmbedLinks]));
+    assert.equal(noEmbed.cardProblem(CH), 'the bot needs Embed Links in #crew-room');
+    assert.equal(noEmbed.channelState(CH)?.canPost, true, 'a line of text would still go there');
+    assert.equal(notifier(channel([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages])).cardProblem(CH), 'the bot needs View Channel and Send Messages in #crew-room');
+    assert.equal(notifier(null).cardProblem(CH), null, 'a bot without the channel has nothing to put right');
+  });
+
+  it('warns when something stands in the way, now and then rather than every minute, and posts once it is put right', async () => {
+    stageDay21();
+    const l = log();
+    let problem: string | null = 'the bot needs Embed Links in #crew-room';
+    const { service, sent } = make({ problem: () => problem, logger: l.logger });
+    for (let t = at(22, 7, 0); t <= at(22, 14, 0); t += MIN) {
+      h.clock.now = t;
+      await service.run();
+    }
+    assert.equal(sent.length, 0);
+    assert.equal(l.warnings.length, 2, 'at once, and again after six hours');
+    assert.match(l.warnings[0]!, /can't be posted: the bot needs Embed Links in #crew-room\./);
+    problem = null;
+    h.clock.now = at(22, 14, 1);
+    assert.equal(await service.run(), 1);
+  });
+
+  it('warns when no airline has a panel in the channel’s server, and says nothing at all without the channel', async () => {
+    h.clock.now = at(22, 7, 0);
+    const l = log();
+    await make({ panels: () => [], logger: l.logger }).service.run();
+    assert.match(l.warnings.join(' '), /no airline has a panel in the server its channel is in/);
+    const quiet = log();
+    await make({ reachable: () => false, problem: () => 'never asked', logger: quiet.logger }).service.run();
+    assert.deepEqual(quiet.warnings, []);
+  });
+
+  it('says what it is waiting for, and that Discord did not take a post', async () => {
+    stageDay21();
+    h.clock.now = at(22, 7, 30);
+    const waiting = log();
+    await make({ performance: async () => { throw new AeroconomyError('Aeroconomy answered 500.', 500); }, logger: waiting.logger }).service.run();
+    assert.match(waiting.warnings.join(' '), /is waiting: customer service and the subsidy could not be read\..*from 22 Dec 13:00 UTC/);
+    const refused = log();
+    await make({ post: async () => null, logger: refused.logger }).service.run();
+    assert.match(refused.warnings.join(' '), /did not go to Discord; it is tried again in half an hour/);
+  });
+
+  it('still posts for the other airlines when one of them fails, and does not try the failed one again every minute', async () => {
+    stageDay21();
+    const other = h.store.createPanel({ guildId: h.panel.guildId, name: 'Other Air', abbr: 'OTH', prefix: 'OTH', channelId: '700000000000000002', now: at(20) }) as Panel;
+    h.clock.now = at(20, 23);
+    h.jobs.sync(other.id, [sj('z', 'EGLL-EGKK', { availableFrom: at(21, 6), deadline: at(21, 23, 59, 59) })]);
+    h.clock.now = at(22, 7, 30);
+    const l = log();
+    let tries = 0;
+    const { service } = make({
+      panels: () => [h.panel, other],
+      logger: l.logger,
+      post: async (_c, message) => {
+        if (message.description.includes('Test Air')) {
+          tries++;
+          throw new Error('boom');
+        }
+        return { id: 'p' };
+      },
+    });
+    assert.equal(await service.run(), 1, 'the other airline still has its update');
+    assert.match(l.errors.join(' '), /for Test Air failed; it is tried again in half an hour/);
+    h.clock.now += MIN;
+    await service.run();
+    assert.equal(tries, 1);
+  });
+
+  it('does not use a read made before the update was due, which would miss the last landings', async () => {
+    stageDay21();
+    h.jobs.sync(h.panel.id, schedule([sj('f', 'EGLL-EGPH', { availableFrom: at(22, 6), deadline: at(22, 8) })], true));
+    // (An update has gone before, so both days are owed.)
+    h.store.setKv(`ops.cut.${h.panel.id}`, String(at(21, 0)));
+    h.clock.now = at(22, 7, 30);
+    let up = false;
+    let reads = 0;
+    const logbook = () => [{ aircraft: plane(1, 'N100', 'B738'), flights: [logged(1, at(21, 10), 100), ...(reads > 1 ? [logged(2, at(22, 7, 45), 500)] : [])] }];
+    const { service, sent } = make({
+      fleet: async () => (reads++, logbook()),
+      performance: async () => {
+        if (!up) throw new AeroconomyError('Aeroconomy could not be reached (TypeError).');
+        return reading(93.14);
+      },
+    });
+    assert.equal(await service.run(), 0, 'waiting');
+    up = true;
+    h.clock.now = at(22, 9, 0);
+    assert.equal(await service.run(), 2);
+    assert.equal(reads, 2, 'the second update read the logbooks again: the first read was older than it');
+    assert.match(sent[1]!.message.description, /\*\*Airline profit:\*\* \$500/);
   });
 });

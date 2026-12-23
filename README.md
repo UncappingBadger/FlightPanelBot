@@ -1628,7 +1628,9 @@ the **Flight numbers** tab is on (see [Flight numbers from Aeroconomy](#flight-n
 flight that already has a pilot: when the flight's backup flew it instead, the cell takes the backup's name, but only if it still holds the name the bot
 wrote for the pilot. On the schedule it never changes any other cell that has anything in it, apart from the tasks a person runs on purpose: [Clear sheet and Import schedule](#clear-sheet-and-import-schedule), and [Cancel flight](#cancelling-a-flight), which writes `CANCELLED` over a flight's Pilot cell. It refuses rather than overwrite if the
 sheet already names someone else or shows the flight finished, and a *completion* is never recorded if the sheet
-can't be updated, so the two never disagree. Names are written as plain text, never as formulas.
+can't be updated, so the two never disagree. Names are written as plain text, never as formulas. Nor does the bot write over a formula: where a cell it needs
+(such as Pilot, Backup Pilot or Flight Completed) holds one, even one that shows nothing, it refuses and names the cell. If a **Flight Number** column it
+was filling in has its heading renamed or removed, the managers are told, once.
 
 **FsHub IDs go in columns of their own.** Where the schedule has a column headed **FsHub ID** (or *Pilot ID*, *Pilot FsHub ID*), the bot puts the pilot's FsHub ID there, as a plain
 number, on the same row whenever it writes their name in the **Pilot** cell; a column headed **Backup FsHub ID** (or *Backup Pilot ID*) takes the backup's the same way. On the
@@ -1716,10 +1718,10 @@ screen says what is missing and changes nothing. They are the one place the bot 
 
 ### The Operations Update
 
-Once a day, **an hour after the last landing window of a day's flights has closed**, the bot posts an **Operations Update** for each airline. It is a plain message from the bot, with no buttons, and it pings nobody. It is posted in one fixed channel that is chosen when the app is built: there is no setting for it and nothing to switch off, and a copy of the bot built without a channel posts no update. It says:
+Once a day, **an hour after the last landing window of a day's flights has closed**, the bot posts an **Operations Update** for each airline. It is a plain message from the bot, with no buttons, and it pings nobody. It is posted in one fixed channel that is chosen when the app is built: there is no setting for it and nothing to switch off, and a copy of the bot built without a channel posts no update. The bot needs **View Channel**, **Send Messages** and **Embed Links** in that channel: while one is missing nothing is posted and the log says which, and once it is put right the updates of the last three days still go. It says:
 
 - **Airline profit** and **flights completed** for the flights that landed in that period, read from the logbooks of the airline's aircraft in Aeroconomy (the same source as the *Profit and pay* tab, so it needs the airline's FsHub airline to be linked and Aeroconomy to be reachable), and **profit by aircraft**. A period starts where the one before it ended, so no flight is counted twice or missed.
-- **Flights cancelled, and why**, grouped by reason, with the most common first. A flight with no reason (cancelled in the sheet by hand) is listed as *No reason given*.
+- **Flights cancelled, and why**, grouped by reason, with the most common first. A flight with no reason (cancelled in the sheet by hand) is listed as *No reason given*. A flight that is put back (`CANCELLED` taken out of the sheet) is not listed.
 - **Aircraft from cancelled flights.** The schedule says only which *type* of aircraft a flight needs, so the aircraft is taken to be the one of that type that Aeroconomy now shows at the flight's departure airport. For each, the update says where it is now and where it is **needed next**: the soonest open flight of that type that has no other aircraft of that type waiting at its departure airport. An aircraft that is not already there is shown in **red** (the tail number and type; Discord has no coloured text, so this is a code block that Discord draws red) with **Needs ferrying** from one airport to the other. An aircraft that needs nothing done says **no action required**.
 - **Customer service** with an arrow up or down against the rating in the previous update, and the **government subsidy** (what it stands at for the month, whether the airline is eligible, and when it is next paid), read from Aeroconomy.
 

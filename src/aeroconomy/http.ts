@@ -43,6 +43,7 @@ export abstract class AeroHttp {
   private readonly sleep: (ms: number) => Promise<void>;
   protected readonly now: () => number;
   private lastAt = 0;
+  private turn: Promise<void> = Promise.resolve();
 
   protected constructor(opts: AeroHttpOptions = {}) {
     this.fetchFn = opts.fetchFn ?? fetch;
@@ -54,12 +55,21 @@ export abstract class AeroHttp {
     this.now = opts.now ?? Date.now;
   }
 
-  /** The JSON at a path, or null for a 404. Anything else that is not a good answer throws. Waits its turn, and out a 429. */
-  protected async fetchJson(path: string, bearer?: string): Promise<unknown | null> {
-    for (let attempt = 1; ; attempt++) {
+  /** Wait until the next request may go: in the order asked, with the gap between each, however many are asking at once. */
+  private takeTurn(): Promise<void> {
+    const mine = this.turn.then(async () => {
       const wait = Math.min(this.gapMs, this.lastAt + this.gapMs - this.now()); // never more than the gap, whatever the PC's clock did
       if (wait > 0) await this.sleep(wait);
       this.lastAt = this.now();
+    });
+    this.turn = mine.catch(() => undefined);
+    return mine;
+  }
+
+  /** The JSON at a path, or null for a 404. Anything else that is not a good answer throws. Waits its turn, and out a 429. */
+  protected async fetchJson(path: string, bearer?: string): Promise<unknown | null> {
+    for (let attempt = 1; ; attempt++) {
+      await this.takeTurn();
 
       let res: Response;
       try {

@@ -2,7 +2,7 @@ import type { Holder, Job, JobView, Panel, Store } from '../db/store.js';
 import { normalizeFlightNumber, type SourceJob, type UnreadableRow } from '../jobs/types.js';
 import { DEBUG_BUILD, dbg } from '../util/debugBuild.js';
 import { silentLogger, type Logger } from '../util/log.js';
-import { recordCancel } from './cancellations.js';
+import { forgetReinstated, recordCancel } from './cancellations.js';
 import { mergeNotices, type BackupNotice, type JobEvents, type ReleasedNotice } from './events.js';
 import { dayCode, flightIdChunks, MAX_ID_WORDS, MAX_SHOWN_ID } from './flightIds.js';
 import { movedKeys, plainNumber } from './flightPairing.js';
@@ -200,6 +200,8 @@ export class JobService {
         return { sj, existing, completed, expired, listed };
       });
 
+      /** Flights the source lists as not cancelled. */
+      const going: number[] = [];
       const ids = this.assignNumbers(panel, read.filter((r) => r.listed), out.numberClashes!);
       /** The ID a flight had before this read: what its pilot knows it by. */
       const knownAs = (job: Job) => ids.was.get(job.id) ?? job.code;
@@ -319,8 +321,9 @@ export class JobService {
         if (sj.cancelled === true && !completed) {
           this.cancelFlight(existing, now, knownAs(existing), out);
           recordCancel(this.store, panelId, existing.id, now, null);
-        }
+        } else if (sj.cancelled !== true) going.push(existing.id);
       }
+      forgetReinstated(this.store, panelId, going, now);
 
       for (const job of this.store.listJobs(panelId, 'open')) {
         if (seen.has(job.id)) continue;

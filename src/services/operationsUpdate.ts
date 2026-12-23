@@ -37,6 +37,8 @@ const MAX_PER_RUN = 3;
 const HOUSEKEEPING_MS = HOUR;
 /** With nothing due, the schedule is looked at again after this long at the latest (it may have changed), and sooner if a day's windows close before then. */
 const LOOK_MS = 10 * MIN;
+/** While something stands in the way of posting, the log says so again this often. */
+const REMIND_MS = 6 * HOUR;
 /** What was read from Aeroconomy for an update is used again for a retry this soon after, instead of reading every logbook again. */
 const REUSE_MS = 2 * HOUR;
 
@@ -344,6 +346,8 @@ export interface OperationsOptions {
   channelId: string;
   /** Whether the bot can see that channel (it is in the server). */
   reachable: (channelId: string) => boolean;
+  /** Why the update can't be posted there although the bot has the channel (a permission is missing), in words; null when nothing is in the way. */
+  problem?: (channelId: string) => string | null;
   /** The airlines whose updates go in it: the panels of the server the channel is in. */
   panels: () => Panel[];
   /** Each of an airline's aircraft with the flights in its logbook. Without it the update has no profit. */
@@ -390,6 +394,8 @@ export class OperationsUpdate {
   /** The pass under way, if one is (see `kick`). */
   private working: Promise<number> | null = null;
   private stopped = false;
+  /** What the log was last told stands in the way of posting, and when. */
+  private told: { problem: string; at: number } | null = null;
 
   constructor(private readonly o: OperationsOptions) {
     this.store = o.store;
@@ -429,9 +435,25 @@ export class OperationsUpdate {
   async run(): Promise<number> {
     try {
       const now = this.now();
+      // (No such channel: a copy of the bot that is not in the server it belongs to, which has nothing to be told about.)
       if (this.stopped || now < this.retryAt || !this.o.reachable(this.o.channelId)) return 0;
+      const panels = this.o.panels();
+      const problem = this.o.problem?.(this.o.channelId) ?? (panels.length === 0 ? 'no airline has a panel in the server its channel is in' : null);
+      if (problem) {
+        this.cannotPost(problem, now);
+        return 0;
+      }
+      this.told = null;
       let posted = 0;
-      for (const panel of this.o.panels()) posted += await this.runPanel(panel, now);
+      for (const panel of panels) {
+        // One airline's fault is not another's, and is not repeated every minute.
+        try {
+          posted += await this.runPanel(panel, now);
+        } catch (e) {
+          this.retryAt = now + RETRY_MS;
+          this.log.error(`The Operations Update for ${panel.airlineName} failed; it is tried again in half an hour`, e);
+        }
+      }
       await this.retryQuestions(now);
       // Old bookkeeping is looked through now and then, not every minute: it means reading every record kept.
       if (now >= this.housekeepAt) {
@@ -444,6 +466,19 @@ export class OperationsUpdate {
       this.log.error('The Operations Update failed', e);
       return 0;
     }
+  }
+
+  /** Something stands in the way of posting: say so where the person running the bot can see it, when it starts and every few hours after. */
+  private cannotPost(problem: string, now: number): void {
+    if (this.told?.problem === problem && now - this.told.at < REMIND_MS) return;
+    this.told = { problem, at: now };
+    this.log.warn(`The Operations Update can't be posted: ${problem}. Once that is put right, any update from the last three days still goes.`);
+  }
+
+  /** A read that may work later: say what is being waited for, and until when. */
+  private waitFor(panel: Panel, what: string, end: number, e: unknown): 'later' {
+    this.log.warn(`The Operations Update for ${panel.airlineName} is waiting: ${what} could not be read. It is tried again every half hour, and goes without that from ${stamp(end + GRACE_MS + PATIENCE_MS)} UTC.`, e);
+    return 'later';
   }
 
   private async runPanel(panel: Panel, now: number): Promise<number> {
@@ -470,7 +505,7 @@ export class OperationsUpdate {
       const message = built === 'later' ? null : await this.o.post(this.o.channelId, composeOperationsUpdate(built.report));
       if (built === 'later' || !message) {
         this.retryAt = now + RETRY_MS;
-        this.log.debug(`The Operations Update for ${panel.airlineName} is waiting (${built === 'later' ? 'a read failed' : 'the post did not go'})`);
+        if (built !== 'later') this.log.warn(`The Operations Update for ${panel.airlineName} did not go to Discord; it is tried again in half an hour`);
         break;
       }
       this.store.setKv(cutKey, String(day.closesAt));
@@ -548,7 +583,8 @@ export class OperationsUpdate {
         const aircraft: NonNullable<OperationsReport['profit']>['aircraft'] = [];
         // A retry (the post did not go, or something else could not be read) does not read every logbook again.
         const kept = this.lastRead.get(panel.id);
-        const history = kept && now - kept.at < REUSE_MS ? kept.read : await this.o.fleet(panel);
+        // (Never a read made before this update was due: it would not have the flights that landed after it.)
+        const history = kept && kept.at >= end + GRACE_MS && now - kept.at < REUSE_MS ? kept.read : await this.o.fleet(panel);
         if (history !== kept?.read) this.lastRead.set(panel.id, { at: now, read: history });
         fleetNow = history.map((h) => h.aircraft);
         for (const { aircraft: a, flights } of history) {
@@ -562,7 +598,7 @@ export class OperationsUpdate {
         profitProblem = null;
       } catch (e) {
         const why = failure(e);
-        if (why.temporary && patient) return 'later';
+        if (why.temporary && patient) return this.waitFor(panel, "the aircraft's logbooks", end, e);
         profitProblem = why.text;
         this.log.debug('The Operations Update could not read the logbooks', e);
       }
@@ -582,7 +618,7 @@ export class OperationsUpdate {
         }
       } catch (e) {
         const why = failure(e);
-        if (why.temporary && patient) return 'later';
+        if (why.temporary && patient) return this.waitFor(panel, 'customer service and the subsidy', end, e);
         performanceProblem = why.text;
         this.log.debug('The Operations Update could not read the airline performance', e);
       }

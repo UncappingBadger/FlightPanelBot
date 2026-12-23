@@ -87,6 +87,8 @@ namespace FlightPanelBot
     internal class BotStatus
     {
         public string Phase = "starting";
+        /// <summary>The version of the program that is running, or empty.</summary>
+        public string Version = "";
         public string Message = "Starting…";
         /// <summary>Something wrong while the bot is online, or empty.</summary>
         public string Warning = "";
@@ -125,6 +127,7 @@ namespace FlightPanelBot
                 Dictionary<string, object> d = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(text);
                 BotStatus s = new BotStatus();
                 s.Phase = Str(d, "phase", "starting");
+                s.Version = Str(d, "version", "");
                 s.Message = Str(d, "message", "");
                 s.Warning = Str(d, "warning", "");
                 s.BotName = Str(d, "botName", "");
@@ -760,9 +763,15 @@ namespace FlightPanelBot
             {
                 if (!created)
                 {
-                    // Already running: bring up its setup page instead of starting a second bot.
+                    // Already running: bring up its setup page instead of starting a second bot. When what is running is another version, say so: opening
+                    // its page alone would look as if the new one had started.
                     BotStatus s = BotStatus.Read();
-                    if (s != null && s.SettingsUrl != null) Shell.Open(s.SettingsUrl);
+                    if (s != null && s.Version.Length > 0 && s.Version != BuildInfo.Version)
+                    {
+                        MessageBox.Show("Flight Panel Bot " + s.Version + " is still running, so version " + BuildInfo.Version + " has not started.\n\n" +
+                            "Quit the one that is running (right-click its icon near the clock, then Quit), then start this one again.", "Flight Panel Bot", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                    else if (s != null && s.SettingsUrl != null) Shell.Open(s.SettingsUrl);
                     else MessageBox.Show("Flight Panel Bot is already running. Look for its icon near the clock (it may be under the ^ arrow).", "Flight Panel Bot", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return 0;
                 }

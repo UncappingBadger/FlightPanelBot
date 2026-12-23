@@ -41,6 +41,8 @@ class FakeSheet implements SheetsPort {
     ['7', 'Ferry Flights'],
   ]);
   fail = false;
+  /** Cells of the ferry tab that hold a formula, by address: a read that asks for formulas shows these. */
+  readonly formulas = new Map<string, string>();
   constructor() {
     this.grids.set('0', [['Route', 'Date', 'Landing Window Zulu', 'Pilot', 'Flight Completed']]);
     this.grids.set('7', [['Pilot', 'Date', 'Route', 'Distance', 'Flight Completed', 'Pilot Pay', 'Pilot Paid'], ...Array.from({ length: 5 }, () => ['', '', '', '', 'FALSE', '', 'FALSE'])]);
@@ -55,8 +57,10 @@ class FakeSheet implements SheetsPort {
   async tabTitle(ref: SheetRef) {
     return this.titles.get(ref.gid ?? '0')!;
   }
-  async readTab(ref: SheetRef) {
-    return { title: await this.tabTitle(ref), values: this.grid(ref).map((r) => [...r]) };
+  async readTab(ref: SheetRef, render?: 'FORMATTED_VALUE' | 'FORMULA') {
+    const values = this.grid(ref).map((r) => [...r]);
+    if (render === 'FORMULA' && ref.gid === '7') for (const [a1, f] of this.formulas) values[Number(a1.slice(1)) - 1]![a1.charCodeAt(0) - 65] = f;
+    return { title: await this.tabTitle(ref), values };
   }
   async update(ref: SheetRef, _title: string, cells: Cell[]) {
     const grid = this.grid(ref);
@@ -175,6 +179,15 @@ describe('logging a ferry and having it approved', () => {
     assert.equal(ferry.status, 'pending');
     assert.equal(w.sheet.row(2).Distance, undefined);
     assert.equal(w.sheet.row(2).Route, 'EGLL-ZZZZ');
+  });
+
+  it('leaves a cell the tab works out with a formula to the tab, and still logs the ferry', async () => {
+    const grid = w.sheet.grids.get('7')!;
+    w.sheet.formulas.set('D2', '=IF(C2="","",DistanceOf(C2))');
+    await w.service.create(panelOf(w), request());
+    assert.equal(w.sheet.row(2).Distance, undefined);
+    assert.equal(w.sheet.row(2).Route, 'EGLL-LSZH');
+    assert.ok(grid.length >= 2);
   });
 
   it('logs nothing when the sheet cannot be written', async () => {
@@ -371,6 +384,15 @@ describe('once an approved ferry is flown', () => {
     assert.equal(status(), 'approved');
     assert.equal(w.toManagers.length, 1);
     assert.match(w.toManagers[0]!, /flown in G-BBBB, not G-AAAA/);
+  });
+
+  it('says each of two flights in the wrong tail once, not the two in turns', async () => {
+    flown(w, { id: 900, arrivedAt: w.h.clock.now - 2 * HOUR });
+    flown(w, { id: 901, arrivedAt: w.h.clock.now - HOUR });
+    w.books = new Map([900, 901].map((id) => [id, { serial: 12, type: 'A320', registration: 'G-BBBB' }]));
+    for (let pass = 0; pass < 4; pass++) await w.service.run();
+    assert.equal(w.toManagers.length, 2);
+    assert.equal(w.told.length, 2);
   });
 
   it('waits for the logbook, then says it is in none', async () => {

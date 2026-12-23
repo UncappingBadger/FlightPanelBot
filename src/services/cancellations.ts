@@ -69,6 +69,26 @@ export function recordCancel(store: Store, panelId: number, jobId: number, at: n
   store.setKv(key(panelId, jobId), JSON.stringify({ at: was?.at ?? at, reason: said }));
 }
 
+/** A read of the sheet begun before a cancellation was written in it can still arrive this long after: it says nothing about whether the flight is back. */
+export const REINSTATE_AFTER_MS = 10 * 60_000;
+
+/**
+ * Flights the schedule lists as not cancelled (`jobIds`): one remembered as cancelled has been put back (the word taken out of its sheet, or the flight loaded
+ * again), so it is forgotten and the Operations Update does not report it.
+ */
+export function forgetReinstated(store: Store, panelId: number, jobIds: readonly number[], now: number): void {
+  const prefix = `${PREFIX}${panelId}.`;
+  const remembered = store.listKvStartingWith(prefix);
+  if (remembered.length === 0) return;
+  const listed = new Set(jobIds);
+  for (const { key: k } of remembered) {
+    const jobId = Number(k.slice(prefix.length));
+    if (!listed.has(jobId)) continue;
+    const record = cancelRecord(store, panelId, jobId);
+    if (!record || now - record.at >= REINSTATE_AFTER_MS) store.deleteKv(k);
+  }
+}
+
 /** Forget the cancellations that are old. */
 export function pruneCancellations(store: Store, now: number): void {
   for (const { key: k, value } of store.listKvStartingWith(PREFIX)) {

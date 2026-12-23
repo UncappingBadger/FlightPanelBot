@@ -12,6 +12,7 @@ import { GoogleAuthError, loadServiceAccount, signJwt, TOKEN_URL, tokenProvider 
 import { SheetsApi, SheetsError } from '../src/google/sheetsApi.js';
 import { colLetter, parseScheduleValues } from '../src/jobs/sheet.js';
 import { backupSheetCleaner } from '../src/services/backupSheet.js';
+import { cellShows, putBack } from '../src/services/sheetCheck.js';
 import { COMPLETE_AFTER_DEADLINE_MS, COMPLETION_GRACE_MS, JobError } from '../src/services/jobs.js';
 import { refreshIntervalFor, REFRESH_INTERVAL_MS, SHEET_REFRESH_INTERVAL_MS } from '../src/services/refresh.js';
 import { SheetWriteBack, WriteBackError } from '../src/services/writeback.js';
@@ -251,6 +252,29 @@ describe('writing to the sheet', () => {
     throw new Error('expected a WriteBackError');
   };
 
+  it('never writes over a formula, even one that shows nothing', async () => {
+    // Pilot (row 3) and the completed box (row 7) are the sheet's own formulas: they read as free.
+    g.formulas.set('E3', '=IFERROR(Roster!B3,"")');
+    g.formulas.set('H7', '=Roster!C7>0');
+    const claimed = await failure(wb.claim(panel(), K.open, 'Alex'));
+    assert.equal(claimed.code, 'LAYOUT');
+    assert.match(claimed.message, /formula in E3/);
+    const ticked = await failure(wb.complete(panel(), K.other, 'Alex'));
+    assert.equal(ticked.code, 'LAYOUT');
+    assert.equal(g.writes.length, 0);
+    // A row without a formula is written as ever.
+    await wb.claim(panel(), K.overnight, 'Alex');
+    assert.equal(g.cell('E5'), 'Alex');
+  });
+
+  it('reads an amount the sheet shows in brackets as below zero', () => {
+    assert.equal(cellShows('($1,234.00)', -1234), true);
+    assert.equal(cellShows('($1,234.00)', 1234), false);
+    assert.equal(cellShows('-$1,234.00', -1234), true);
+    assert.equal(cellShows('$1,234.00', 1234), true);
+    assert.deepEqual(putBack('($1,234.50)', 0, 'C3'), { a1: 'C3', value: -1234.5 });
+  });
+
   it('is on for a panel with a linked sheet unless an admin turned it off', () => {
     assert.equal(wb.enabledFor(panel()), true);
     assert.equal(wb.enabledFor({ ...panel(), writeback: false }), false);
@@ -395,10 +419,10 @@ describe('writing to the sheet', () => {
       assert.equal(told.length, 1);
     });
 
-    it('costs one read more than before, and one write', async () => {
+    it('costs three reads (the sheet, its formulas, and the check) and one write', async () => {
       await wb.claim(panel(), K.open, 'Alex');
       assert.equal(g.writes.length, 1);
-      assert.equal(g.calls.filter((c) => c.method === 'GET' && c.url.includes('/values/')).length, 2);
+      assert.equal(g.calls.filter((c) => c.method === 'GET' && c.url.includes('/values/')).length, 3);
     });
 
     it('waits before putting something right, and judges it by the sheet as it is then', async () => {
