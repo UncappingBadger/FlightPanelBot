@@ -7,6 +7,7 @@ import type { PanelService } from './panel.js';
 import type { AutoCompleted } from '../services/autoComplete.js';
 import { autoCompletedMessage, backupTookOverMessage, noPings } from './ui.js';
 import { appNow, since } from '../util/clock.js';
+import { isUnknownMessage } from './errors.js';
 
 const REASON: Record<ReleasedNotice['reason'], string> = {
   removed: 'is no longer listed, so your reservation was released',
@@ -166,6 +167,48 @@ export class Notifier {
     } catch (e) {
       this.log.warn(`Discord would not take the post for channel ${channelId}`, e);
       return null;
+    }
+  }
+
+  /**
+   * Post a message made of a title, a description and some fields in a channel, editing the message already there (when `messageId` is given and the
+   * message is still there and editable) instead of posting a new one. Pings nobody. The id to remember (the same one, when it was edited), or null
+   * when it could not be posted or edited at all (a given id that is no longer a real message falls through to posting fresh).
+   */
+  async postOrEditEmbed(channelId: string, messageId: string | null, message: EmbedMessage): Promise<string | null> {
+    try {
+      const channel = await this.client.channels.fetch(channelId);
+      if (!channel || !channel.isSendable()) return null;
+      if (messageId && 'messages' in channel) {
+        const existing = await channel.messages.fetch({ message: messageId, force: true }).catch((e: unknown) => {
+          if (isUnknownMessage(e)) return null;
+          throw e;
+        });
+        if (existing && existing.editable) {
+          await existing.edit({ embeds: [embedOf(message)], allowedMentions: noPings });
+          return existing.id;
+        }
+      }
+      const sent = (await channel.send({ embeds: [embedOf(message)], allowedMentions: noPings })) as { id?: unknown } | null | undefined;
+      return typeof sent?.id === 'string' && sent.id ? sent.id : null;
+    } catch (e) {
+      this.log.warn(`Discord would not take the post for channel ${channelId}`, e);
+      return null;
+    }
+  }
+
+  /** Take a posted embed down. A message that is gone already is not a failure. */
+  async removeEmbed(channelId: string, messageId: string): Promise<void> {
+    try {
+      const channel = await this.client.channels.fetch(channelId);
+      if (!channel || !('messages' in channel)) return;
+      const existing = await channel.messages.fetch({ message: messageId, force: true }).catch((e: unknown) => {
+        if (isUnknownMessage(e)) return null;
+        throw e;
+      });
+      if (existing && existing.deletable) await existing.delete();
+    } catch (e) {
+      this.log.debug(`Could not take down a message in channel ${channelId}`, e);
     }
   }
 

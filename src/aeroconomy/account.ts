@@ -39,6 +39,23 @@ export interface AeroAircraft {
   exteriorWear?: number;
   /** Present when the aircraft is leased out to someone: the FsHub airline number of whoever has it, or null when that is not an airline. */
   lessee?: { airlineId: number | null };
+  /**
+   * Whether it is currently locked for its 100-hour check (`maintenance`: present and not null while locked, null once it is done). Present (true or
+   * false) whenever Aeroconomy sends the field at all, which so far has been every aircraft; absent only if it stops sending it.
+   */
+  underMaintenance?: boolean;
+  /**
+   * When that lock is expected to lift, read from whatever Aeroconomy puts in `maintenance` while `underMaintenance` is true. Aeroconomy has never shown
+   * us one locked, so the shape of that value is a guess (a timestamp, or an object holding one under a name like `until`): absent whenever it can't be
+   * made out as a time, which it may well always be until this is checked against a real locked aircraft.
+   */
+  maintenanceUntil?: number;
+  /** Whether Aeroconomy currently allows it to be flown (`is_flyable`). Absent when Aeroconomy does not say. */
+  isFlyable?: boolean;
+  /** Whether it currently has a systems failure needing attention (`systems_failure`). Absent when Aeroconomy does not say. */
+  systemsFailure?: boolean;
+  /** Whether it is airborne right now (`airborne`). Absent when Aeroconomy does not say. */
+  airborne?: boolean;
 }
 
 /** One flight in an aircraft's logbook. */
@@ -110,6 +127,10 @@ const AircraftRow = z
     wear: z.unknown().optional(),
     damage: z.unknown().optional(),
     lessee: z.unknown().optional(),
+    maintenance: z.unknown().optional(),
+    is_flyable: z.unknown().optional(),
+    systems_failure: z.unknown().optional(),
+    airborne: z.unknown().optional(),
   })
   .passthrough();
 
@@ -146,6 +167,30 @@ function hours(value: unknown): number | null {
 function percent(value: unknown): number | null {
   const n = amount(value);
   return n !== null && n >= 0 && n <= 100 ? n : null;
+}
+
+/** Whether a value is there at all and says something, as opposed to Aeroconomy's way of saying "no": absent, null, false, empty or zero. */
+const isSaid = (value: unknown): boolean => value !== null && value !== undefined && value !== false && value !== '' && value !== 0;
+
+/** A guess at the time a maintenance lock lifts, from whatever shape Aeroconomy puts in `maintenance` (unconfirmed: see `maintenanceUntil` on AeroAircraft). */
+function maintenanceUntil(value: unknown): number | null {
+  if (!isSaid(value)) return null;
+  if (typeof value === 'string') {
+    const at = Date.parse(value);
+    return Number.isFinite(at) ? at : null;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    if (value > 1e12) return value; // looks like epoch milliseconds
+    if (value > 1e9) return value * 1000; // looks like epoch seconds
+    return null; // too small to be a sensible timestamp (a countdown in minutes or seconds, perhaps)
+  }
+  if (typeof value === 'object' && !Array.isArray(value)) {
+    for (const key of ['until', 'unlock_after_ts', 'available_at', 'ends_at', 'locked_until']) {
+      const at = maintenanceUntil((value as Record<string, unknown>)[key]);
+      if (at !== null) return at;
+    }
+  }
+  return null;
 }
 
 /** Whom an aircraft is leased out to (`lessee`), or null when it is leased to nobody. A lessee that is not an airline has no airline number. */
@@ -230,6 +275,10 @@ function aircraftFrom(raw: unknown): AeroAircraft | null {
     ...(percent(row.data.wear) !== null ? { interiorWear: percent(row.data.wear) as number } : {}),
     ...(percent(row.data.damage) !== null ? { exteriorWear: percent(row.data.damage) as number } : {}),
     ...(lesseeOf(row.data.lessee) !== null ? { lessee: lesseeOf(row.data.lessee) as { airlineId: number | null } } : {}),
+    ...(row.data.maintenance !== undefined ? { underMaintenance: isSaid(row.data.maintenance), ...(maintenanceUntil(row.data.maintenance) !== null ? { maintenanceUntil: maintenanceUntil(row.data.maintenance) as number } : {}) } : {}),
+    ...(typeof row.data.is_flyable === 'boolean' ? { isFlyable: row.data.is_flyable } : {}),
+    ...(typeof row.data.systems_failure === 'boolean' ? { systemsFailure: row.data.systems_failure } : {}),
+    ...(typeof row.data.airborne === 'boolean' ? { airborne: row.data.airborne } : {}),
   };
 }
 

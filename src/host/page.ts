@@ -235,7 +235,7 @@ export function renderPage(version: string): string {
       <div class="row"><button id="role-save">Save</button><button class="secondary hidden" id="role-remove">Remove this role</button></div>
       <div class="msg hidden" id="role-msg"></div>
     </div>
-    <p class="muted" style="margin-top:14px">Only you, on this page: sign-ins and tokens, Reset everything, who can do what, the Operations Update, send diagnostics, updates, restart and logs.</p>
+    <p class="muted" style="margin-top:14px">Only you, on this page: sign-ins and tokens, Reset everything, who can do what, the Operations Update, the Fleet Update, send diagnostics, updates, restart and logs.</p>
     <dialog id="role-dialog" class="ask" aria-labelledby="role-dialog-title">
       <h2 id="role-dialog-title">Check before saving</h2>
       <dl id="role-summary"></dl>
@@ -272,6 +272,22 @@ export function renderPage(version: string): string {
       <table id="ops-parts"></table>
       <div class="row"><button id="ops-save">Save</button></div>
       <div class="msg hidden" id="ops-msg"></div>
+    </div>
+  </section>
+
+  <section id="s-fleetupdate" style="display:none">
+    <h2>Fleet Update</h2>
+    <p class="muted">A report on the airline's aircraft, redrawn in the same message every hour: which are currently locked for their 100-hour check (and until when, if Aeroconomy says), which it will not currently let anyone fly, and which have a systems failure. Choose a channel for it below.</p>
+    <p id="fleet-state" class="muted">Loading…</p>
+    <div id="fleet-body" class="hidden">
+      <p id="fleet-scope" style="font-weight:600"></p>
+      <p id="fleet-now" class="muted"></p>
+      <label for="fleet-channel">Channel</label>
+      <select id="fleet-channel"></select>
+      <h3>What it shows</h3>
+      <div id="fleet-sections" class="ticks"></div>
+      <div class="row"><button id="fleet-save">Save</button></div>
+      <div class="msg hidden" id="fleet-msg"></div>
     </div>
   </section>
 
@@ -523,6 +539,7 @@ export function renderPage(version: string): string {
     item('roles', 'Who can do what');
     add(nav, 'h4', 'Reports');
     item('operations', 'Operations Update');
+    item('fleetupdate', 'Fleet Update');
     if (diagnosticsShown) { add(nav, 'h4', 'Support'); item('diagnostics', 'Send diagnostics'); }
     var group = '';
     tabs.forEach(function (t) { if (t.group !== group) { group = t.group; add(nav, 'h4', group); } item(t.id, t.label); });
@@ -567,12 +584,14 @@ export function renderPage(version: string): string {
     [].forEach.call(document.querySelectorAll('[data-pane]'), function (p) {
       p.style.display = !def && p.getAttribute('data-pane') === id ? '' : 'none';
     });
-    $('scope').style.display = def || id === 'roles' || id === 'operations' || id === 'diagnostics' ? '' : 'none';
-    $('scope-airline').style.display = (def && def.scope === 'airline') || id === 'operations' ? '' : 'none';
+    $('scope').style.display = def || id === 'roles' || id === 'operations' || id === 'fleetupdate' || id === 'diagnostics' ? '' : 'none';
+    $('scope-airline').style.display = (def && def.scope === 'airline') || id === 'operations' || id === 'fleetupdate' ? '' : 'none';
     $('s-roles').style.display = id === 'roles' ? '' : 'none';
     if (id === 'roles') loadRoles();
     $('s-operations').style.display = id === 'operations' ? '' : 'none';
     if (id === 'operations') loadOps();
+    $('s-fleetupdate').style.display = id === 'fleetupdate' ? '' : 'none';
+    if (id === 'fleetupdate') loadFleet();
     $('s-diagnostics').style.display = id === 'diagnostics' ? '' : 'none';
     if (id === 'diagnostics') diagState();
     $('cmd').style.display = def && !def.custom ? '' : 'none';
@@ -821,6 +840,40 @@ export function renderPage(version: string): string {
       renderOps(r.view);
       show($('ops-msg'), r.warnings.length ? 'Saved, but check this: ' + r.warnings.join(' ') : 'Saved.', r.warnings.length > 0);
     }).catch(function (e) { show($('ops-msg'), e.message, true); }).then(function () { $('ops-save').disabled = false; });
+  };
+  /* ---- Fleet Update: aircraft under maintenance, not flyable, or with a systems failure, redrawn in one message every hour, airline by airline. ---- */
+  function loadFleet() {
+    var why = needScope({ scope: 'airline' });
+    if (why) { $('fleet-body').className = 'hidden'; $('fleet-state').textContent = why; return; }
+    var panel = scope.panel;
+    $('fleet-body').className = 'hidden'; $('fleet-state').textContent = 'Loading…';
+    api('/api/fleetupdate?panel=' + encodeURIComponent(panel)).then(function (v) {
+      if (current !== 'fleetupdate' || panel !== scope.panel) return;
+      $('fleet-state').textContent = ''; $('fleet-body').className = ''; $('fleet-msg').className = 'msg hidden';
+      renderFleet(v);
+    }).catch(function (e) { $('fleet-state').textContent = e.message; });
+  }
+  function renderFleet(v) {
+    $('fleet-scope').textContent = 'This applies to the airline ' + v.airline + ' in the server ' + v.server + '.';
+    $('fleet-now').textContent = v.status;
+    channelList($('fleet-channel'), 'Choose a channel', v.channels, v.channelId);
+    var box = $('fleet-sections'); box.textContent = '';
+    v.sections.forEach(function (s) {
+      var l = add(box, 'label', undefined, 'tick'), c = add(l, 'input'); c.type = 'checkbox'; c.value = s.id;
+      c.checked = !!s.shown;
+      var text = add(l, 'span'), name = add(text, 'span', s.label);
+      add(text, 'span', s.help, 'help');
+    });
+  }
+  $('fleet-save').onclick = function () {
+    var shown = ticked('fleet-sections').map(function (c) { return c.value; });
+    var panel = scope.panel;
+    $('fleet-save').disabled = true;
+    api('/api/fleetupdate/save', { panel: Number(panel), channelId: $('fleet-channel').value || null, shown: shown }).then(function (r) {
+      if (panel !== scope.panel) return;
+      renderFleet(r.view);
+      show($('fleet-msg'), r.warnings.length ? 'Saved, but check this: ' + r.warnings.join(' ') : 'Saved.', r.warnings.length > 0);
+    }).catch(function (e) { show($('fleet-msg'), e.message, true); }).then(function () { $('fleet-save').disabled = false; });
   };
   /* ---- Send diagnostics: a direct message to Badger, only once the server owner has named the server and pressed Send in the dialog. ---- */
   function diagState() {
@@ -1090,7 +1143,7 @@ export function renderPage(version: string): string {
   buildNav();
   var wanted = 'bot';
   try { wanted = localStorage.getItem('fpb-tab') || 'bot'; } catch (e) {}
-  function isHost(id) { return id === 'roles' || id === 'operations' || id === 'diagnostics' || HOST_TABS.some(function (t) { return t[0] === id; }); }
+  function isHost(id) { return id === 'roles' || id === 'operations' || id === 'fleetupdate' || id === 'diagnostics' || HOST_TABS.some(function (t) { return t[0] === id; }); }
   selectTab(isHost(wanted) ? wanted : 'bot');
   api('/api/setup/tabs').then(function (r) {
     tabs = r.tabs; tabs.forEach(function (t) { tabById[t.id] = t; });

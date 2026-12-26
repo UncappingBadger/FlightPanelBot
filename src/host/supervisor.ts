@@ -3,6 +3,7 @@ import { startBot as realStartBot, type BotHandle, type ServerInfo, type StartOp
 import type { Config } from '../config.js';
 import type { RoleConsole } from '../discord/roleConsole.js';
 import type { OpsConsole } from '../discord/opsConsole.js';
+import type { FleetConsole } from '../discord/fleetConsole.js';
 import type { SetupConsole } from '../discord/setupConsole.js';
 import type { DiagnosticsConsole } from '../discord/diagnosticsConsole.js';
 import { BUILT_IN_DIAGNOSTICS_USER } from '../util/builtInNote.js';
@@ -108,6 +109,11 @@ export class Supervisor {
   /** What the settings page's "Operations Update" section reads and saves with, or null while the bot is not running. */
   operations(): OpsConsole | null {
     return this.bot?.operations ?? null;
+  }
+
+  /** What the settings page's "Fleet Update" section reads and saves with, or null while the bot is not running. */
+  fleetUpdate(): FleetConsole | null {
+    return this.bot?.fleetUpdate ?? null;
   }
 
   /** What the settings page's "Send diagnostics" button reads and sends with, or null while the bot is not running. */

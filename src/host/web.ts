@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import type { Logger } from '../util/log.js';
 import type { RoleConsole } from '../discord/roleConsole.js';
 import type { OpsConsole } from '../discord/opsConsole.js';
+import type { FleetConsole } from '../discord/fleetConsole.js';
 import type { DiagnosticsConsole } from '../discord/diagnosticsConsole.js';
 import { setupTabs, tabPhrase, type SetupConsole } from '../discord/setupConsole.js';
 import { SettingsError, type AirlineSettings, type LimitsChange, type SafetyPatch } from '../services/airlineSettings.js';
@@ -174,6 +175,12 @@ export async function startWebServer(opts: WebOptions): Promise<WebServer> {
     if (!ops) throw new HttpError(409, 'The bot is not running, so there is nothing to set up yet. Once it is online (it needs the Discord token), the servers appear here.');
     return ops;
   };
+  /** The "Fleet Update" console of the running bot. */
+  const fleetOf = (): FleetConsole => {
+    const fleet = opts.supervisor.fleetUpdate();
+    if (!fleet) throw new HttpError(409, 'The bot is not running, so there is nothing to set up yet. Once it is online (it needs the Discord token), the servers appear here.');
+    return fleet;
+  };
   /** The "Send diagnostics" console of the running bot. */
   const diagnosticsOf = (): DiagnosticsConsole => {
     const d = opts.supervisor.diagnostics();
@@ -266,6 +273,7 @@ export async function startWebServer(opts: WebOptions): Promise<WebServer> {
       return json(res, 200, await asHttp(() => rolesOf().view(guild)));
     }
     if (req.method === 'GET' && url.pathname === '/api/operations') return json(res, 200, await asHttp(() => opsOf().view(panelOf(url.searchParams.get('panel')))));
+    if (req.method === 'GET' && url.pathname === '/api/fleetupdate') return json(res, 200, await asHttp(() => fleetOf().view(panelOf(url.searchParams.get('panel')))));
     if (req.method === 'GET' && url.pathname === '/api/airlines') return json(res, 200, { airlines: settingsOf().airlines() });
     if (req.method === 'GET' && url.pathname === '/api/airline/safety') return json(res, 200, await asHttp(async () => settingsOf().safety(panelOf(url.searchParams.get('panel')))));
     if (req.method === 'GET' && url.pathname === '/api/airline/fleet') {
@@ -594,6 +602,17 @@ export async function startWebServer(opts: WebOptions): Promise<WebServer> {
         const request = { panel, mainChannelId: channelChoice(body.mainChannelId), managersChannelId: channelChoice(body.managersChannelId), places: places as Record<string, unknown> };
         const saved = await asHttp(() => opsOf().save(request));
         opts.log.info(`Settings page: the Operations Update of ${saved.view.airline} was changed`);
+        return json(res, 200, saved);
+      }
+
+      // What the Fleet Update shows and where, for one airline.
+      case '/api/fleetupdate/save': {
+        const shown = body.shown;
+        if (!Array.isArray(shown)) throw new HttpError(400, 'Say what it shows.');
+        const panel = panelOf(body.panel);
+        const request = { panel, channelId: channelChoice(body.channelId), shown: shown as unknown[] };
+        const saved = await asHttp(() => fleetOf().save(request));
+        opts.log.info(`Settings page: the Fleet Update of ${saved.view.airline} was changed`);
         return json(res, 200, saved);
       }
 

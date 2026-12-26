@@ -58,6 +58,8 @@ import { AirlineSettings } from './services/airlineSettings.js';
 import { ManagerMenus } from './discord/manager/menu.js';
 import { RoleConsole } from './discord/roleConsole.js';
 import { OpsConsole } from './discord/opsConsole.js';
+import { FleetConsole } from './discord/fleetConsole.js';
+import { FleetUpdate } from './services/fleetUpdate.js';
 import { SetupConsole } from './discord/setupConsole.js';
 import { DiagnosticsConsole } from './discord/diagnosticsConsole.js';
 import { BUILT_IN_DIAGNOSTICS_USER } from './util/builtInNote.js';
@@ -131,6 +133,8 @@ export interface BotHandle {
   readonly roles: RoleConsole;
   /** What the settings page's "Operations Update" section reads and saves with. */
   readonly operations: OpsConsole;
+  /** What the settings page's "Fleet Update" section reads and saves with. */
+  readonly fleetUpdate: FleetConsole;
   /** What the settings page's "Send diagnostics" button reads and sends with. */
   readonly diagnostics: DiagnosticsConsole;
   /** Stop cleanly: no more background work, disconnect from Discord, close the database. */
@@ -360,6 +364,8 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   let payrollDaily: PayrollDaily | null = null;
   // Which aircraft need servicing, told to the managers once an hour (made once Discord's client exists, below).
   let serviceWatch: ServiceWatch | null = null;
+  // The Fleet Update: which aircraft are under maintenance, not flyable, or have a systems failure, once an hour (made once Discord's client exists, below).
+  let fleetUpdate: FleetUpdate | null = null;
   // The Operations Update (made once Discord's client exists, below).
   let operations: OperationsUpdate | null = null;
   // Made once Discord's client exists, below.
@@ -418,6 +424,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     ...(sheetRetries ? { retries: timed('sheet retries', sheetRetries) } : {}),
     ...(fshubSync ? { ferries: timed('ferry flights', ferries) } : {}),
     ...(config.fshubToken ? { service: timed('aircraft service', { run: async () => void (await serviceWatch?.run()) }) } : {}),
+    ...(config.fshubToken ? { fleetUpdate: timed('Fleet Update', { run: async () => void (await fleetUpdate?.run()) }) } : {}),
     ...(dailyNote ? { daily: timed('daily note', dailyNote) } : {}),
     ...(doris ? { doris: timed('Doris', doris) } : {}),
     // A daily report for each airline, in the channels chosen on the settings page (or the one built into the program).
@@ -471,6 +478,14 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     wanted: (panel) => serviceChannels(store, panel).size > 0,
     post: (panel, text) => postServiceNotice(store, client, log, panel, text),
     remove: (post) => removeServiceNotice(client, post),
+    slot,
+    logger: log,
+  });
+  fleetUpdate = new FleetUpdate({
+    store,
+    fleet: profits ? (panel) => profits.fleetCondition(panel) : null,
+    post: (channelId, messageId, message) => notifier?.postOrEditEmbed(channelId, messageId, message) ?? Promise.resolve(null),
+    remove: (channelId, messageId) => notifier?.removeEmbed(channelId, messageId) ?? Promise.resolve(),
     slot,
     logger: log,
   });
@@ -648,6 +663,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
 
   const roleConsole = new RoleConsole({ store, menus, guild: async (id) => client.guilds.fetch(id).catch(() => null), now: appNow });
   const opsConsole = new OpsConsole({ store, guild: async (id) => client.guilds.fetch(id).catch(() => null), builtIn, managers: managerChannels, problem: channelProblem, changed: (panelId) => operations?.changed(panelId) });
+  const fleetConsole = new FleetConsole({ store, guild: async (id) => client.guilds.fetch(id).catch(() => null), problem: channelProblem, changed: (panelId) => fleetUpdate?.changed(panelId) });
   const diagnostics = new DiagnosticsConsole({
     store,
     roles: roleConsole,
@@ -671,6 +687,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     settings: new AirlineSettings({ store, profits, fshub: fshub !== null, now: appNow }),
     roles: roleConsole,
     operations: opsConsole,
+    fleetUpdate: fleetConsole,
     diagnostics,
     setup: new SetupConsole({
       ctx,

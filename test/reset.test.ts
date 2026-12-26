@@ -49,6 +49,7 @@ describe('Reset everything', () => {
       setup: null as unknown as BotHandle['setup'],
       roles: null as unknown as BotHandle['roles'],
       operations: null as unknown as BotHandle['operations'],
+      fleetUpdate: null as unknown as BotHandle['fleetUpdate'],
       diagnostics: null as unknown as BotHandle['diagnostics'],
       stop: async () => {
         store.close();

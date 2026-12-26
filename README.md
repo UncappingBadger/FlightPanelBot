@@ -443,7 +443,7 @@ The **Who can do what** section of the settings page lets the people you choose 
   (add or move; delete; change how the panel looks; choose who can reserve), **Pilots** (correct a FsHub ID; the FsHub connection; live tracking; late departure
   warnings; daily reminders) and **Server boards** (market prices; airport weather; hubs). Adding a panel, correcting a FsHub ID and the three boards apply to the whole server.
   A panel that a role adds joins that role's airlines.
-- **Only the host, on the settings page:** all sign-ins and tokens, **Reset everything**, who can do what, what the [Operations Update](#the-operations-update) shows and where, [Send diagnostics](#send-diagnostics), updates, restart and logs.
+- **Only the host, on the settings page:** all sign-ins and tokens, **Reset everything**, who can do what, what the [Operations Update](#the-operations-update) shows and where, the [Fleet Update](#fleet-update), [Send diagnostics](#send-diagnostics), updates, restart and logs.
 - **A role's channel** has to be one the role can see and the bot can post in. The page warns if the role cannot see it. Typing (an account number, an ID) happens in a small
   Discord pop-up, whose button Discord labels **Submit**; you then check the change and press **Apply**.
 - **Those channels tidy themselves.** What the bot posts there is one of two kinds. The task menu is neither and stays.
@@ -1261,7 +1261,7 @@ what each service does to them in the aircraft's logbook; the wear figures have 
 - **Which aircraft:** the ones the airline owns and the ones it leases in. One it has leased out to another airline is left out.
 - **What it costs:** two plain `GET` requests (the list of owned aircraft, and of leased ones) for each airline somebody is set up to tell, once an hour, with the FsHub token that Aeroconomy accepts. Nothing is written to Aeroconomy.
   A flight that takes an aircraft past a limit is noticed at the next hourly look, so up to an hour after it lands.
-- **Not covered:** a systems failure, an engine replacement and an aircraft in the middle of being serviced are not announced; and a limit a manager would like different (say 80% for wear) is not something the settings page changes.
+- **Not covered here:** an engine replacement is not announced, and a limit a manager would like different (say 80% for wear) is not something the settings page changes. A systems failure, and an aircraft actually locked for maintenance (as opposed to merely coming due for it), are shown instead by the separate [Fleet Update](#fleet-update).
 
 ### Whose flight a landing was
 
@@ -1753,6 +1753,22 @@ Where something cannot be read (Aeroconomy is down, or will not show it to the a
 - **Who can answer:** the server owner, admins, and roles ticked for **Cancel flight** on that airline. Anyone else is refused. Only the first answer counts.
 - **The bot then changes its own Operations Update** (every report that shows the aircraft and is still there) to say what they chose: the aircraft with where it is and whether it needs ferrying (or no action required), followed by **Confirmed by management**, or **Management confirmed no aircraft was used**. If they choose an aircraft that is listed already, the flight is added to that aircraft's entry, so one aircraft is never listed twice. Where the aircraft is taken to be is where Aeroconomy showed it when the update was posted. The question is changed to say it was answered, and is deleted a day later. Nobody is named in the update.
 - A question that could not be sent is tried again every half hour for up to three days. What the bot needs to change an update is kept for 14 days, so an answer after that is refused. If somebody has deleted the update, the answer is kept and there is nothing to change.
+
+### Fleet Update
+
+Once an hour (in the hourly slot, alongside *Aircraft that need servicing*) the bot looks at the airline's aircraft on Aeroconomy for the **Fleet Update**, but only touches the message — editing the *same message* in place, never posting afresh — when what it would say has actually changed since the last time: a 100-hour-check lock starting or lifting, an aircraft becoming (or no longer being) unflyable, or a systems failure appearing or clearing. An hour with no such change leaves the channel untouched. It is a plain message from the bot, with no buttons, and it pings nobody.
+
+**You choose the channel, and what it shows.** On the settings page, **Reports > Fleet Update**, for each airline: a channel (nothing is posted until one is chosen), and which of these boxes are ticked:
+
+- **Aircraft under maintenance.** Aeroconomy's `maintenance` figure, true while an aircraft is **locked for its 100-hour check** (the game's own lockout) — separate from, and sooner than, the *Aircraft that need servicing* warning above, which only predicts a check is coming due. Where Aeroconomy gives a time the lock lifts, the aircraft's line names it; otherwise it is just listed as locked.
+- **Aircraft that cannot be flown.** Aeroconomy's `is_flyable`, false for an aircraft nobody may currently fly, for whatever reason.
+- **Aircraft with a systems failure.** Aeroconomy's `systems_failure`.
+
+A box that is ticked and matches nothing says **None.** rather than being left out, so the report always shows the state of all three at a glance. With every box unticked, or no channel chosen, nothing is posted (and a message already up is taken down). The bot needs **View Channel**, **Send Messages** and **Embed Links** in the channel, the same as the Operations Update.
+
+**What it costs:** two more plain `GET` requests (the same two as *Aircraft that need servicing*: the list of owned aircraft, and of leased ones) for each airline a channel is chosen for, once an hour. Where that airline also has *Aircraft that need servicing* set up, the fleet is read a second time for this: the cost is doubled between the two, not shared.
+
+**Not confirmed:** this program has never actually seen an aircraft locked for maintenance, so the shape of the time Aeroconomy gives for when a lock lifts is a best guess, read leniently; the **locked / not locked** state itself does not depend on that guess.
 
 ### Send diagnostics
 

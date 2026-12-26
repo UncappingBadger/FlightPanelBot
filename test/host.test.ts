@@ -366,6 +366,8 @@ class FakeBot implements BotHandle {
   roles = null as unknown as BotHandle['roles'];
   /** The Operations Update console; a test that uses it sets its own. */
   operations = null as unknown as BotHandle['operations'];
+  /** The Fleet Update console; a test that uses it sets its own. */
+  fleetUpdate = null as unknown as BotHandle['fleetUpdate'];
   /** The "Send diagnostics" console; a test that uses it sets its own. */
   diagnostics = null as unknown as BotHandle['diagnostics'];
   constructor(
@@ -840,6 +842,47 @@ describe('the local setup page', () => {
         assert.equal((await send(good)).status, 200);
         assert.deepEqual(saves, [good]);
         for (const bad of [{ ...good, mainChannelId: 'news' }, { ...good, managersChannelId: 5 }, { ...good, places: ['main'] }, { ...good, places: undefined }, { ...good, panel: 'x' }]) {
+          assert.equal((await send(bad)).status, 400, JSON.stringify(bad));
+        }
+        assert.equal(saves.length, 1);
+      } finally {
+        await second.close();
+        await running.stop();
+      }
+    });
+  });
+
+  describe('the Fleet Update section', () => {
+    it('is on the page, under Reports', async () => {
+      const html = await (await fetch(url('/'))).text();
+      assert.match(html, /id="s-fleetupdate"/);
+      assert.match(html, /item\('fleetupdate', 'Fleet Update'\)/);
+    });
+
+    it('says the bot is not running until it is', async () => {
+      const res = await fetch(url('/api/fleetupdate?panel=1'));
+      assert.equal(res.status, 409);
+    });
+
+    it('hands the choices to the bot, and refuses ones that are not a channel or a list', async () => {
+      const saves: unknown[] = [];
+      const bot = new FakeBot();
+      bot.fleetUpdate = {
+        view: async (panel: number) => ({ airline: 'Test Air', panel }),
+        save: async (req: unknown) => (saves.push(req), { view: { airline: 'Test Air' }, warnings: [] }),
+      } as unknown as BotHandle['fleetUpdate'];
+      const running = new Supervisor({ paths, log: silentLogger, version: '1', onState: () => {}, startBot: async () => bot });
+      saveSettings(paths, { discordToken: TOKEN, checkForUpdates: true, logLevel: 'info', fshubAccessToken: '' });
+      await running.start();
+      const second = await startWebServer({ supervisor: running, updates, paths, log: silentLogger, version: '1', key: KEY, tail: () => [], onQuit: () => {}, fetchFn: fakeFetch });
+      const at = (path: string) => `http://127.0.0.1:${second.port}${path}${path.includes('?') ? '&' : '?'}k=${KEY}`;
+      const send = (body: unknown) => fetch(at('/api/fleetupdate/save'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      try {
+        assert.deepEqual(await (await fetch(at('/api/fleetupdate?panel=7'))).json(), { airline: 'Test Air', panel: 7 });
+        const good = { panel: 7, channelId: '700000000000000001', shown: ['maintenance'] };
+        assert.equal((await send(good)).status, 200);
+        assert.deepEqual(saves, [good]);
+        for (const bad of [{ ...good, channelId: 'news' }, { ...good, shown: 'maintenance' }, { ...good, shown: undefined }, { ...good, panel: 'x' }]) {
           assert.equal((await send(bad)).status, 400, JSON.stringify(bad));
         }
         assert.equal(saves.length, 1);

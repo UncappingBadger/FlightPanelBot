@@ -46,7 +46,7 @@ export function serviceLevel(a: AeroAircraft, kind: ServiceKind): number | null 
 const one = (n: number): string => (Math.round(n * 10) / 10).toFixed(1);
 
 /** The tail number (or, with none, the serial) and the type, as a notice names an aircraft. */
-function nameOf(a: AeroAircraft): string {
+export function nameOf(a: AeroAircraft): string {
   const tail = a.registration?.trim() || `aircraft ${a.serial}`;
   return `**${tail}**${a.type ? ` (${a.type})` : ''}`;
 }
