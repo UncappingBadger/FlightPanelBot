@@ -37,6 +37,8 @@ export interface SourceJob {
   legs: SourceLeg[];
   /** Required airframe, e.g. "A20N" or "Boeing 737-800". */
   aircraft: string | null;
+  /** The exact aircraft the source names for this job (a schedule sheet's Tail Number column), when it has one. */
+  tailNumber?: string | null;
   /** Epoch ms (UTC) from which the job can be flown, if it has a start. */
   availableFrom: number | null;
   /** Epoch ms (UTC) by which the flight must be completed. */

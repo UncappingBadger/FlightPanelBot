@@ -36,6 +36,7 @@ const job = (over: Partial<Job> = {}): Job => ({
   sourceKey: 'k',
   title: null,
   aircraft: null,
+  tailNumber: null,
   availableFrom: T0 + 2 * HOUR,
   deadline: T0 + 6 * HOUR,
   pay: null,

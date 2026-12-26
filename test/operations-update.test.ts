@@ -730,6 +730,19 @@ describe('asking management which aircraft a cancelled flight was for', () => {
     assert.equal(loadPostRecord(h.store, post().id)?.unasked.length, 0, 'both questions went, so none is left to send');
   });
 
+  it("does not ask about a flight whose sheet row names the exact aircraft by tail number, even though its type alone could not say", async () => {
+    // 'd' (EGCC-EGLL) gets an explicit tail: N200, a real A320, though it sits at EGBB, nowhere near EGCC.
+    h.jobs.sync(h.panel.id, schedule([], true).map((j) => (j.key === 'd' ? { ...j, tailNumber: 'N200' } : j)));
+    assert.equal(await service().run(), 1);
+    const entries = entriesOf(post());
+    assert.equal(entries.length, 2);
+    assert.ok(entries.some((e) => e.includes('N200') && !e.includes("I can't tell")), entries.join(' | '));
+    assert.equal(entries.some((e) => e === asked(codeOf('c'))), true, entries.join(' | '));
+    // Only 'c' still needs management's help; 'd' was told apart by its own tail number.
+    assert.equal(questions().length, 1);
+    assert.ok(String(questions()[0]!.payload.content).includes(`**${codeOf('c')}**`));
+  });
+
   it('asks nobody, and does not say it has, when there is nowhere to ask', async () => {
     for (const access of h.store.listAllRoleAccess()) h.store.deleteRoleAccess(access.id);
     assert.equal(canAskManagers(h.store, h.panel), false);

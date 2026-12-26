@@ -17,6 +17,8 @@ export interface AdviceFlight {
   code: string;
   /** The type of aircraft the schedule asks for, as written there (`B738`), or null when it says none. */
   aircraft: string | null;
+  /** The exact aircraft the schedule names for this flight (a Tail Number column), when it has one and says so. */
+  tail?: string | null;
   /** Where it departs from (its first leg), in upper case. */
   dep: string;
   /** Where it ends (its last leg), in upper case. Missing from what an older version of the bot wrote down about a post. */
@@ -151,26 +153,32 @@ export function adviseFerries(cancelled: readonly AdviceFlight[], needs: readonl
   for (const run of runsOf(cancelled)) {
     const [flight, ...later] = run;
     const about: About = { flight, ...(later.length > 0 ? { rest: later } : {}) };
-    if (!flight.aircraft) {
-      out.push({ kind: 'no-aircraft', ...about, why: 'no-type' });
-      continue;
+    // The schedule's own Tail Number column, when it gives one and the fleet still has that aircraft, names it exactly: no need to guess by type and position.
+    const tail = (flight.tail ?? '').trim();
+    let aircraft = tail ? pool.find((a) => !used.has(a.serial) && a.registration !== null && a.registration.trim().toUpperCase() === tail.toUpperCase()) : undefined;
+    let others: string[] = [];
+    if (!aircraft) {
+      if (!flight.aircraft) {
+        out.push({ kind: 'no-aircraft', ...about, why: 'no-type' });
+        continue;
+      }
+      // The aircraft of that type waiting where the flights would have started (or, failing that, where a later one of them leaves from).
+      let here: AdviceSource[] = [];
+      for (const leg of run) {
+        here = pool
+          .filter((a) => !used.has(a.serial) && a.airport === leg.dep && fitsType(flight.aircraft, a))
+          .sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
+        if (here.length > 0) break;
+      }
+      aircraft = here[0];
+      others = here.slice(1).map(nameOf);
     }
-    // The aircraft of that type waiting where the flights would have started (or, failing that, where a later one of them leaves from).
-    let here: AdviceSource[] = [];
-    for (const leg of run) {
-      here = pool
-        .filter((a) => !used.has(a.serial) && a.airport === leg.dep && fitsType(flight.aircraft, a))
-        .sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
-      if (here.length > 0) break;
-    }
-    const aircraft = here[0];
     if (!aircraft) {
       out.push({ kind: 'no-aircraft', ...about, why: 'none-there' });
       continue;
     }
     used.add(aircraft.serial);
     const named = describe(aircraft);
-    const others = here.slice(1).map(nameOf);
     const next = nextNeeded(aircraft, soonest, pool, wanted);
     if (!next) {
       out.push({ kind: 'no-later-flight', ...about, aircraft: named, others });

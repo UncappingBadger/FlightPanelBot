@@ -216,6 +216,7 @@ export class JobService {
             sourceKey: sj.key,
             title: sj.title,
             aircraft: sj.aircraft,
+            tailNumber: sj.tailNumber ?? null,
             availableFrom: sj.availableFrom,
             deadline: sj.deadline,
             pay: sj.pay,
@@ -248,6 +249,7 @@ export class JobService {
           renamed ||
           existing.title !== sj.title ||
           existing.aircraft !== sj.aircraft ||
+          existing.tailNumber !== (sj.tailNumber ?? null) ||
           existing.availableFrom !== sj.availableFrom ||
           existing.deadline !== sj.deadline ||
           existing.pay !== sj.pay ||
@@ -262,6 +264,7 @@ export class JobService {
           const what: string[] = [];
           if (renamed) what.push(`code ${knownAs(existing)}->${this.store.getJob(existing.id)?.code}`);
           if (existing.aircraft !== sj.aircraft) what.push(`aircraft ${existing.aircraft}->${sj.aircraft}`);
+          if (existing.tailNumber !== (sj.tailNumber ?? null)) what.push(`tail ${existing.tailNumber}->${sj.tailNumber}`);
           if (existing.availableFrom !== sj.availableFrom) what.push('window start');
           if (existing.deadline !== sj.deadline) what.push('window end/deadline');
           if (existing.notes !== sj.notes) what.push(`notes ${existing.notes}->${sj.notes}`);
@@ -272,6 +275,7 @@ export class JobService {
         this.store.updateJob(existing.id, {
           title: sj.title,
           aircraft: sj.aircraft,
+          tailNumber: sj.tailNumber ?? null,
           availableFrom: sj.availableFrom,
           deadline: sj.deadline,
           pay: sj.pay,

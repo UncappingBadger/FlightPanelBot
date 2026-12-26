@@ -19,7 +19,16 @@ const plane = (serial: number, registration: string | null, type: string | null,
   ...over,
 });
 
-const flight = (code: string, aircraft: string | null, dep: string, arr: string, opens: number | null = at(22, 12), closes: number | null = at(23, 5, 59, 59)): AdviceFlight => ({ code, aircraft, dep, arr, route: `${dep} → ${arr}`, opens, closes });
+const flight = (code: string, aircraft: string | null, dep: string, arr: string, opens: number | null = at(22, 12), closes: number | null = at(23, 5, 59, 59), tail: string | null = null): AdviceFlight => ({
+  code,
+  aircraft,
+  dep,
+  arr,
+  route: `${dep} → ${arr}`,
+  opens,
+  closes,
+  ...(tail !== null ? { tail } : {}),
+});
 
 const FLEET = [
   plane(1, 'N100', 'B738', 'EGLL'),
@@ -98,6 +107,40 @@ describe('the advice for an aircraft a cancelled flight left idle', () => {
     const out = adviseFerries([flight('TST-003', 'B738', 'EGLL', 'EGKK')], [], FLEET, null);
     assert.equal(out[0]!.kind, 'no-later-flight');
     assert.equal((out[0] as { aircraft: { name: string } }).aircraft.name, 'N100');
+  });
+
+  it("names the schedule's own tail number exactly, instead of guessing by type and position, when the sheet gives one", () => {
+    // N101 is a B738 at EGLL (not EGPH): without a tail the flight would find nothing at its departure airport.
+    const [a] = adviseFerries([flight('TST-003', 'B738', 'EGPH', 'EGLL', undefined, undefined, 'N101')], [], FLEET, 111);
+    assert.ok(a && 'aircraft' in a);
+    assert.deepEqual((a as { aircraft: { name: string } }).aircraft, { name: 'N101', type: 'B738', at: 'EGLL', serial: 2 });
+  });
+
+  it('is told apart by its tail number even when the schedule names no type for the flight', () => {
+    const [a] = adviseFerries([flight('TST-004', null, 'EGPH', 'EGLL', undefined, undefined, 'N101')], [], FLEET, 111);
+    assert.ok(a && a.kind !== 'no-aircraft');
+    assert.equal((a as { aircraft: { name: string } }).aircraft.name, 'N101');
+  });
+
+  it("falls back to type and position when the sheet's tail number is not one of the fleet's (a typo, or the aircraft is gone)", () => {
+    const [a] = adviseFerries([flight('TST-003', 'B738', 'EGLL', 'EGKK', undefined, undefined, 'N999')], [flight('TST-014', 'B738', 'EGPH', 'EGCC')], FLEET, 111);
+    assert.ok(a && a.kind === 'ferry');
+    assert.equal(a.aircraft.name, 'N100');
+    assert.deepEqual(a.others, ['N101']);
+  });
+
+  it('still cannot tell, when the tail is not in the fleet and the schedule gives no type either', () => {
+    const [a] = adviseFerries([flight('TST-005', null, 'EGLL', 'EGKK', undefined, undefined, 'N999')], [], FLEET, 111);
+    assert.deepEqual(a, { kind: 'no-aircraft', flight: flight('TST-005', null, 'EGLL', 'EGKK', undefined, undefined, 'N999'), why: 'no-type' });
+  });
+
+  it('will not name an aircraft by tail twice: a second flight naming the same tail is told apart some other way', () => {
+    // Flights that neither chain nor share a type pairing, so each is its own run: a dispatcher's mistaken double-assignment of one tail, not one aircraft's two legs.
+    const cancelled = [flight('TST-003', 'B738', 'EGPH', 'EGCC', at(22, 6), at(22, 11, 59, 59), 'N101'), flight('TST-004', 'B738', 'EGLL', 'EGKK', at(22, 12), at(22, 17, 59, 59), 'N101')];
+    const out = adviseFerries(cancelled, [], FLEET, 111);
+    assert.equal((out[0] as { aircraft: { name: string } }).aircraft.name, 'N101');
+    // The second flight's own tail is already taken, so it falls back to type and position: N100, the other B738 at EGLL.
+    assert.equal((out[1] as { aircraft: { name: string } }).aircraft.name, 'N100');
   });
 });
 

@@ -764,6 +764,7 @@ export class OperationsUpdate {
         return {
           code: job.code,
           aircraft: job.aircraft,
+          tail: job.tailNumber,
           dep: (legs[0]?.dep ?? '').toUpperCase(),
           ...(last ? { arr: last.arr.toUpperCase() } : {}),
           route: routeText(legs),

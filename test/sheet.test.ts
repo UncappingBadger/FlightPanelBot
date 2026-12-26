@@ -195,6 +195,22 @@ describe('reading a schedule tab', () => {
     assert.deepEqual([r.jobs[0]!.aircraft, r.jobs[0]!.legs[0]!.heldBy, r.jobs[0]!.availableFrom], ['B738', 'Sam', at(12, '0800')]);
   });
 
+  it('has no tail number for a sheet without a Tail Number column', () => {
+    assert.equal(byRoute(jobs, 'EGLL-EGCC')!.tailNumber, null);
+  });
+
+  it('reads an optional Tail Number column when the sheet has one, and leaves it null where the cell is blank', () => {
+    const csv = [
+      'Aircraft,Tail Number,Pilot,Date,Route,Landing Window UTC',
+      'B738,G-WOLF,Sam,11/12/2026,EGLL-EGKK,0800-1000z',
+      'B738,,Sam,11/12/2026,EGLL-EGPH,0800-1000z',
+    ].join('\n');
+    const r = parseSheetCsv(csv, T0);
+    assert.equal(r.jobs.length, 2);
+    assert.equal(byRoute(r.jobs, 'EGLL-EGKK')!.tailNumber, 'G-WOLF');
+    assert.equal(byRoute(r.jobs, 'EGLL-EGPH')!.tailNumber, null);
+  });
+
   it('finds the header even when a title sits above it, and keeps row numbers true', () => {
     const csv = ['Our schedule,,,', '', HEADER, 'ABC,11/13/2026,0600-2359z,,,,A320,FALSE,FALSE,,,,'].join('\n');
     const r = parseSheetCsv(csv, T0);
@@ -476,6 +492,19 @@ describe('refreshing from a linked sheet', () => {
     await assert.rejects(d.refresher.refresh(panel), /Anyone with the link/);
     assert.deepEqual(h.jobs.open(panel.id).map((v) => v.job.code), before);
     assert.match(h.store.getPanel(panel.id)!.lastRefreshError!, /Anyone with the link/);
+  });
+
+  it("carries a flight's tail number from an optional Tail Number column into its stored job, and updates it on a later refresh", async () => {
+    const panel = h.store.getPanel(h.panel.id)!;
+    const header = `${HEADER},Tail Number`;
+    body = () => ({ type: 'text/csv', body: [header, `${ROWS.open},G-WOLF`].join('\n') });
+    await d.refresher.refresh(panel);
+    const open = h.jobs.open(panel.id).find((v) => v.job.sourceKey === 'EGLL-EGCC@2026-11-12')!;
+    assert.equal(open.job.tailNumber, 'G-WOLF');
+
+    body = () => ({ type: 'text/csv', body: [header, `${ROWS.open},G-FOXY`].join('\n') });
+    await d.refresher.refresh(h.store.getPanel(panel.id)!);
+    assert.equal(h.jobs.open(panel.id).find((v) => v.job.sourceKey === 'EGLL-EGCC@2026-11-12')!.job.tailNumber, 'G-FOXY');
   });
 
   it('keeps IDs and reservations across refreshes, and a pilot signing up in the sheet shows up', async () => {

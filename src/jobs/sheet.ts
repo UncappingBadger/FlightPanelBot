@@ -309,6 +309,8 @@ function parseScheduleRows(rows: string[][], header: { index: number; names: str
   const iPilot = at((n) => n === 'pilot');
   const iBackup = at((n) => n === 'backuppilot');
   const iAircraft = at((n) => n === 'aircraft' || n === 'aircrafttype');
+  // Optional: the exact aircraft for the flight (a registration, e.g. "G-WOLF"), when the sheet has a Tail Number column. Not every airline has one yet.
+  const iTail = at((n) => n === 'tailnumber' || n === 'tail' || n === 'tailno' || n === 'registration' || n === 'reg' || n === 'regno' || n === 'regnumber');
   const iDone = at((n) => n.startsWith('flightcompleted') || n === 'completed');
   const iProfit = at((n) => PROFIT_COLUMNS.includes(n));
   const iPay = at((n) => PAY_COLUMNS.includes(n));
@@ -404,6 +406,7 @@ function parseScheduleRows(rows: string[][], header: { index: number; names: str
       title: null,
       legs: legs.map((l) => ({ ...l, heldBy })),
       aircraft: str(cell(iAircraft), 40),
+      tailNumber: iTail >= 0 ? str(cell(iTail), 20) : null,
       availableFrom,
       deadline,
       pay: null,

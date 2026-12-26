@@ -939,6 +939,11 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE jobs ADD COLUMN divert_via TEXT;
   `,
+  // v55: the exact aircraft a schedule sheet names for a flight, when it has an optional Tail Number column (services/ferryAdvice.ts): read instead of guessed by
+  // type and position when ferry advice has to say which aircraft a cancelled flight was for.
+  `
+  ALTER TABLE jobs ADD COLUMN tail_number TEXT;
+  `,
 ];
 
 export function openDatabase(path: string): DatabaseSync {

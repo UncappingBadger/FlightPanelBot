@@ -316,6 +316,8 @@ export interface Job {
   title: string | null;
   /** Required airframe. */
   aircraft: string | null;
+  /** The exact aircraft the airline's sheet names for this flight (a Tail Number column), when it has one; null otherwise. */
+  tailNumber: string | null;
   availableFrom: number | null;
   /** When the flight must be completed by. */
   deadline: number | null;
@@ -444,6 +446,7 @@ export interface NewJob {
   sourceKey: string;
   title: string | null;
   aircraft: string | null;
+  tailNumber?: string | null;
   availableFrom: number | null;
   deadline: number | null;
   pay: string | null;
@@ -721,6 +724,7 @@ const toJob = (r: Row): Job => ({
   sourceKey: s(r.source_key),
   title: sn(r.title),
   aircraft: sn(r.aircraft),
+  tailNumber: sn(r.tail_number),
   availableFrom: nn(r.available_from),
   deadline: nn(r.deadline),
   pay: sn(r.pay),
@@ -1065,13 +1069,14 @@ export class Store {
 
   insertJob(j: NewJob): Job {
     const { lastId } = this.run(
-      `INSERT INTO jobs(panel_id, code, source_key, title, aircraft, available_from, deadline, pay, notes, distance_nm, status, first_seen, last_seen, completed_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO jobs(panel_id, code, source_key, title, aircraft, tail_number, available_from, deadline, pay, notes, distance_nm, status, first_seen, last_seen, completed_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       j.panelId,
       j.code,
       j.sourceKey,
       j.title,
       j.aircraft,
+      j.tailNumber ?? null,
       j.availableFrom,
       j.deadline,
       j.pay,
@@ -1102,7 +1107,7 @@ export class Store {
 
   updateJob(
     id: number,
-    patch: Partial<Pick<Job, 'title' | 'aircraft' | 'availableFrom' | 'deadline' | 'pay' | 'notes' | 'distanceNm' | 'status' | 'lastSeen' | 'remindedAt' | 'completedAt' | 'completedBy' | 'completedVia' | 'divertVia'>>,
+    patch: Partial<Pick<Job, 'title' | 'aircraft' | 'tailNumber' | 'availableFrom' | 'deadline' | 'pay' | 'notes' | 'distanceNm' | 'status' | 'lastSeen' | 'remindedAt' | 'completedAt' | 'completedBy' | 'completedVia' | 'divertVia'>>,
   ): void {
     const cols: Array<[string, SQLInputValue | undefined]> = [
       ['reminded_at', patch.remindedAt],
@@ -1112,6 +1117,7 @@ export class Store {
       ['divert_via', patch.divertVia],
       ['title', patch.title],
       ['aircraft', patch.aircraft],
+      ['tail_number', patch.tailNumber],
       ['available_from', patch.availableFrom],
       ['deadline', patch.deadline],
       ['pay', patch.pay],
