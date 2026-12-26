@@ -4,10 +4,14 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import type { Logger } from '../util/log.js';
 import type { RoleConsole } from '../discord/roleConsole.js';
+import type { OpsConsole } from '../discord/opsConsole.js';
+import type { DiagnosticsConsole } from '../discord/diagnosticsConsole.js';
 import { setupTabs, tabPhrase, type SetupConsole } from '../discord/setupConsole.js';
 import { SettingsError, type AirlineSettings, type LimitsChange, type SafetyPatch } from '../services/airlineSettings.js';
 import { fshubTokenProblem, normalizeFsHubToken } from '../fshub/client.js';
+import type { Gate } from './access.js';
 import { checkDiscordToken, checkFsHubToken } from './accounts.js';
+import { renderLockPage } from './lockPage.js';
 import type { HostPaths } from './paths.js';
 import { renderPage } from './page.js';
 import { deleteEverything, markReset } from './reset.js';
@@ -42,6 +46,8 @@ export interface WebOptions {
   fetchFn?: typeof fetch;
   /** The Twitch application ID built into this app (a fork may have none). Replaceable in tests. */
   builtInTwitchClientId?: string;
+  /** The password gate of a protected build. While it is shut, the password screen is all that is served. */
+  gate?: Gate;
 }
 
 export interface WebServer {
@@ -162,6 +168,35 @@ export async function startWebServer(opts: WebOptions): Promise<WebServer> {
     if (!roles) throw new HttpError(409, 'The bot is not running, so there is nothing to set up yet. Once it is online (it needs the Discord token), the servers appear here.');
     return roles;
   };
+  /** The "Operations Update" console of the running bot. */
+  const opsOf = (): OpsConsole => {
+    const ops = opts.supervisor.operations();
+    if (!ops) throw new HttpError(409, 'The bot is not running, so there is nothing to set up yet. Once it is online (it needs the Discord token), the servers appear here.');
+    return ops;
+  };
+  /** The "Send diagnostics" console of the running bot. */
+  const diagnosticsOf = (): DiagnosticsConsole => {
+    const d = opts.supervisor.diagnostics();
+    if (!d) throw new HttpError(409, 'The bot is not running, so there is nothing to send yet. Once it is online (it needs the Discord token), this works.');
+    return d;
+  };
+  /** The lines of the log timestamped within the last 24 hours, oldest first. `tail` keeps a bounded number of recent lines in memory, so this is
+   *  "as much of the last day as is still kept", not a guaranteed full day on a very busy install. */
+  const dayOfLog = (): string => {
+    const cutoff = Date.now() - 24 * 60 * 60_000;
+    return opts.tail(5000)
+      .filter((line) => {
+        const at = Date.parse(line.slice(0, 24));
+        return !Number.isNaN(at) && at >= cutoff;
+      })
+      .join('\n');
+  };
+  /** A channel chosen on the page, or null for the default choice. */
+  const channelChoice = (raw: unknown): string | null => {
+    if (raw === null) return null;
+    if (typeof raw !== 'string' || !/^\d{15,22}$/.test(raw)) throw new HttpError(400, 'Choose a channel.');
+    return raw;
+  };
   const guildOf = (raw: unknown): string => {
     if (typeof raw !== 'string' || !/^\d{15,22}$/.test(raw)) throw new HttpError(400, 'Choose a server.');
     return raw;
@@ -190,6 +225,14 @@ export async function startWebServer(opts: WebOptions): Promise<WebServer> {
     const url = new URL(req.url ?? '/', `http://${host}`);
     const given = url.searchParams.get('k') ?? String(req.headers['x-fpb-key'] ?? '');
     if (!safeEqual(given, opts.key)) throw new HttpError(403, 'Open the setup page from the Flight Panel Bot tray icon.');
+
+    // Until the password is in, there is nothing to read and nothing to change: only the screen that asks for it, and quitting.
+    const locked = opts.gate?.locked === true;
+    const passwordFirst = () => new HttpError(403, 'Enter the password first.');
+    if (locked && req.method === 'GET') {
+      if (url.pathname === '/') return send(res, 200, renderLockPage(), 'text/html; charset=utf-8');
+      throw passwordFirst();
+    }
 
     if (req.method === 'GET' && url.pathname === '/') return send(res, 200, renderPage(opts.version), 'text/html; charset=utf-8');
     if (req.method === 'GET' && url.pathname === '/api/state') return json(res, 200, { ...opts.supervisor.state(), update: opts.updates.status(), ...(opts.backups ? { backup: opts.backups.status() } : {}) });
@@ -222,6 +265,7 @@ export async function startWebServer(opts: WebOptions): Promise<WebServer> {
       const guild = guildOf(url.searchParams.get('guild'));
       return json(res, 200, await asHttp(() => rolesOf().view(guild)));
     }
+    if (req.method === 'GET' && url.pathname === '/api/operations') return json(res, 200, await asHttp(() => opsOf().view(panelOf(url.searchParams.get('panel')))));
     if (req.method === 'GET' && url.pathname === '/api/airlines') return json(res, 200, { airlines: settingsOf().airlines() });
     if (req.method === 'GET' && url.pathname === '/api/airline/safety') return json(res, 200, await asHttp(async () => settingsOf().safety(panelOf(url.searchParams.get('panel')))));
     if (req.method === 'GET' && url.pathname === '/api/airline/fleet') {
@@ -235,6 +279,7 @@ export async function startWebServer(opts: WebOptions): Promise<WebServer> {
     // A page on another site can't send JSON with our header, so this also blocks cross-site requests.
     const origin = req.headers.origin;
     if (origin !== undefined && origin !== `http://${host}`) throw new HttpError(403, 'Not allowed.');
+    if (locked && url.pathname !== '/api/unlock' && url.pathname !== '/api/quit') throw passwordFirst();
     const body = await readJson(req, url.pathname === '/api/setup/run' ? MAX_RUN_BODY_BYTES : MAX_BODY_BYTES);
 
     if (resetting && url.pathname !== '/api/quit') throw new HttpError(409, 'Everything is being reset. Wait a moment.');
@@ -245,6 +290,17 @@ export async function startWebServer(opts: WebOptions): Promise<WebServer> {
     };
 
     switch (url.pathname) {
+      // The password screen's one question.
+      case '/api/unlock': {
+        if (!opts.gate) throw new HttpError(404, 'Not found.');
+        const password = typeof body.password === 'string' ? body.password.trim() : '';
+        if (!(await opts.gate.enter(password))) {
+          opts.log.info('A wrong password was entered on the setup page');
+          throw new HttpError(403, 'That password is not right.');
+        }
+        return json(res, 200, { ok: true });
+      }
+
       // Stop the bot and delete everything it has saved on this computer. There is no way back.
       case '/api/reset': {
         if (body.confirm !== RESET_CONFIRMATION) throw new HttpError(400, 'Nothing was reset: the confirmation is missing. Use the Reset everything button.');
@@ -528,6 +584,25 @@ export async function startWebServer(opts: WebOptions): Promise<WebServer> {
         await asHttp(() => rolesOf().remove(guild, id));
         opts.log.info('Settings page: a role was removed from who can do what');
         return json(res, 200, { ok: true });
+      }
+
+      // What the Operations Update shows and where, for one airline.
+      case '/api/operations/save': {
+        const places = body.places;
+        if (!places || typeof places !== 'object' || Array.isArray(places)) throw new HttpError(400, 'Say where each part goes.');
+        const panel = panelOf(body.panel);
+        const request = { panel, mainChannelId: channelChoice(body.mainChannelId), managersChannelId: channelChoice(body.managersChannelId), places: places as Record<string, unknown> };
+        const saved = await asHttp(() => opsOf().save(request));
+        opts.log.info(`Settings page: the Operations Update of ${saved.view.airline} was changed`);
+        return json(res, 200, saved);
+      }
+
+      case '/api/diagnostics/send': {
+        if (body.confirm !== true) throw new HttpError(400, 'Nothing was sent: the confirmation is missing. Use the Send diagnostics button.');
+        const guild = guildOf(body.guild);
+        const result = await asHttp(() => diagnosticsOf().send(guild, dayOfLog()));
+        opts.log.info(`Settings page: diagnostics ${result.ok ? 'sent' : `not sent (${result.message})`}`);
+        return json(res, 200, result);
       }
 
       case '/api/restart':

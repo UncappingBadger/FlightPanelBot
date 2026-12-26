@@ -1,4 +1,4 @@
-import { EmbedBuilder, PermissionFlagsBits, type Client } from 'discord.js';
+import { AttachmentBuilder, EmbedBuilder, PermissionFlagsBits, type Client } from 'discord.js';
 import { dbg } from '../util/debugBuild.js';
 import type { Logger } from '../util/log.js';
 import type { JobEvent, JobEvents, ReleasedNotice } from '../services/events.js';
@@ -227,6 +227,18 @@ export class Notifier {
       return true;
     } catch (e) {
       this.log.debug(`Could not send ${discordId} a private message`, e);
+      return false;
+    }
+  }
+
+  /** Send a person a private message with one file attached. True if it went out, false if they could not be reached. */
+  async dmFile(discordId: string, content: string, file: { name: string; data: Buffer }): Promise<boolean> {
+    try {
+      const user = await this.client.users.fetch(discordId);
+      await user.send({ content: truncate(content, 1990), files: [new AttachmentBuilder(file.data, { name: file.name })], allowedMentions: noPings });
+      return true;
+    } catch (e) {
+      this.log.debug(`Could not send ${discordId} a private message with a file`, e);
       return false;
     }
   }

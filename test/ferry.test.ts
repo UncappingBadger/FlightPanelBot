@@ -244,6 +244,10 @@ describe('logging a ferry and having it approved', () => {
   it('offers the aircraft of the type that are at the departure airport, of the very type first', async () => {
     w.fleet = [aircraft(1, 'G-AAAA', 'A320', 'EGLL'), aircraft(2, 'G-DDDD', 'A320', 'EGLL'), aircraft(3, 'G-NEO', 'A20N', 'EGLL')];
     assert.deepEqual((await w.service.aircraftAt(panelOf(w), 'A320', 'EGLL'))!.here.map((a) => a.tail), ['G-AAAA', 'G-DDDD']);
+    // An A20N will do where there is no A320, but a B738 is never offered for a B38M, nor counted as one the airline has.
+    w.fleet = [aircraft(3, 'G-NEO', 'A20N', 'EGLL'), aircraft(13, 'G-CCCC', 'B738', 'EGLL')];
+    assert.deepEqual((await w.service.aircraftAt(panelOf(w), 'A320', 'EGLL'))!.here.map((a) => a.tail), ['G-NEO']);
+    assert.deepEqual(await w.service.aircraftAt(panelOf(w), 'B38M', 'EGLL'), { inFleet: false, here: [] });
     assert.deepEqual(await w.service.aircraftAt(panelOf(w), 'A320', 'LSZH'), { inFleet: true, here: [] });
     assert.equal((await w.service.aircraftAt(panelOf(w), 'C172', 'EGLL'))!.inFleet, false);
   });

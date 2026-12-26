@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { arch, release } from 'node:os';
 import { DEBUG_BUILD } from '../util/debugBuild.js';
+import { ACCESS_LOCK, Gate, keepLine, readPassword } from './access.js';
 import { DailyBackups } from './backups.js';
 import { createFileLogger } from './fileLogger.js';
 import { DEFAULT_PORT, appHome, hostPaths } from './paths.js';
@@ -18,6 +19,9 @@ import { startWebServer } from './web.js';
  * icon can show what is happening and open the setup page.
  */
 async function main(): Promise<void> {
+  // A protected build: the password the launcher kept from last time, which it writes here first thing (empty if it has none).
+  const remembered = ACCESS_LOCK ? await readPassword(process.stdin) : '';
+
   const paths = hostPaths(appHome());
   mkdirSync(paths.home, { recursive: true });
   const version = process.env.FPB_VERSION ?? 'dev';
@@ -82,12 +86,26 @@ async function main(): Promise<void> {
     void supervisor.stop().finally(() => process.exit(0));
   };
 
-  const web = await startWebServer({ supervisor, updates, backups, paths, log, version, key, port: Number(process.env.FPB_PORT) || DEFAULT_PORT, tail: logger.tail, clearLog: logger.clear, onQuit: () => quit('asked to quit') });
+  const parent = Number(process.env.FPB_PARENT_PID) || 0;
+
+  // Nothing runs until the password is in: not the bot, not the update check, not the backups. The setup page shows only the screen that asks for it.
+  const begin = () => {
+    updates.start();
+    backups.start();
+    return supervisor.start();
+  };
+  const gate = new Gate(ACCESS_LOCK, (password) => {
+    // Only one typed on the page is handed to the launcher to keep. One it sent itself is not: after "Reset everything" that would save it again.
+    // (Without a launcher there is nobody to keep it, and it is not printed.)
+    if (parent > 0 && password !== remembered) process.stdout.write(keepLine(password));
+    void begin();
+  });
+
+  const web = await startWebServer({ supervisor, updates, backups, paths, log, version, key, gate, port: Number(process.env.FPB_PORT) || DEFAULT_PORT, tail: logger.tail, clearLog: logger.clear, onQuit: () => quit('asked to quit') });
   port = web.port;
   log.info(`Setup page on port ${port}`);
 
   // If the tray launcher disappears (it crashed, or was killed), don't be left running unseen.
-  const parent = Number(process.env.FPB_PARENT_PID) || 0;
   if (parent > 0) {
     setInterval(() => {
       try {
@@ -106,9 +124,11 @@ async function main(): Promise<void> {
     process.exit(1);
   });
 
-  updates.start();
-  backups.start();
-  await supervisor.start();
+  if (!gate.locked) await begin();
+  else if (!(await gate.enter(remembered))) {
+    log.info('Waiting for the password to be entered on the setup page');
+    supervisor.waitForPassword();
+  }
 }
 
 main().catch((e) => {

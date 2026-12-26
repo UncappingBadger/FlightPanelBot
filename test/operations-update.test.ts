@@ -11,6 +11,7 @@ import { cancelRecord, cleanReason, CANCEL_REASONS, MAX_REASON_LENGTH, pruneCanc
 import {
   composeOperationsUpdate,
   flightDays,
+  hasContent,
   longDay,
   money,
   OperationsUpdate,
@@ -21,6 +22,7 @@ import {
   type OperationsReport,
 } from '../src/services/operationsUpdate.js';
 import { silentLogger } from '../src/util/log.js';
+import { DEFAULT_PLACES, destinationsFor, partsIn, savedOpsSettings, saveOpsSettings, type OpsPlaces } from '../src/services/operationsSettings.js';
 import { askManagers, canAskManagers, opsHandler } from '../src/discord/opsReferral.js';
 import { listPostRecords, loadPostRecord, prunePostRecords, RECORD_KEPT_MS } from '../src/services/operationsReferral.js';
 import { fakeComponent, FakeUser, makeDiscordHarness, messageText, type DiscordHarness, type FakeMessage } from './discord-helpers.js';
@@ -28,6 +30,11 @@ import { GUILD, HOUR, T0, makeHarness, sj, type Harness } from './helpers.js';
 
 const MIN = 60_000;
 const CH = '700000000000000999';
+/** The managers' channel, where a test gives them one. */
+const MGR = '700000000000000998';
+const OTHER_CH = '700000000000000997';
+/** The built-in channel, in the airline's server. */
+const builtIn = () => ({ channelId: CH, guildId: GUILD });
 /** A time on a day of December 2026, UTC. */
 const at = (day: number, hour = 0, minute = 0, second = 0): number => Date.UTC(2026, 11, day, hour, minute, second);
 
@@ -90,8 +97,8 @@ function make(over: Partial<OperationsOptions> = {}) {
   const sent: Sent[] = [];
   const service = new OperationsUpdate({
     store: h.store,
-    channelId: CH,
-    reachable: () => true,
+    builtIn,
+    managers: () => [],
     panels: () => [h.panel],
     fleet: async () => FLEET,
     performance: async () => reading(93.14),
@@ -163,20 +170,57 @@ describe('what the update says', () => {
     assert.equal(h.store.listKvStartingWith(`cancel.${h.panel.id}.`).length, 0);
   });
 
-  it('breaks the profit down by aircraft, counting only what landed in the period, best first', async () => {
+  it('sends the managers the profit of each aircraft, counting only what landed in the period, best first, and has it removed a day later', async () => {
     stageDay21();
     h.clock.now = at(22, 7, 30);
-    const { service, sent } = make();
-    await service.run();
-    assert.equal(field(sent[0]!.message, 'Profit by aircraft'), '**N100** (B738) · 1 flight · $1,200\n**N200** (A320) · 1 flight · -$300');
+    const notices: string[] = [];
+    const { service, sent } = make({ managers: () => [MGR], notice: (channelId, messageId) => void notices.push(`${channelId}/${messageId}`) });
+    assert.equal(await service.run(), 1);
+    assert.deepEqual(sent.map((x) => x.channelId), [CH, MGR]);
+    const m = sent[1]!.message;
+    assert.equal(m.title, 'Operations Update (managers)');
+    assert.equal(m.description, '**Test Air** · flights of Monday 21 December 2026');
+    assert.deepEqual(m.fields, [{ name: 'Profit by aircraft', value: '**N100** (B738) · 1 flight · $1,200\n**N200** (A320) · 1 flight · -$300' }]);
+    assert.equal(m.footer, 'Flights that landed 21 Dec 06:00 to 22 Dec 06:00 UTC · removed after 24 hours');
+    assert.deepEqual(notices, [`${MGR}/post-2`], 'only the managers’ report is taken down');
+    // The post everybody reads gives the airline's total only, and stays.
+    assert.doesNotMatch(JSON.stringify(sent[0]!.message), /by aircraft|N100|N200|24 hours/);
+  });
+
+  it('sends the managers nothing when the update did not go, and does not send the update again when theirs fails', async () => {
+    stageDay21();
+    h.clock.now = at(22, 7, 30);
+    const tried: string[] = [];
+    const refused = make({ managers: () => [MGR], post: async (channelId) => (tried.push(channelId), null) });
+    assert.equal(await refused.service.run(), 0);
+    assert.deepEqual(tried, [CH]);
+    tried.length = 0;
+    const half = make({
+      managers: () => [MGR],
+      post: async (channelId) => {
+        tried.push(channelId);
+        if (channelId === MGR) throw new Error('no');
+        return { id: 'post-main' };
+      },
+    });
+    assert.equal(await half.service.run(), 1);
+    h.clock.now += 60 * MIN;
+    assert.equal(await half.service.run(), 0);
+    assert.deepEqual(tried, [CH, MGR]);
   });
 
   it('says so when no aircraft flew, and when the profit could not be read it does not make one up', () => {
     const base: OperationsReport = { airline: 'Test Air', day: '2026-12-21', periodStart: at(21, 6), periodEnd: at(22, 6), completed: 0, profit: { total: 0, aircraft: [] }, profitProblem: null, cancelled: [], performance: null, performanceProblem: 'x', ferries: null, ferriesProblem: null, };
-    assert.equal(field(composeOperationsUpdate(base), 'Profit by aircraft'), 'No aircraft flew in this period.');
+    const theirs = partsIn(DEFAULT_PLACES, 'managers');
+    // (A long list runs on into further fields.)
+    const byAircraft = (r: OperationsReport) => composeOperationsUpdate(r, theirs, 'managers').fields.map((f) => f.value).join('\n');
+    assert.equal(byAircraft(base), 'No aircraft flew in this period.');
+    const big = byAircraft({ ...base, profit: { total: 0, aircraft: Array.from({ length: 60 }, (_, i) => ({ name: `N${i}${'X'.repeat(60)}`, type: 'B738', flights: 1, profit: 1 })) } });
+    assert.ok(composeOperationsUpdate({ ...base, profit: { total: 0, aircraft: Array.from({ length: 60 }, (_, i) => ({ name: `N${i}${'X'.repeat(60)}`, type: 'B738', flights: 1, profit: 1 })) } }, theirs, 'managers').fields.every((f) => f.value.length <= 1024));
+    assert.match(big, /…and \d+ more/);
+    assert.equal(byAircraft({ ...base, profit: null, profitProblem: 'Aeroconomy could not be reached just now' }), 'Not available (Aeroconomy could not be reached just now).');
     const unread = composeOperationsUpdate({ ...base, profit: null, profitProblem: 'Aeroconomy could not be reached just now' });
     assert.match(unread.description, /\*\*Airline profit:\*\* not available \(Aeroconomy could not be reached just now\)/);
-    assert.equal(unread.fields.find((f) => f.name === 'Profit by aircraft'), undefined);
   });
 
   it('shows the customer service rating with its trend, and the government subsidy', async () => {
@@ -326,12 +370,12 @@ describe('when the update is posted', () => {
     h.jobs.sync(h.panel.id, schedule([sj('f', 'EGLL-EGPH', { availableFrom: at(22, 6), deadline: at(22, 23, 59, 59), completed: true })], true));
     h.clock.now = at(23, 1);
     const logbook = [{ aircraft: plane(1, 'N100', 'B738'), flights: [logged(1, at(21, 10), 1200.25), logged(2, at(22, 6, 30), 999), logged(3, at(22, 5, 59, 59), 50)] }];
-    const second = make({ fleet: async () => logbook });
+    const second = make({ fleet: async () => logbook, managers: () => [MGR] });
     assert.equal(await second.service.run(), 1);
     const m = second.sent[0]!.message;
     assert.equal(m.footer, 'Flights that landed 22 Dec 06:00 to 23 Dec 00:00 UTC');
     // 21 Dec 10:00 and 22 Dec 05:59:59 belong to the first period; only the 06:30 landing is in this one.
-    assert.equal(field(m, 'Profit by aircraft'), '**N100** (B738) · 1 flight · $999');
+    assert.equal(field(second.sent[1]!.message, 'Profit by aircraft'), '**N100** (B738) · 1 flight · $999');
     assert.equal(sent.length, 1);
   });
 
@@ -366,7 +410,7 @@ describe('when the update is posted', () => {
   it('posts nothing when the bot cannot see the channel, and for a day with no flights', async () => {
     stageDay21();
     h.clock.now = at(22, 7, 30);
-    const blind = make({ reachable: () => false });
+    const blind = make({ builtIn: () => null });
     assert.equal(await blind.service.run(), 0);
     assert.equal(h.store.getKv(`ops.cut.${h.panel.id}`), null);
     const empty = make({ panels: () => [] });
@@ -451,16 +495,16 @@ describe('when the update is posted', () => {
     h.clock.now = at(22, 7, 30);
     const fleet = async () => [
       { aircraft: plane(3, 'N200', 'A320', 'EGKK'), flights: [] },
-      { aircraft: plane(4, 'N201', 'A20N', 'EGCC'), flights: [] },
+      { aircraft: plane(4, 'N201', 'A320', 'EGCC'), flights: [] },
     ];
     const { service, sent } = make({ fleet });
     assert.equal(await service.run(), 1);
     // Each aircraft is its own short entry with a blank line between them.
     const entries = field(sent[0]!.message, 'Aircraft from cancelled flights').split('\n\n');
-    // The aircraft at the airport of the flight the sheet cancelled (an A20N flies an A320 job) must be ferried to where the next flight leaves from: its tail number and type are in a red block.
+    // The aircraft at the airport of the flight the sheet cancelled must be ferried to where the next flight leaves from: its tail number and type are in a red block.
     assert.equal(
       entries[0],
-      `\`\`\`diff\n- N201 (A20N)\n\`\`\`\n🛫 For ${codeOf('d')}, now at EGCC.\nNext needed at EGPH: ${codeOf('f')} (EGPH → EGCC), landing window 22 Dec 12:00 to 23 Dec 06:00 UTC.\n**Needs ferrying EGCC → EGPH.**`,
+      `\`\`\`diff\n- N201 (A320)\n\`\`\`\n🛫 For ${codeOf('d')}, now at EGCC.\nNext needed at EGPH: ${codeOf('f')} (EGPH → EGCC), landing window 22 Dec 12:00 to 23 Dec 06:00 UTC.\n**Needs ferrying EGCC → EGPH.**`,
     );
     // That flight is spoken for, so nothing is left to ferry the second aircraft for: it says no action is required.
     assert.equal(entries[1], `**N200** (A320) - no action required\n✅ For ${codeOf('c')}, now at EGKK.\nNo open flight needs one of its type after this.`);
@@ -591,7 +635,7 @@ describe('posting the update', () => {
     const sends: any[] = [];
     return { sends, chan: { isSendable: () => true, send: async (payload: unknown) => (sends.push(payload), { id: `discord-${sends.length}` }) } };
   }
-  const message: OperationsMessage = { title: 'Operations Update', description: 'x'.repeat(5000), fields: [{ name: 'Profit by aircraft', value: 'y'.repeat(3000) }], footer: 'Flights that landed 21 Dec 06:00 to 22 Dec 06:00 UTC' };
+  const message: OperationsMessage = { title: 'Operations Update', description: 'x'.repeat(5000), fields: [{ name: 'Cancelled flights and why', value: 'y'.repeat(3000) }], footer: 'Flights that landed 21 Dec 06:00 to 22 Dec 06:00 UTC' };
 
   it('is one new message holding one card: nothing to press and nothing pinged, and its ID is given back', async () => {
     const { sends, chan } = channel();
@@ -626,8 +670,8 @@ describe('asking management which aircraft a cancelled flight was for', () => {
   const ROLE = '555000000000000001';
   const MANAGERS = '700000000000000021';
   const MANAGER_ID = '333333333333333333';
-  /** No A320 is at EGKK or EGCC, so the aircraft of the two cancelled flights cannot be told; one A320 is at EGBB and an A20N (which flies A320 flights) at EGPH. */
-  const PLANES = [plane(3, 'N200', 'A320', 'EGBB'), plane(4, 'N201', 'A20N', 'EGPH')];
+  /** No A320 is at EGKK or EGCC, so the aircraft of the two cancelled flights cannot be told; one A320 is at EGBB and another at EGPH (the A20N there is a different aircraft). */
+  const PLANES = [plane(3, 'N200', 'A320', 'EGBB'), plane(4, 'N201', 'A320', 'EGPH'), plane(5, 'N202', 'A20N', 'EGPH')];
   const fleet = async () => PLANES.map((aircraft) => ({ aircraft, flights: [] }));
 
   let d: DiscordHarness;
@@ -644,8 +688,8 @@ describe('asking management which aircraft a cancelled flight was for', () => {
   const service = (over: Partial<OperationsOptions> = {}) =>
     new OperationsUpdate({
       store: h.store,
-      channelId: CH,
-      reachable: () => true,
+      builtIn,
+      managers: () => [],
       panels: () => [h.panel],
       fleet,
       performance: async () => reading(93.14),
@@ -680,7 +724,7 @@ describe('asking management which aircraft a cancelled flight was for', () => {
     assert.ok(String(first.payload.content).startsWith(`<@&${ROLE}>\n**${codeOf('d')}** (EGCC → EGLL, A320) was cancelled. I can't tell`), String(first.payload.content));
     assert.ok(String(questions()[1]!.payload.content).includes(`**${codeOf('c')}** (EGKK → EGLL, A320) was cancelled (Not enough staffing). I can't tell`));
     assert.match(String(first.payload.content), /I can't tell which aircraft it was for, so I need a decision from management: which aircraft was it\?/);
-    assert.deepEqual(menuOf(first).options.map((o) => o.label), ['N200 (A320) - at EGBB', 'N201 (A20N) - at EGPH', 'No aircraft was used']);
+    assert.deepEqual(menuOf(first).options.map((o) => o.label), ['N200 (A320) - at EGBB', 'N201 (A320) - at EGPH', 'No aircraft was used']);
     assert.deepEqual(menuOf(first).options.map((o) => o.value), ['3', '4', 'none']);
     assert.deepEqual(first.payload.allowedMentions, { parse: [], roles: [ROLE] });
     assert.equal(loadPostRecord(h.store, post().id)?.unasked.length, 0, 'both questions went, so none is left to send');
@@ -748,7 +792,7 @@ describe('asking management which aircraft a cancelled flight was for', () => {
     assert.deepEqual(calls.edits[0].components, [], 'the question no longer offers a choice');
     // The second answer cannot be given the flight the first aircraft is already wanted for.
     await choose(forC!, '4');
-    assert.deepEqual(entriesOf(post()).slice(1), [`**N201** (A20N) - no action required\n✅ For ${codeOf('c')}, now at EGPH.\nNo open flight needs one of its type after this.\nConfirmed by management.`]);
+    assert.deepEqual(entriesOf(post()).slice(1), [`**N201** (A320) - no action required\n✅ For ${codeOf('c')}, now at EGPH.\nNo open flight needs one of its type after this.\nConfirmed by management.`]);
     assert.equal(post().edits.length, 2);
   });
 
@@ -805,6 +849,34 @@ describe('asking management which aircraft a cancelled flight was for', () => {
     const calls = await choose(questions()[0]!, '3');
     assert.match(String(calls.edits[0].content), /\(The Operations Update post has been deleted, so there was nothing to change\.\)$/);
     assert.equal(loadPostRecord(h.store, post().id)?.report.ferries?.[0]?.kind, 'ferry');
+  });
+
+  it('changes both reports where both show the aircraft, each keeping its own parts, and still the one left when the managers’ one has gone', async () => {
+    saveOpsSettings(h.store, h.panel.id, { mainChannelId: null, managersChannelId: MGR, places: { ...DEFAULT_PLACES, ferries: 'both' } });
+    await service().run();
+    const theirs = (): FakeMessage => d.client.channel(MGR).sent[0]!;
+    const cardOf = (m: FakeMessage) => (m.payload.embeds[0] as { toJSON(): { title: string; fields: Array<{ name: string }> } }).toJSON();
+    await choose(questions()[0]!, '3');
+    for (const m of [post(), theirs()]) {
+      assert.match(entriesOf(m).join('\n'), /Confirmed by management/);
+      assert.equal(m.edits.length, 1);
+    }
+    assert.equal(cardOf(post()).title, 'Operations Update');
+    assert.equal(cardOf(theirs()).title, 'Operations Update (managers)');
+    assert.deepEqual(cardOf(theirs()).fields.map((f) => f.name), ['Aircraft from cancelled flights', 'Profit by aircraft']);
+    assert.ok(!cardOf(post()).fields.some((f) => f.name === 'Profit by aircraft'));
+
+    d.client.channel(MGR).deleteMessage(theirs().id);
+    const calls = await choose(questions()[1]!, '4');
+    assert.match(String(calls.edits[0].content), /The Operations Update now says so\.$/);
+    assert.equal(post().edits.length, 2);
+  });
+
+  it('asks nothing when the aircraft of cancelled flights are not shown', async () => {
+    saveOpsSettings(h.store, h.panel.id, { mainChannelId: null, managersChannelId: null, places: { ...DEFAULT_PLACES, ferries: 'off' } });
+    await service().run();
+    assert.equal(questions().length, 0);
+    assert.equal(listPostRecords(h.store).length, 0);
   });
 
   it('keeps both answers when two questions of one update are answered at the same moment', async () => {
@@ -1019,14 +1091,19 @@ describe('saying why nothing was posted', () => {
     assert.equal(await service.run(), 1);
   });
 
-  it('warns when no airline has a panel in the channel’s server, and says nothing at all without the channel', async () => {
+  it('says once that an airline has nowhere for its update to go, and warns of nothing', async () => {
+    stageDay21();
     h.clock.now = at(22, 7, 0);
     const l = log();
-    await make({ panels: () => [], logger: l.logger }).service.run();
-    assert.match(l.warnings.join(' '), /no airline has a panel in the server its channel is in/);
-    const quiet = log();
-    await make({ reachable: () => false, problem: () => 'never asked', logger: quiet.logger }).service.run();
-    assert.deepEqual(quiet.warnings, []);
+    const said: string[] = [];
+    const { service, sent } = make({ builtIn: () => ({ channelId: CH, guildId: 'another-server' }), problem: () => 'never asked', logger: { ...l.logger, info: (m: string) => void said.push(m) } });
+    await service.run();
+    h.clock.now += 60 * MIN;
+    await service.run();
+    assert.equal(sent.length, 0);
+    assert.equal(said.length, 1);
+    assert.match(said[0]!, /No Operations Update is posted for Test Air: no channel is chosen/);
+    assert.deepEqual(l.warnings, []);
   });
 
   it('says what it is waiting for, and that Discord did not take a post', async () => {
@@ -1088,5 +1165,103 @@ describe('saying why nothing was posted', () => {
     assert.equal(await service.run(), 2);
     assert.equal(reads, 2, 'the second update read the logbooks again: the first read was older than it');
     assert.match(sent[1]!.message.description, /\*\*Airline profit:\*\* \$500/);
+  });
+});
+
+/* ------------------------------------------------------------------ choosing what goes where */
+
+describe('what the settings page chose', () => {
+  const places = (over: Partial<OpsPlaces>): OpsPlaces => ({ ...DEFAULT_PLACES, ...over });
+  const names = (m: OperationsMessage) => m.fields.map((f) => f.name);
+
+  it('is remembered for each airline; what cannot be read counts as not chosen, and a part it does not know as the default', () => {
+    assert.equal(savedOpsSettings(h.store, h.panel.id), null);
+    const chosen = { mainChannelId: OTHER_CH, managersChannelId: null, places: places({ profit: 'managers', subsidy: 'off' }) };
+    saveOpsSettings(h.store, h.panel.id, chosen);
+    assert.deepEqual(savedOpsSettings(h.store, h.panel.id), chosen);
+    assert.equal(savedOpsSettings(h.store, h.panel.id + 1), null);
+    h.store.setKv(`ops.settings.${h.panel.id}`, '{"places":{"profit":"both","completed":"everywhere"}}');
+    assert.deepEqual(savedOpsSettings(h.store, h.panel.id), { mainChannelId: null, managersChannelId: null, places: places({ profit: 'both' }) });
+    h.store.setKv(`ops.settings.${h.panel.id}`, 'not json');
+    assert.equal(savedOpsSettings(h.store, h.panel.id), null);
+  });
+
+  it('gives each report its channel: the chosen one, else the built-in one or the roles’; and nothing where there is nowhere to post', () => {
+    const auto = () => [MGR];
+    assert.equal(destinationsFor(null, null, auto), null, 'nothing chosen, in a server without the built-in channel');
+    assert.deepEqual(destinationsFor(null, CH, auto), { mainChannel: CH, managerChannels: [MGR], parts: { main: partsIn(DEFAULT_PLACES, 'main'), managers: new Set(['byAircraft']) } });
+    const chosen = { mainChannelId: OTHER_CH, managersChannelId: CH, places: places({}) };
+    assert.deepEqual(destinationsFor(chosen, null, auto)?.mainChannel, OTHER_CH);
+    assert.deepEqual(destinationsFor(chosen, null, auto)?.managerChannels, [CH]);
+    const off = Object.fromEntries(Object.keys(DEFAULT_PLACES).map((k) => [k, 'off'])) as OpsPlaces;
+    assert.equal(destinationsFor({ ...chosen, places: off }, CH, auto), null);
+    assert.equal(destinationsFor({ mainChannelId: null, managersChannelId: null, places: places({}) }, null, () => []), null);
+  });
+
+  it('puts each part in the main report, the managers’ one, both, or neither', async () => {
+    stageDay21();
+    h.clock.now = at(22, 7, 30);
+    saveOpsSettings(h.store, h.panel.id, {
+      mainChannelId: OTHER_CH,
+      managersChannelId: MGR,
+      places: places({ profit: 'managers', completed: 'both', cancelled: 'main', ferries: 'off', byAircraft: 'both', service: 'managers', subsidy: 'off' }),
+    });
+    const notices: string[] = [];
+    const { service, sent } = make({ managers: () => ['not asked'], notice: (channelId) => void notices.push(channelId) });
+    assert.equal(await service.run(), 1);
+    assert.deepEqual(sent.map((x) => x.channelId), [OTHER_CH, MGR]);
+    const [main, managers] = sent.map((x) => x.message) as [OperationsMessage, OperationsMessage];
+    assert.doesNotMatch(main.description, /profit/);
+    assert.match(main.description, /\*\*Flights completed:\*\* 2\n\*\*Flights cancelled:\*\* 2$/);
+    assert.deepEqual(names(main), ['Cancelled flights and why', 'Profit by aircraft']);
+    assert.match(managers.description, /\*\*Airline profit:\*\* \$900\n\*\*Flights completed:\*\* 2$/);
+    assert.deepEqual(names(managers), ['Profit by aircraft', 'Customer service']);
+    assert.deepEqual(notices, [MGR]);
+  });
+
+  it('reads nothing that is not shown, so a part that is off never holds the update up', async () => {
+    stageDay21();
+    h.clock.now = at(22, 7, 30);
+    const off = Object.fromEntries(Object.keys(DEFAULT_PLACES).map((k) => [k, 'off'])) as OpsPlaces;
+    saveOpsSettings(h.store, h.panel.id, { mainChannelId: null, managersChannelId: null, places: { ...off, cancelled: 'main' } });
+    const never = async (): Promise<never> => {
+      throw new AeroconomyError('not to be asked', 500);
+    };
+    const asked: unknown[] = [];
+    const { service, sent } = make({ fleet: never, performance: never, canRefer: () => true, refer: async (_panel, q) => (asked.push(q), true) });
+    assert.equal(await service.run(), 1);
+    assert.deepEqual(names(sent[0]!.message), ['Cancelled flights and why']);
+    assert.equal(sent[0]!.message.description, '**Test Air** · flights of Monday 21 December 2026\n\n**Flights cancelled:** 2');
+    assert.equal(asked.length, 0);
+  });
+
+  it('posts no empty report, and is done with a day that has nothing for either', async () => {
+    h.clock.now = at(20, 23);
+    h.jobs.sync(h.panel.id, [sj('a', 'EGLL-EGKK', { availableFrom: at(21, 6), deadline: at(21, 23, 59, 59), completed: true })]);
+    h.clock.now = at(22, 7, 30);
+    const off = Object.fromEntries(Object.keys(DEFAULT_PLACES).map((k) => [k, 'off'])) as OpsPlaces;
+    // Only the aircraft of cancelled flights, and nothing was cancelled.
+    saveOpsSettings(h.store, h.panel.id, { mainChannelId: null, managersChannelId: null, places: { ...off, ferries: 'main' } });
+    const { service, sent } = make();
+    assert.equal(await service.run(), 0);
+    assert.equal(sent.length, 0);
+    assert.equal(h.store.getKv(`ops.cut.${h.panel.id}`), String(at(21, 23, 59, 59)));
+    assert.equal(hasContent(composeOperationsUpdate({ airline: 'Test Air', day: '2026-12-21', periodStart: at(21), periodEnd: at(22), completed: 0, profit: null, profitProblem: 'x', cancelled: [], performance: null, performanceProblem: 'x', ferries: null, ferriesProblem: null }, new Set(['ferries']))), false);
+  });
+
+  it('tries again when the managers’ report is the only one and does not go', async () => {
+    stageDay21();
+    h.clock.now = at(22, 7, 30);
+    const theirs = Object.fromEntries(Object.keys(DEFAULT_PLACES).map((k) => [k, 'managers'])) as OpsPlaces;
+    saveOpsSettings(h.store, h.panel.id, { mainChannelId: null, managersChannelId: MGR, places: theirs });
+    let works = false;
+    const went: string[] = [];
+    const { service } = make({ post: async (channelId) => (works ? (went.push(channelId), { id: 'post-1' }) : null) });
+    assert.equal(await service.run(), 0);
+    assert.equal(h.store.getKv(`ops.cut.${h.panel.id}`), null);
+    works = true;
+    h.clock.now = at(22, 8, 1);
+    assert.equal(await service.run(), 1);
+    assert.deepEqual(went, [MGR]);
   });
 });

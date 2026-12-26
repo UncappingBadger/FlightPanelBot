@@ -3,6 +3,7 @@
 //   npm run build:host                     bundles the bot, copies this machine's Node.js, compiles the launcher, zips the folder
 //   npm run build:host -- --node <node.exe> use a different Node.js binary (it must be signed, as the official downloads are)
 //   npm run build:host -- --out <folder>    write the result somewhere other than release/ (the old one may be running)
+//   npm run build:host -- --no-password     a program that asks for no password (without this a normal build needs "password" in build-local.json, or FPB_PASSWORD)
 //   npm run build:host -- --debug           a DIAGNOSTIC build for chasing a problem on someone else's machine: writes release-debug/FlightPanelBot-DEBUG-<version>.zip,
 //                                           which logs everything to its own bot-debug.log. Not part of the release cycle; never published.
 //   npm run build:host -- --test            a TEST build: a diagnostic build whose clock runs fast (default 288 times: a day in five minutes, an hour in twelve and a half
@@ -21,6 +22,7 @@ import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync,
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { crc32, deflateSync } from 'node:zlib';
+import { makeLock } from './access-lock.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -89,9 +91,54 @@ function readDorisChannel() {
 }
 const dorisChannel = readDorisChannel();
 
+// The account the settings page's "Send diagnostics" button DMs a problem report to: FPB_DIAGNOSTICS_USER in the environment, else "diagnosticsUser"
+// in build-local.json. As above, never in the repository; a build given none has no such button.
+function readDiagnosticsUser() {
+  if (debug) return '';
+  let raw = process.env.FPB_DIAGNOSTICS_USER ?? '';
+  if (!raw) {
+    try {
+      raw = String(JSON.parse(readFileSync(join(root, 'build-local.json'), 'utf8')).diagnosticsUser ?? '');
+    } catch {
+      raw = '';
+    }
+  }
+  raw = raw.trim();
+  if (raw && !/^\d{15,21}$/.test(raw)) throw new Error('The diagnostics account (FPB_DIAGNOSTICS_USER or build-local.json "diagnosticsUser") must be a Discord user ID: 15 to 21 digits.');
+  return raw;
+}
+const diagnosticsUser = readDiagnosticsUser();
+
+// The password the program asks for before it will run: FPB_PASSWORD in the environment, else build-local.json (git-ignored), which holds either "password"
+// or, so that the password is written down nowhere, "passwordLock" (the salted hash makeLock makes of it). Only a hash ever goes into the program. A normal
+// build is refused without one, so that a release can't go out unprotected by accident; --no-password says it is meant. A test build, whose data is made up,
+// has none.
+function readLock() {
+  const given = (process.env.FPB_PASSWORD ?? '').trim();
+  if (given) return makeLock(given);
+  let local;
+  try {
+    local = JSON.parse(readFileSync(join(root, 'build-local.json'), 'utf8'));
+  } catch {
+    local = {};
+  }
+  const password = String(local.password ?? '').trim();
+  const made = String(local.passwordLock ?? '').trim();
+  if (password && made) throw new Error('build-local.json has both "password" and "passwordLock". Remove the one you do not mean.');
+  if (made && !/^scrypt\$\d+\$[A-Za-z0-9+/]+=*\$[A-Za-z0-9+/]+=*$/.test(made)) throw new Error('"passwordLock" in build-local.json is not a hash made by scripts/access-lock.mjs.');
+  return made || (password ? makeLock(password) : '');
+}
+const unprotected = test || args.includes('--no-password');
+const lock = unprotected ? '' : readLock();
+if (!lock && !unprotected && !debug) {
+  throw new Error('No password to build in. Put "password": "..." in build-local.json (or set FPB_PASSWORD), or pass --no-password to build a program that anyone can run.');
+}
+
 step('Bundling the bot into one file');
 console.log(`  once-a-day note: ${noteUser ? 'a person is built in (the ID is not shown)' : 'nobody built in'}`);
 console.log(`  Doris: ${dorisChannel ? 'a channel is built in (the ID is not shown)' : 'no channel built in'}`);
+console.log(`  send diagnostics: ${diagnosticsUser ? 'a person is built in (the ID is not shown)' : 'nobody built in, so the button is off'}`);
+console.log(`  password: ${lock ? 'the program asks for one before it runs' : 'none, so anyone can run this program'}`);
 await build({
   entryPoints: [join(root, 'src/host/main.ts')],
   outfile: join(work, 'bot.mjs'),
@@ -108,7 +155,14 @@ await build({
   // src/util/builtInNote.ts reads the second: the person the once-a-day note goes to unless settings.json says otherwise.
   // src/util/clock.ts reads __FPB_FAST__: how many times faster than real time the bot's clock runs (1 in every build but a test build; the test-only
   // code in src/testbuild is in every bundle but never used unless it is more than 1).
-  define: { __FPB_DEBUG__: String(debug), __FPB_FAST__: String(test ? scale : 1), __FPB_NOTE_USER__: JSON.stringify(noteUser), __FPB_DORIS_CHANNEL__: JSON.stringify(dorisChannel) },
+  define: {
+    __FPB_DEBUG__: String(debug),
+    __FPB_FAST__: String(test ? scale : 1),
+    __FPB_NOTE_USER__: JSON.stringify(noteUser),
+    __FPB_DORIS_CHANNEL__: JSON.stringify(dorisChannel),
+    __FPB_DIAGNOSTICS_USER__: JSON.stringify(diagnosticsUser),
+    __FPB_ACCESS__: JSON.stringify(lock),
+  },
   logLevel: 'warning',
 });
 const botMjs = readFileSync(join(work, 'bot.mjs'));
@@ -260,7 +314,7 @@ if (manualPdf) {
 
 writeFileSync(
   join(work, 'BuildInfo.cs'),
-  `namespace FlightPanelBot { internal static class BuildInfo { public const string Version = "${version}"; public const string BuildId = "${buildId}"; public const bool Debug = ${debug}; public const bool Test = ${test}; public const string BotSha256 = "${botSha256}"; } }\n`,
+  `namespace FlightPanelBot { internal static class BuildInfo { public const string Version = "${version}"; public const string BuildId = "${buildId}"; public const bool Debug = ${debug}; public const bool Test = ${test}; public const string BotSha256 = "${botSha256}"; public static readonly bool Locked = ${lock !== ''}; } }\n`,
 );
 writeFileSync(
   join(work, 'AssemblyInfo.cs'),
@@ -293,6 +347,7 @@ const compile = spawnSync(
     '/reference:System.Windows.Forms.dll',
     '/reference:System.Drawing.dll',
     '/reference:System.Web.Extensions.dll',
+    '/reference:System.Security.dll',
     `/resource:${join(work, 'tray.png')},tray.png`,
     join(root, 'host', 'launcher', 'Launcher.cs'),
     join(work, 'BuildInfo.cs'),
@@ -427,7 +482,7 @@ Runs your virtual airline's flight panel in your own Discord server, from your o
    C:\\FlightPanelBot. Then double-click FlightPanelBot.exe in the FlightPanelBot folder. Keep it where it is,
    beside its "runtime" and "app" folders; for a shortcut elsewhere, right-click it and choose Send to, Desktop.
    Windows may say it "protected your PC" because the program is not signed: press "More info", then "Run anyway".
-2. A small icon appears near the clock (look under the ^ arrow if you don't see it). Drag it onto the taskbar
+${lock ? '   The first time on a computer, the page that opens asks for a password: get it from whoever gave you the program.\n' : ''}2. A small icon appears near the clock (look under the ^ arrow if you don't see it). Drag it onto the taskbar
    to keep it visible. Your web browser opens the setup page.
 3. Follow the page: create your own Discord bot, paste its token, then press "Add the bot to a server".
    Then set your airline up in the tabs of the same page (right-click the icon, "Open settings") and follow the

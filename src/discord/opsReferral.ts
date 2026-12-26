@@ -7,6 +7,7 @@ import { ActionRowBuilder, MessageFlags, StringSelectMenuBuilder, type Client } 
 import type { Panel, Store } from '../db/store.js';
 import type { FerryAdvice } from '../services/ferryAdvice.js';
 import { answerReferral, loadPostRecord, savePostRecord, type PostRecord, type Referral } from '../services/operationsReferral.js';
+import { OPS_SECTIONS } from '../services/operationsSettings.js';
 import { composeOperationsUpdate } from '../services/operationsUpdate.js';
 import { plainText, truncate } from '../util/format.js';
 import type { Logger } from '../util/log.js';
@@ -29,7 +30,11 @@ export function canAskManagers(store: Store, panel: Panel): boolean {
 
 /** The question as it is put in a channel. */
 export function questionFor(q: Referral): { content: (ping: string) => string; menu: StringSelectMenuBuilder } {
-  const what = `**${plainText(truncate(q.flight.code, 24))}** (${plainText(truncate(q.flight.route, 40))}${q.flight.aircraft ? `, ${plainText(truncate(q.flight.aircraft, 24))}` : ''})`;
+  const flights = [q.flight, ...(q.rest ?? [])];
+  const one = flights.length === 1;
+  const type = q.flight.aircraft ? plainText(truncate(q.flight.aircraft, 24)) : '';
+  const named = flights.slice(0, 4).map((f) => `**${plainText(truncate(f.code, 24))}** (${plainText(truncate(f.route, 40))}${one && type ? `, ${type}` : ''})`);
+  const what = one ? (named[0] as string) : `${named.join(' and ')}${flights.length > named.length ? ` and ${flights.length - named.length} more` : ''}${type ? `, ${type},` : ''}`;
   const why = q.reason ? ` (${plainText(truncate(q.reason, 100))})` : '';
   const menu = new StringSelectMenuBuilder()
     .setCustomId(`opsq:${q.postMessageId}:${q.index}`)
@@ -43,7 +48,7 @@ export function questionFor(q: Referral): { content: (ping: string) => string; m
     ]);
   return {
     menu,
-    content: (ping) => truncate(`${ping ? `${ping}\n` : ''}${what} was cancelled${why}. I can't tell which aircraft it was for, so I need a decision from management: which aircraft was it?\n-# Your answer goes into the airline's Operations Update.`, 1990),
+    content: (ping) => truncate(`${ping ? `${ping}\n` : ''}${what} ${one ? 'was' : 'were'} cancelled${why}. I can't tell which aircraft ${one ? 'it was' : 'they were'} for, so I need a decision from management: which aircraft was it?\n-# Your answer goes into the airline's Operations Update.`, 1990),
   };
 }
 
@@ -68,22 +73,33 @@ export async function askManagers(store: Store, client: { channels: { fetch(id: 
 /** What management's answer comes to, in a few words. */
 function summary(a: FerryAdvice): string {
   if (a.kind === 'not-used') return 'no aircraft was used';
+  if (a.kind === 'joined') return 'added to an aircraft already listed';
   if (a.kind === 'no-aircraft') return 'not answered';
   const plane = `${plainText(a.aircraft.name)}${a.aircraft.type ? ` (${plainText(a.aircraft.type)})` : ''}`;
   return a.kind === 'ferry' ? `${plane} needs ferrying ${plainText(a.aircraft.at)} → ${plainText(a.next.dep)}` : `${plane} needs nothing doing`;
 }
 
-/** Change the Operations Update post to say what the record says. `gone` when the post no longer exists; `failed` for a hiccup worth another try. */
-async function editPost(client: Client, record: PostRecord): Promise<'ok' | 'gone' | 'failed'> {
-  try {
-    const channel = (await client.channels.fetch(record.channelId)) as { messages?: { fetch(id: string): Promise<{ edit(p: unknown): Promise<unknown> }> } } | null;
-    const post = await channel?.messages?.fetch(record.messageId);
-    if (!post) return 'gone';
-    await post.edit({ embeds: [embedOf(composeOperationsUpdate(record.report))], allowedMentions: noPings });
-    return 'ok';
-  } catch (e) {
-    return isUnknownMessage(e) || discordErrorCode(e) === 10003 ? 'gone' : 'failed';
+/**
+ * Change each Operations Update post that shows the aircraft to say what the record says. `gone` when none of them exists any more (the managers' report is taken
+ * down after a day); `failed` for a hiccup worth another try. The main report comes first in the list: once one post says it, a managers' copy that can't be
+ * changed does not stop the answer being recorded.
+ */
+async function editPosts(client: Client, record: PostRecord): Promise<'ok' | 'gone' | 'failed'> {
+  // A record from an older version is of its one post, which showed everything.
+  const posts = record.posts ?? [{ channelId: record.channelId, messageId: record.messageId, view: 'main' as const, parts: OPS_SECTIONS.map((s) => s.id) }];
+  let changed = false;
+  for (const p of posts) {
+    try {
+      const channel = (await client.channels.fetch(p.channelId)) as { messages?: { fetch(id: string): Promise<{ edit(m: unknown): Promise<unknown> }> } } | null;
+      const post = await channel?.messages?.fetch(p.messageId);
+      if (!post) continue;
+      await post.edit({ embeds: [embedOf(composeOperationsUpdate(record.report, new Set(p.parts), p.view))], allowedMentions: noPings });
+      changed = true;
+    } catch (e) {
+      if (!changed && !isUnknownMessage(e) && discordErrorCode(e) !== 10003) return 'failed';
+    }
   }
+  return changed ? 'ok' : 'gone';
 }
 
 /** Posts with an answer being recorded: one at a time, so two answers given at the same moment do not undo each other. */
@@ -112,9 +128,9 @@ export const opsHandler: ComponentHandler = {
       const result = Number.isInteger(index) && (choice === 'none' || Number.isInteger(choice)) ? answerReferral(record, index, choice, panel.fshubAirlineId) : null;
       if (!result) return refuse('This has already been answered, or that choice is out of date. Nothing was changed.');
       await interaction.deferUpdate();
-      const edited = await editPost(interaction.client, result.record);
+      const edited = await editPosts(interaction.client, result.record);
       if (edited === 'failed') {
-        ctx.log.warn(`Could not change the Operations Update of ${panel.airlineName} to say which aircraft ${result.advice.flight.code} was for`);
+        ctx.log.warn(`Could not change the Operations Update of ${panel.airlineName} to say which aircraft ${result.flight.code} was for`);
         await interaction.followUp({ content: "⚠️ I couldn't change the Operations Update just now, so nothing was recorded. Choose again in a moment.", flags: MessageFlags.Ephemeral, allowedMentions: noPings });
         return;
       }
@@ -123,9 +139,9 @@ export const opsHandler: ComponentHandler = {
       savePostRecord(ctx.store, { ...result.record, unasked });
       const user = interaction.user;
       const shown = (interaction.member as { displayName?: string } | null)?.displayName ?? user.globalName ?? user.username;
-      ctx.log.info(`@${user.username} (${user.id}) said which aircraft ${result.advice.flight.code} was for: ${summary(result.advice)}`);
+      ctx.log.info(`@${user.username} (${user.id}) said which aircraft ${result.flight.code} was for: ${summary(result.advice)}`);
       await interaction.editReply({
-        content: `✅ **${plainText(result.advice.flight.code)}**: ${summary(result.advice)}. Answered by ${plainText(shown)}.${edited === 'gone' ? ' (The Operations Update post has been deleted, so there was nothing to change.)' : ' The Operations Update now says so.'}`,
+        content: `✅ **${plainText(result.flight.code)}**: ${summary(result.advice)}. Answered by ${plainText(shown)}.${edited === 'gone' ? ' (The Operations Update post has been deleted, so there was nothing to change.)' : ' The Operations Update now says so.'}`,
         components: [],
         allowedMentions: noPings,
       });

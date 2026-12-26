@@ -21,3 +21,11 @@ export const BUILT_IN_NOTE_USER: string = validNoteUser(typeof __FPB_NOTE_USER__
 declare const __FPB_DORIS_CHANNEL__: string | undefined;
 
 export const BUILT_IN_DORIS_CHANNEL: string = validNoteUser(typeof __FPB_DORIS_CHANNEL__ === 'undefined' ? undefined : __FPB_DORIS_CHANNEL__);
+
+/**
+ * The one account the settings page's "Send diagnostics" button can DM a problem report to. Put in at build time the same way
+ * (`__FPB_DIAGNOSTICS_USER__`), so no person's ID is part of the source. A build given none has no such button: there is nobody to send it to.
+ */
+declare const __FPB_DIAGNOSTICS_USER__: string | undefined;
+
+export const BUILT_IN_DIAGNOSTICS_USER: string = validNoteUser(typeof __FPB_DIAGNOSTICS_USER__ === 'undefined' ? undefined : __FPB_DIAGNOSTICS_USER__);

@@ -25,6 +25,7 @@ export function resettable(paths: HostPaths): string[] {
     ...withHalfWritten(paths.twitchStatus),
     ...withHalfWritten(paths.updateState),
     join(paths.home, '.startup-tip'), // the launcher's "you have been told about Start with Windows"
+    join(paths.home, 'access.dat'), // the program's password, as the launcher keeps it: asked for again at the next start
     paths.logsDir,
   ];
 }

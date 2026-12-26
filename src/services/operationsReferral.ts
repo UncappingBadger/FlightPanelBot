@@ -1,6 +1,7 @@
 import type { Store } from '../db/store.js';
 import { appNow } from '../util/clock.js';
-import { adviseChosen, candidatesFor, takenFlights, type AdviceFlight, type AdviceSource, type FerryAdvice } from './ferryAdvice.js';
+import { adviseChosen, candidatesFor, isNamed, takenFlights, type AdviceFlight, type AdviceSource, type FerryAdvice } from './ferryAdvice.js';
+import type { OpsSection, OpsView } from './operationsSettings.js';
 import type { OperationsReport } from './operationsUpdate.js';
 
 /**
@@ -13,11 +14,21 @@ const PREFIX = 'ops.post.';
 /** A post's record is forgotten after this long, answered or not. */
 export const RECORD_KEPT_MS = 14 * 24 * 60 * 60_000;
 
+/** One posted report: where it is, which of the two it is, and the parts it shows. */
+export interface PostedReport {
+  channelId: string;
+  messageId: string;
+  view: OpsView;
+  parts: OpsSection[];
+}
+
 export interface PostRecord {
   panelId: number;
   channelId: string;
-  /** The Operations Update post. */
+  /** The first of the posts below: its ID names the record and goes in the question's drop-down. */
   messageId: string;
+  /** Every post that shows the aircraft of cancelled flights, each changed when management answers. A record made by an older version has none: its one post is `messageId`. */
+  posts?: PostedReport[];
   postedAt: number;
   /** What the post says (its aircraft entries are changed as management answers). */
   report: OperationsReport;
@@ -34,6 +45,8 @@ export interface Referral {
   postMessageId: string;
   index: number;
   flight: AdviceFlight;
+  /** Cancelled flights that follow on from it, and so were the same aircraft's. */
+  rest?: AdviceFlight[];
   /** Why the flight was cancelled, when that is known. */
   reason: string | null;
   /** The aircraft they may choose, with where each is. */
@@ -85,28 +98,38 @@ export function referralFor(record: PostRecord, index: number, airlineId: number
   const options = candidatesFor(entry.flight, record.fleet, airlineId);
   if (options.length === 0) return null;
   const reason = record.report.cancelled.find((c) => c.code === entry.flight.code)?.reason ?? null;
-  return { postMessageId: record.messageId, index, flight: entry.flight, reason, options };
+  return { postMessageId: record.messageId, index, flight: entry.flight, ...(entry.rest ? { rest: entry.rest } : {}), reason, options };
 }
 
 /**
- * What management said about one entry: the serial number of the aircraft it was, or `'none'` for no aircraft. The post's record with that entry changed, and the new
- * advice; null when there is nothing to change (the entry is not waiting, or the aircraft is not one that was offered).
+ * What management said about one entry: the serial number of the aircraft it was, or `'none'` for no aircraft. The post's record with that entry changed, the flight
+ * that was asked about and the new advice; null when there is nothing to change (the entry is not waiting, or the aircraft is not one that was offered).
  */
-export function answerReferral(record: PostRecord, index: number, choice: number | 'none', airlineId: number | null): { record: PostRecord; advice: FerryAdvice } | null {
+export function answerReferral(record: PostRecord, index: number, choice: number | 'none', airlineId: number | null): { record: PostRecord; flight: AdviceFlight; advice: FerryAdvice } | null {
   const ferries = record.report.ferries;
   const entry = ferries?.[index];
   if (!ferries || !entry || entry.kind !== 'no-aircraft' || entry.asked !== true) return null;
+  const rest = entry.rest ? { rest: entry.rest } : {};
   let advice: FerryAdvice;
+  let changed: FerryAdvice[] | null = null;
   if (choice === 'none') {
-    advice = { kind: 'not-used', flight: entry.flight };
+    advice = { kind: 'not-used', flight: entry.flight, ...rest };
   } else {
     const aircraft = candidatesFor(entry.flight, record.fleet, airlineId).find((a) => a.serial === choice);
     if (!aircraft) return null;
-    advice = adviseChosen(entry.flight, aircraft, record.needs, record.fleet, airlineId, takenFlights(ferries));
+    // One entry to an aircraft: where it has one already, these flights join it, and it is not sent anywhere a second time.
+    const listed = ferries.findIndex((a) => isNamed(a, aircraft));
+    const target = ferries[listed];
+    if (target && 'aircraft' in target) {
+      advice = { ...target, rest: [...(target.rest ?? []), entry.flight, ...(entry.rest ?? [])], confirmed: true };
+      changed = ferries.map((a, i) => (i === listed ? advice : i === index ? { kind: 'joined' as const, flight: entry.flight, ...rest } : a));
+    } else {
+      advice = { ...adviseChosen(entry.flight, aircraft, record.needs, record.fleet, airlineId, takenFlights(ferries, record.fleet)), ...rest };
+    }
   }
-  const changed = ferries.map((a, i) => (i === index ? advice : a));
   return {
+    flight: entry.flight,
     advice,
-    record: { ...record, report: { ...record.report, ferries: changed }, unasked: record.unasked.filter((i) => i !== index) },
+    record: { ...record, report: { ...record.report, ferries: changed ?? ferries.map((a, i) => (i === index ? advice : a)) }, unasked: record.unasked.filter((i) => i !== index) },
   };
 }

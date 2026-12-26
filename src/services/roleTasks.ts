@@ -51,7 +51,7 @@ const task = (id: TaskId, group: string, label: string, help: string, scope: 'ai
 
 export const TASKS: readonly TaskDef[] = [
   task('pay', 'Pay', 'Pay pilots', 'Check the pay list, change it and send the money'),
-  task('write', 'Pay', 'Add profit and pay to the sheet', 'Company profit, pilot pay and safety deductions'),
+  task('write', 'Pay', 'Add profit and pay to the sheet', 'Company profit, pilot pay and safety deductions; their channel also gets the management report of the Operations Update, unless another channel is chosen for it'),
   task('pay-setup', 'Pay', 'Change how pay works', 'Bank account, start date, daily pay list, test payment'),
   task('safety', 'Pay', 'Change hard landing pay cuts', 'Landing limits and how much pay a hard landing costs'),
   task('reports', 'Pay', 'Receive hard landing reports', 'Sent to them by direct message', 'airline', false),

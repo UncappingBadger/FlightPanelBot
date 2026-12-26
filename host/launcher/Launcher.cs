@@ -205,6 +205,63 @@ namespace FlightPanelBot
         }
     }
 
+    /// <summary>
+    /// The password of a protected build (src/host/access.ts). The setup page asks for it and the bot is the judge of it: this program holds nothing to
+    /// compare it with. It only keeps the one the bot accepted, encrypted for this Windows user, and writes it to the bot's standard input at each start.
+    /// </summary>
+    internal static class Access
+    {
+        /// <summary>Starts the line on which the bot hands over a password it has accepted. Such a line is never logged.</summary>
+        private const string KeepLine = "FPB-KEEP-PASSWORD ";
+
+        /// <summary>What the bot is started with; null until there is one.</summary>
+        public static string Password;
+
+        /// <summary>False only while testing a build without a data folder of its own, so that the test leaves nothing behind on this computer.</summary>
+        public static bool OnDisk = true;
+
+        private static string FilePath { get { return Path.Combine(Paths.AppHome, "access.dat"); } }
+
+        /// <summary>The password kept from an earlier run, or null.</summary>
+        public static string Saved()
+        {
+            try
+            {
+                if (!File.Exists(FilePath)) return null;
+                return Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(FilePath), null, DataProtectionScope.CurrentUser));
+            }
+            catch (Exception e) { Log.Write("The kept password could not be read, so it is asked for: " + e.Message); return null; }
+        }
+
+        /// <summary>True when this line of the bot's output hands over a password, which is then kept.</summary>
+        public static bool Take(string line)
+        {
+            if (!line.StartsWith(KeepLine, StringComparison.Ordinal)) return false;
+            try
+            {
+                Password = Encoding.UTF8.GetString(Convert.FromBase64String(line.Substring(KeepLine.Length).Trim()));
+                if (!OnDisk) return true;
+                Directory.CreateDirectory(Paths.AppHome);
+                File.WriteAllBytes(FilePath, ProtectedData.Protect(Encoding.UTF8.GetBytes(Password), null, DataProtectionScope.CurrentUser));
+            }
+            catch (Exception e) { Log.Write("Could not keep the password, so it will be asked for again: " + e.Message); }
+            return true;
+        }
+
+        /// <summary>Write the password to a bot just started, as one line of base64; an empty line when there is none yet.</summary>
+        public static void Send(Process p)
+        {
+            try
+            {
+                byte[] line = Encoding.ASCII.GetBytes(Convert.ToBase64String(Encoding.UTF8.GetBytes(Password ?? "")) + "\n");
+                p.StandardInput.BaseStream.Write(line, 0, line.Length);
+                p.StandardInput.BaseStream.Flush();
+                p.StandardInput.Close();
+            }
+            catch (IOException) { } // the bot has already stopped, and its exit code says why
+        }
+    }
+
     /// <summary>The user manual (a PDF) shipped beside this program, opened from the tray menu.</summary>
     internal static class Manual
     {
@@ -250,6 +307,7 @@ namespace FlightPanelBot
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
             psi.WorkingDirectory = Paths.AppHome;
+            psi.RedirectStandardInput = BuildInfo.Locked;
             psi.RedirectStandardOutput = true;
             psi.RedirectStandardError = true;
             psi.StandardOutputEncoding = Encoding.UTF8;
@@ -260,12 +318,13 @@ namespace FlightPanelBot
             Process p = new Process();
             p.StartInfo = psi;
             p.EnableRaisingEvents = true;
-            p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e) { if (e.Data != null) Log.Write("bot: " + e.Data); };
+            p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e) { if (e.Data != null && !Access.Take(e.Data)) Log.Write("bot: " + e.Data); };
             p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e) { if (e.Data != null) Log.Write("bot!: " + e.Data); };
             p.Exited += delegate(object s, EventArgs e) { OnExited(p); };
             p.Start();
             p.BeginOutputReadLine();
             p.BeginErrorReadLine();
+            if (BuildInfo.Locked) Access.Send(p);
             proc = p;
             starts.Add(DateTime.UtcNow);
             Log.Write("Started the bot (pid " + p.Id + ")");
@@ -448,6 +507,7 @@ namespace FlightPanelBot
             try
             {
                 Runtime.Ensure();
+                if (BuildInfo.Locked) Access.Password = Access.Saved();
                 bot.Start();
             }
             catch (Exception e)
@@ -534,7 +594,13 @@ namespace FlightPanelBot
 
         private void OnPhase(string phase, string text)
         {
-            if (phase == "needs-setup")
+            if (phase == "locked")
+            {
+                // The setup page shows nothing but the box for the password, so it is put in front of them.
+                Balloon("setup", "Password needed", "Click here to enter the password.", ToolTipIcon.Info);
+                if (!openedSetup && status != null && status.SettingsUrl != null) { openedSetup = true; OpenSettings(); }
+            }
+            else if (phase == "needs-setup")
             {
                 Balloon("setup", "Finish setting up", "Click here to enter your Discord bot token.", ToolTipIcon.Info);
                 if (!openedSetup && status != null && status.SettingsUrl != null) { openedSetup = true; OpenSettings(); }
@@ -586,6 +652,7 @@ namespace FlightPanelBot
             switch (phase)
             {
                 case "online": return "online";
+                case "locked": return "waiting for the password";
                 case "needs-setup": return "needs setup";
                 case "starting": return "starting";
                 case "retrying": return "not online yet, trying again";
@@ -801,9 +868,11 @@ namespace FlightPanelBot
                 report.AppendLine("manual_exists=" + Manual.Available);
                 Runtime.Ensure();
                 report.AppendLine("files_ok=True");
-                bot.Start();
-                for (int i = 0; i < 160 && (status == null || status.Port == 0); i++) { Thread.Sleep(250); status = BotStatus.Read(); }
-                if (status == null || status.Port == 0) throw new Exception("The bot never published its status.");
+                report.AppendLine("locked=" + BuildInfo.Locked);
+                string given = Environment.GetEnvironmentVariable("FPB_PASSWORD");
+                if (BuildInfo.Locked && string.IsNullOrEmpty(given)) throw new Exception("Set FPB_PASSWORD to the build's password to test a protected build.");
+                Access.OnDisk = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("FPB_HOME"));
+                status = StartAndWait(bot);
                 report.AppendLine("phase=" + status.Phase);
                 report.AppendLine("message=" + status.Message);
                 report.AppendLine("port=" + status.Port);
@@ -812,6 +881,21 @@ namespace FlightPanelBot
                 report.AppendLine("page=" + Get(baseUrl + "/?k=" + Uri.EscapeDataString(status.Key), null));
                 report.AppendLine("page_without_key=" + Get(baseUrl + "/", null));
                 report.AppendLine("state=" + Get(baseUrl + "/api/state", status.Key));
+                if (BuildInfo.Locked)
+                {
+                    report.AppendLine("wrong_password=" + Unlock(baseUrl, status.Key, "not the password"));
+                    report.AppendLine("right_password=" + Unlock(baseUrl, status.Key, given));
+                    for (int i = 0; i < 80 && Access.Password != given; i++) Thread.Sleep(250);
+                    report.AppendLine("password_handed_over=" + (Access.Password == given));
+                    report.AppendLine("state_unlocked=" + Get(baseUrl + "/api/state", status.Key));
+                    bot.Stop(status);
+
+                    // Started again, as the next launch would be: with what was kept, if this test has a data folder to keep it in.
+                    if (Access.OnDisk) Access.Password = Access.Saved();
+                    report.AppendLine("kept_on_disk=" + (Access.OnDisk && Access.Password == given));
+                    status = StartAndWait(bot);
+                    report.AppendLine("phase_next_start=" + status.Phase);
+                }
                 result = 0;
             }
             catch (Exception e) { report.AppendLine("error=" + e.Message); }
@@ -822,6 +906,41 @@ namespace FlightPanelBot
                 try { File.WriteAllText(outFile, report.ToString()); } catch (Exception) { }
             }
             return result;
+        }
+
+        /// <summary>Start the bot and wait until it says how to reach its setup page.</summary>
+        private static BotStatus StartAndWait(BotProcess bot)
+        {
+            bot.Start();
+            BotStatus status = null;
+            for (int i = 0; i < 160 && (status == null || status.Port == 0); i++) { Thread.Sleep(250); status = BotStatus.Read(); }
+            if (status == null || status.Port == 0) throw new Exception("The bot never published its status.");
+            return status;
+        }
+
+        /// <summary>What the setup page's password screen does; returns the status code of the answer.</summary>
+        private static string Unlock(string baseUrl, string key, string password)
+        {
+            try
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(baseUrl + "/api/unlock");
+                req.Method = "POST";
+                req.ContentType = "application/json";
+                req.Headers["X-FPB-Key"] = key;
+                req.Timeout = 10000;
+                req.Proxy = null;
+                Dictionary<string, object> answer = new Dictionary<string, object>();
+                answer["password"] = password;
+                byte[] body = Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(answer));
+                req.ContentLength = body.Length;
+                using (Stream s = req.GetRequestStream()) s.Write(body, 0, body.Length);
+                using (HttpWebResponse res = (HttpWebResponse)req.GetResponse()) return ((int)res.StatusCode).ToString();
+            }
+            catch (WebException we)
+            {
+                HttpWebResponse r = we.Response as HttpWebResponse;
+                return r != null ? ((int)r.StatusCode).ToString() : "failed: " + we.Message;
+            }
         }
 
         private static string Get(string url, string key)

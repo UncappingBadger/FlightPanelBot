@@ -11,7 +11,7 @@ import { silentLogger, type Logger } from '../util/log.js';
 import { greatCircleNm, type AirportDirectory } from './airports.js';
 import { isUnsetPay, parseMoney } from './contributions.js';
 import { isOpenFerry, matchingRows, OPEN_MARK, parseLandBy, routeKey, type FerryRow, type FerrySheet } from './ferrySheet.js';
-import { sameAircraft } from './flightMatch.js';
+import { canUse, sameAircraft } from './flightMatch.js';
 import type { FlightFacts } from './fshubDistances.js';
 import { LOGBOOK_WAIT_MS } from './landingCheck.js';
 import { pilotPay } from './pilotPay.js';
@@ -205,7 +205,7 @@ export class FerryService {
 
   /**
    * The airline's aircraft of this type that Aeroconomy shows at the airport (`here`): of the very type, or failing that of a type FsHub counts as
-   * the same. `inFleet` says whether the airline has any such aircraft at all. Null when the fleet could not be read.
+   * the same (but never a B738 for a B38M, or the other way round). `inFleet` says whether the airline has any such aircraft at all. Null when the fleet could not be read.
    */
   async aircraftAt(panel: Panel, type: string, airport: string): Promise<{ here: FerryAircraft[]; inFleet: boolean } | null> {
     if (!this.d.aircraft) return null;
@@ -218,7 +218,7 @@ export class FerryService {
     }
     if (!fleet) return null;
     const want = type.toUpperCase();
-    const such = fleet.filter((a) => a.type !== null && (a.type.toUpperCase() === want || sameAircraft(want, a.type) === true));
+    const such = fleet.filter((a) => a.type !== null && (a.type.toUpperCase() === want || canUse(want, a.type)));
     const here = such.filter((a) => a.airport === airport.toUpperCase());
     const exact = here.filter((a) => a.type!.toUpperCase() === want);
     const pool = exact.length > 0 ? exact : here;

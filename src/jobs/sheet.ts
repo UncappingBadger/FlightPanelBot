@@ -290,6 +290,12 @@ export function colLetter(index: number): string {
 
 const hasWindowColumn = (names: string[]) => names.some((n) => n.includes('window') && (n.includes('zulu') || n.includes('utc')));
 
+/** The place in its day the sheet gave a flight (its "Flight sequence" column), read back from the flight's notes; null when it gave none. */
+export function flightSequence(notes: string | null): number | null {
+  const found = /(?:^| · )Flight sequence: (\d+)/.exec(notes ?? '');
+  return found ? Number(found[1]) : null;
+}
+
 /**
  * Read a schedule tab: one flight per row, with a route, a date, a landing window and the pilot who
  * signed up. A row that can't be read is skipped and reported, never allowed to stop the others.

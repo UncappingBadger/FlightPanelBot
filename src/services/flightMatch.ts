@@ -174,6 +174,27 @@ function pick(candidates: FlownFlight[], leg: LegView, strict: boolean, named: n
 /** A freighter a schedule names apart from the type FsHub and Aeroconomy record it as (`MD1F` is an `MD11`). */
 const SCHEDULE_NAMES: Readonly<Record<string, string>> = { MD1F: 'MD11' };
 
+const airframeOf = (code: string): string => {
+  const c = code.trim().toUpperCase();
+  return SCHEDULE_NAMES[c] ?? c;
+};
+
+/** Whether the two are one and the same type (a freighter the schedule names apart included), however FsHub aliases them. */
+export const exactType = (required: string, flown: string): boolean => airframeOf(required) === airframeOf(flown);
+
+/** Types a pilot may fly in place of one another (FsHub aliases them), but whose aircraft the airline keeps apart. */
+const KEPT_APART: ReadonlyArray<readonly [string, string]> = [['B38M', 'B738']];
+
+/**
+ * Whether one of the airline's own aircraft of this type can be counted on, offered or ferried where `required` is asked for. As `sameAircraft`, except that a
+ * B738 never stands in for a B38M, nor the other way round. (What a pilot flew in the sim is judged by `sameAircraft`, aliases and all.)
+ */
+export function canUse(required: string, type: string): boolean {
+  const want = airframeOf(required);
+  const got = airframeOf(type);
+  return want === got || (sameAircraft(required, type) === true && !KEPT_APART.some(([a, b]) => (want === a && got === b) || (want === b && got === a)));
+}
+
 /**
  * Whether the aircraft flown is the one the schedule asked for: true or false when both are aircraft type codes
  * that can be compared, null when they can't (no requirement, a type given in words, or a code that is only an
@@ -182,9 +203,8 @@ const SCHEDULE_NAMES: Readonly<Record<string, string>> = { MD1F: 'MD11' };
  */
 export function sameAircraft(required: string | null, flown: string | null): boolean | null {
   if (!required || !flown) return null;
-  const airframe = (code: string) => SCHEDULE_NAMES[code] ?? code;
-  const want = airframe(required.trim().toUpperCase());
-  const got = airframe(flown.trim().toUpperCase());
+  const want = airframeOf(required);
+  const got = airframeOf(flown);
   if (!/^[A-Z0-9]{3,4}$/.test(want) || !/^[A-Z0-9]{3,4}$/.test(got)) return null;
   if (want === got || isCompatible(want, got)) return true;
   if (got.startsWith(want) || want.startsWith(got)) return null;

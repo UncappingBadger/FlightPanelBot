@@ -9,6 +9,8 @@ import type { Config } from '../src/config.js';
 import { openDatabase } from '../src/db/db.js';
 import { Store } from '../src/db/store.js';
 import { commandsFingerprint, forgetGuildCommands, registerGuildCommands } from '../src/discord/commandRegistration.js';
+import { makeLock } from '../scripts/access-lock.mjs';
+import { Gate } from '../src/host/access.js';
 import { checkDiscordToken } from '../src/host/accounts.js';
 import { createFileLogger } from '../src/host/fileLogger.js';
 import { INVITE_PERMISSIONS, inviteUrl } from '../src/host/invite.js';
@@ -259,6 +261,7 @@ describe('the status file the tray icon reads', () => {
     inviteUrl: inviteUrl(BOT_ID),
     servers: [{ id: '1', name: 'My server', commands: 'registered' }],
     configured: { discordToken: true, google: { present: false, email: null, problem: null }, fshub: false },
+    diagnosticsAvailable: false,
     version: '1.0.0',
     updatedAt: 1,
   };
@@ -361,6 +364,10 @@ class FakeBot implements BotHandle {
   setup: BotHandle['setup'];
   /** The "Who can do what" console; no test here uses it. */
   roles = null as unknown as BotHandle['roles'];
+  /** The Operations Update console; a test that uses it sets its own. */
+  operations = null as unknown as BotHandle['operations'];
+  /** The "Send diagnostics" console; a test that uses it sets its own. */
+  diagnostics = null as unknown as BotHandle['diagnostics'];
   constructor(
     private list: ServerInfo[] = [],
     settings?: BotHandle['settings'],
@@ -401,6 +408,15 @@ describe('the supervisor', () => {
     states = [];
     started = [];
     behaviour = async () => new FakeBot();
+  });
+
+  it('says it is waiting for the password, starting nothing and giving no invite link', () => {
+    configured();
+    make().waitForPassword();
+    assert.equal(last().phase, 'locked');
+    assert.match(last().message, /password/);
+    assert.equal(last().inviteUrl, null);
+    assert.equal(started.length, 0);
   });
 
   it('waits for setup, and does not touch Discord, when a token is missing', async () => {
@@ -556,6 +572,71 @@ describe('the supervisor', () => {
 });
 
 /* ------------------------------------------------------------------ the local setup page */
+
+describe('the setup page of a protected build', () => {
+  const KEY = 'secret-key-abc';
+  const PASSWORD = 'Made-up Pass 1';
+  let web: WebServer;
+  let supervisor: Supervisor;
+  let opened: string[];
+  let quitCalled: boolean;
+
+  beforeEach(async () => {
+    opened = [];
+    quitCalled = false;
+    saveSettings(paths, { discordToken: TOKEN, checkForUpdates: false, logLevel: 'info', fshubAccessToken: '' });
+    supervisor = new Supervisor({ paths, log: silentLogger, version: '9.9.9', onState: () => {}, startBot: async () => new FakeBot() });
+    const updates = new UpdateChecker({ version: '9.9.9', statePath: paths.updateState, autoEnabled: () => false, repo: 'o/r' });
+    const gate = new Gate(makeLock(PASSWORD), (password) => opened.push(password));
+    web = await startWebServer({ supervisor, updates, paths, log: silentLogger, version: '9.9.9', key: KEY, gate, tail: () => ['line one'], onQuit: () => (quitCalled = true) });
+  });
+  afterEach(async () => {
+    await web.close();
+    await supervisor.stop();
+  });
+
+  const url = (path: string) => `http://127.0.0.1:${web.port}${path}?k=${KEY}`;
+  const post = (path: string, body: unknown) => fetch(url(path), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+  it('is nothing but the password screen', async () => {
+    const res = await fetch(url('/'));
+    assert.equal(res.status, 200);
+    const html = await res.text();
+    for (const shown of ['<title>Flight Panel Bot Setup</title>', '>Flight Panel Bot Setup</h1>', 'Please Enter Password', 'Password is case sensitive', 'type="password"']) assert.ok(html.includes(shown), shown);
+    for (const hidden of ['By Badger', 'Reset everything', 'id="discord"']) assert.ok(!html.includes(hidden), hidden);
+  });
+
+  it('keeps everything else shut', async () => {
+    for (const path of ['/api/state', '/api/logs', '/api/twitch', '/api/doris', '/api/setup/tabs', '/api/airlines']) assert.equal((await fetch(url(path))).status, 403, path);
+    for (const path of ['/api/settings', '/api/reset', '/api/restart', '/api/fshub/remove', '/api/setup/run', '/api/update/check']) {
+      assert.equal((await post(path, { confirm: 'DELETE EVERYTHING', discordToken: '' })).status, 403, path);
+    }
+    assert.equal(loadSettings(paths).discordToken, TOKEN);
+  });
+
+  it('refuses a wrong password, one in the wrong capitals included', async () => {
+    for (const password of ['', 'wrong', PASSWORD.toLowerCase(), 42]) {
+      const res = await post('/api/unlock', { password });
+      assert.equal(res.status, 403);
+      assert.equal(((await res.json()) as { error: string }).error, 'That password is not right.');
+    }
+    assert.deepEqual(opened, []);
+    assert.equal((await fetch(url('/api/state'))).status, 403);
+  });
+
+  it('is the whole setup page once the password is in', async () => {
+    assert.equal((await post('/api/unlock', { password: ` ${PASSWORD} ` })).status, 200);
+    assert.deepEqual(opened, [PASSWORD]);
+    assert.equal(await (await fetch(url('/'))).text(), renderPage('9.9.9'));
+    assert.equal((await fetch(url('/api/state'))).status, 200);
+  });
+
+  it('can still be quit by the tray while it waits', async () => {
+    assert.equal((await post('/api/quit', {})).status, 200);
+    await new Promise((done) => setImmediate(done));
+    assert.equal(quitCalled, true);
+  });
+});
 
 describe('the local setup page', () => {
   const KEY = 'secret-key-abc';
@@ -725,6 +806,89 @@ describe('the local setup page', () => {
       const html = renderPage('1.0');
       assert.equal(/innerHTML/.test(html), false);
       assert.equal(renderPage('<script>alert(1)</script>').includes('<script>alert'), false, 'a hostile version string cannot inject markup');
+    });
+  });
+
+  describe('the Operations Update section', () => {
+    it('is on the page, under Reports', async () => {
+      const html = await (await fetch(url('/'))).text();
+      assert.match(html, /id="s-operations"/);
+      assert.match(html, /item\('operations', 'Operations Update'\)/);
+    });
+
+    it('says the bot is not running until it is', async () => {
+      const res = await fetch(url('/api/operations?panel=1'));
+      assert.equal(res.status, 409);
+    });
+
+    it('hands the choices to the bot, and refuses ones that are not channels or parts', async () => {
+      const saves: unknown[] = [];
+      const bot = new FakeBot();
+      bot.operations = {
+        view: async (panel: number) => ({ airline: 'Test Air', panel }),
+        save: async (req: unknown) => (saves.push(req), { view: { airline: 'Test Air' }, warnings: [] }),
+      } as unknown as BotHandle['operations'];
+      const running = new Supervisor({ paths, log: silentLogger, version: '1', onState: () => {}, startBot: async () => bot });
+      saveSettings(paths, { discordToken: TOKEN, checkForUpdates: true, logLevel: 'info', fshubAccessToken: '' });
+      await running.start();
+      const second = await startWebServer({ supervisor: running, updates, paths, log: silentLogger, version: '1', key: KEY, tail: () => [], onQuit: () => {}, fetchFn: fakeFetch });
+      const at = (path: string) => `http://127.0.0.1:${second.port}${path}${path.includes('?') ? '&' : '?'}k=${KEY}`;
+      const send = (body: unknown) => fetch(at('/api/operations/save'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      try {
+        assert.deepEqual(await (await fetch(at('/api/operations?panel=7'))).json(), { airline: 'Test Air', panel: 7 });
+        const good = { panel: 7, mainChannelId: '700000000000000001', managersChannelId: null, places: { profit: 'main' } };
+        assert.equal((await send(good)).status, 200);
+        assert.deepEqual(saves, [good]);
+        for (const bad of [{ ...good, mainChannelId: 'news' }, { ...good, managersChannelId: 5 }, { ...good, places: ['main'] }, { ...good, places: undefined }, { ...good, panel: 'x' }]) {
+          assert.equal((await send(bad)).status, 400, JSON.stringify(bad));
+        }
+        assert.equal(saves.length, 1);
+      } finally {
+        await second.close();
+        await running.stop();
+      }
+    });
+  });
+
+  describe('the Send diagnostics section', () => {
+    it('is on the page, under Support', async () => {
+      const html = await (await fetch(url('/'))).text();
+      assert.match(html, /id="s-diagnostics"/);
+      assert.match(html, /item\('diagnostics', 'Send diagnostics'\)/);
+    });
+
+    it('says the bot is not running until it is', async () => {
+      const res = await post('/api/diagnostics/send', { guild: '900000000000000001', confirm: true });
+      assert.equal(res.status, 409);
+    });
+
+    it('refuses without the confirmation or a real server id, and hands the bot only the last 24 hours of the log', async () => {
+      const calls: Array<{ guild: string; log: string }> = [];
+      const bot = new FakeBot();
+      bot.diagnostics = { send: async (guild: string, log: string) => (calls.push({ guild, log }), { ok: true, message: 'Sent.' }) } as unknown as BotHandle['diagnostics'];
+      const running = new Supervisor({ paths, log: silentLogger, version: '1', onState: () => {}, startBot: async () => bot });
+      saveSettings(paths, { discordToken: TOKEN, checkForUpdates: true, logLevel: 'info', fshubAccessToken: '' });
+      await running.start();
+      const now = new Date();
+      const old = new Date(now.getTime() - 25 * 60 * 60_000);
+      const lines = [`${old.toISOString()} INFO  too old to send`, `${now.toISOString()} INFO  within the last day`];
+      const second = await startWebServer({ supervisor: running, updates, paths, log: silentLogger, version: '1', key: KEY, tail: () => lines, onQuit: () => {}, fetchFn: fakeFetch });
+      const at = (path: string) => `http://127.0.0.1:${second.port}${path}${path.includes('?') ? '&' : '?'}k=${KEY}`;
+      const send = (body: unknown) => fetch(at('/api/diagnostics/send'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      try {
+        assert.equal((await send({ guild: '900000000000000001' })).status, 400, 'no confirmation');
+        assert.equal((await send({ confirm: true })).status, 400, 'no server');
+        assert.equal((await send({ guild: 'not-a-real-id', confirm: true })).status, 400, 'not a server id');
+        const res = await send({ guild: '900000000000000001', confirm: true });
+        assert.equal(res.status, 200);
+        assert.deepEqual(await res.json(), { ok: true, message: 'Sent.' });
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0]!.guild, '900000000000000001');
+        assert.equal(calls[0]!.log, lines[1], 'the line from 25 hours ago is left out');
+      } finally {
+        await second.close();
+        await running.stop();
+      }
     });
   });
 

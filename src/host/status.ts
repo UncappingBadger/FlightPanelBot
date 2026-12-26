@@ -7,6 +7,7 @@ import type { UpdateStatus } from './updates.js';
 import { replaceFile } from '../util/files.js';
 
 /**
+ * - `locked`: a protected build waiting for its password on the setup page, so the bot is not running
  * - `needs-setup`: a token is missing, so the bot is not running; the setup page is
  * - `starting`: connecting to Discord
  * - `online`: connected
@@ -14,7 +15,7 @@ import { replaceFile } from '../util/files.js';
  * - `error`: something needs fixing (the message says what); fix it on the setup page
  * - `stopped`: shut down
  */
-export type Phase = 'needs-setup' | 'starting' | 'online' | 'retrying' | 'error' | 'stopped';
+export type Phase = 'locked' | 'needs-setup' | 'starting' | 'online' | 'retrying' | 'error' | 'stopped';
 
 export interface HostState {
   phase: Phase;
@@ -28,6 +29,8 @@ export interface HostState {
   servers: ServerInfo[];
   /** What is filled in. Never the secrets themselves. */
   configured: { discordToken: boolean; google: GoogleKeyInfo; fshub: boolean };
+  /** Whether this copy of the program has anyone built in to send diagnostics to, so the settings page can offer the button. */
+  diagnosticsAvailable: boolean;
   version: string;
   updatedAt: number;
 }

@@ -57,7 +57,10 @@ import { AirlineProfits } from './services/airlineProfits.js';
 import { AirlineSettings } from './services/airlineSettings.js';
 import { ManagerMenus } from './discord/manager/menu.js';
 import { RoleConsole } from './discord/roleConsole.js';
+import { OpsConsole } from './discord/opsConsole.js';
 import { SetupConsole } from './discord/setupConsole.js';
+import { DiagnosticsConsole } from './discord/diagnosticsConsole.js';
+import { BUILT_IN_DIAGNOSTICS_USER } from './util/builtInNote.js';
 import { AeroconomyGateway, NotConnectedGateway } from './services/payGateway.js';
 import { AeroconomyPaymentsClient } from './aeroconomy/payments.js';
 import { Payroll } from './services/payrollService.js';
@@ -72,7 +75,8 @@ import { tellCoverTeam } from './discord/coverNotice.js';
 import { postServiceNotice, removeServiceNotice, serviceChannels } from './discord/serviceNotice.js';
 import { askManagers, canAskManagers } from './discord/opsReferral.js';
 import { ServiceWatch } from './services/serviceWatch.js';
-import { ManagerNoticeCleanup } from './discord/managerNotices.js';
+import { ManagerNoticeCleanup, rememberNotice } from './discord/managerNotices.js';
+import { taskChannels } from './discord/taskChannels.js';
 import { ACK_LOG_NAME, AckLog } from './services/ackLog.js';
 import { Scheduler } from './services/scheduler.js';
 import { SheetWriteBack } from './services/writeback.js';
@@ -125,6 +129,10 @@ export interface BotHandle {
   readonly setup: SetupConsole;
   /** What the settings page's "Who can do what" section reads and saves with. */
   readonly roles: RoleConsole;
+  /** What the settings page's "Operations Update" section reads and saves with. */
+  readonly operations: OpsConsole;
+  /** What the settings page's "Send diagnostics" button reads and sends with. */
+  readonly diagnostics: DiagnosticsConsole;
   /** Stop cleanly: no more background work, disconnect from Discord, close the database. */
   stop(): Promise<void>;
 }
@@ -412,8 +420,8 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     ...(config.fshubToken ? { service: timed('aircraft service', { run: async () => void (await serviceWatch?.run()) }) } : {}),
     ...(dailyNote ? { daily: timed('daily note', dailyNote) } : {}),
     ...(doris ? { doris: timed('Doris', doris) } : {}),
-    // A daily post in the channel built into the program, which is also where Doris is, whoever has switched her off.
-    ...(config.doris ? { operations: timed('Operations Update', { run: async () => operations?.kick() }) } : {}),
+    // A daily report for each airline, in the channels chosen on the settings page (or the one built into the program).
+    operations: timed('Operations Update', { run: async () => operations?.kick() }),
     ...(fshubSync ? { fshub: timed('FsHub sync', fshubSync) } : {}),
     ...(autoComplete ? { autoComplete: timed('auto-complete', autoComplete) } : {}),
   });
@@ -466,26 +474,28 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     slot,
     logger: log,
   });
-  // The Operations Update: how the airline did when the windows of a day's flights closed, in the one channel built into the program, as a plain post from the bot.
-  const operationsChannel = config.doris?.channelId;
-  if (operationsChannel) {
-    operations = new OperationsUpdate({
-      store,
-      channelId: operationsChannel,
-      reachable: (channelId) => !!notifier?.channelState(channelId),
-      problem: (channelId) => notifier?.cardProblem(channelId) ?? null,
-      panels: () => {
-        const guildId = notifier?.channelState(operationsChannel)?.guildId;
-        return guildId ? store.listAllPanels().filter((p) => p.guildId === guildId) : [];
-      },
-      ...(profits ? { fleet: (panel: Panel) => profits.companyHistory(panel) } : {}),
-      ...(aeroAccount ? { performance: async (panel: Panel) => (panel.fshubAirlineId === null ? null : aeroAccount.performance(panel.fshubAirlineId)) } : {}),
-      post: async (channelId, message) => (await notifier?.postEmbed(channelId, message)) ?? null,
-      canRefer: (panel) => canAskManagers(store, panel),
-      refer: (panel, question) => askManagers(store, client, log, panel, question),
-      logger: log,
-    });
-  }
+  // The Operations Update: how each airline did when the windows of a day's flights closed, as plain posts from the bot.
+  const builtInChannel = config.doris?.channelId ?? null;
+  const builtIn = (): { channelId: string; guildId: string } | null => {
+    const state = builtInChannel ? notifier?.channelState(builtInChannel) : null;
+    return builtInChannel && state ? { channelId: builtInChannel, guildId: state.guildId } : null;
+  };
+  const channelProblem = (channelId: string): string | null => (notifier?.channelState(channelId) ? notifier.cardProblem(channelId) : "the channel chosen for it is gone, or the bot can't see it");
+  const managerChannels = (panel: Panel): string[] => [...taskChannels(store, panel, 'write').keys()];
+  operations = new OperationsUpdate({
+    store,
+    builtIn,
+    panels: () => store.listAllPanels(),
+    problem: channelProblem,
+    managers: managerChannels,
+    notice: (channelId, messageId) => rememberNotice(store, channelId, { id: messageId }, appNow()),
+    ...(profits ? { fleet: (panel: Panel) => profits.companyHistory(panel) } : {}),
+    ...(aeroAccount ? { performance: async (panel: Panel) => (panel.fshubAirlineId === null ? null : aeroAccount.performance(panel.fshubAirlineId)) } : {}),
+    post: async (channelId, message) => (await notifier?.postEmbed(channelId, message)) ?? null,
+    canRefer: (panel) => canAskManagers(store, panel),
+    refer: (panel, question) => askManagers(store, client, log, panel, question),
+    logger: log,
+  });
   noticeCleanup = new ManagerNoticeCleanup(store, client, log);
   ctx.ackLog = ackLog;
   registerInteractionRouter(client, ctx);
@@ -636,6 +646,19 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     throw e;
   }
 
+  const roleConsole = new RoleConsole({ store, menus, guild: async (id) => client.guilds.fetch(id).catch(() => null), now: appNow });
+  const opsConsole = new OpsConsole({ store, guild: async (id) => client.guilds.fetch(id).catch(() => null), builtIn, managers: managerChannels, problem: channelProblem, changed: (panelId) => operations?.changed(panelId) });
+  const diagnostics = new DiagnosticsConsole({
+    store,
+    roles: roleConsole,
+    operations: opsConsole,
+    guild: async (id) => client.guilds.fetch(id).catch(() => null),
+    recipient: BUILT_IN_DIAGNOSTICS_USER,
+    reachable: (id) => notifier?.sharesServerWith(id) ?? Promise.resolve(true),
+    dmFile: (id, content, file) => notifier?.dmFile(id, content, file) ?? Promise.resolve(false),
+    now: appNow,
+  });
+
   return {
     userTag: client.user!.tag,
     userId: client.user!.id,
@@ -646,7 +669,9 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     },
     warning: () => secondCopy.warning(),
     settings: new AirlineSettings({ store, profits, fshub: fshub !== null, now: appNow }),
-    roles: new RoleConsole({ store, menus, guild: async (id) => client.guilds.fetch(id).catch(() => null), now: appNow }),
+    roles: roleConsole,
+    operations: opsConsole,
+    diagnostics,
     setup: new SetupConsole({
       ctx,
       discord: {

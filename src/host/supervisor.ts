@@ -2,7 +2,10 @@ import { mkdirSync } from 'node:fs';
 import { startBot as realStartBot, type BotHandle, type ServerInfo, type StartOptions } from '../bot.js';
 import type { Config } from '../config.js';
 import type { RoleConsole } from '../discord/roleConsole.js';
+import type { OpsConsole } from '../discord/opsConsole.js';
 import type { SetupConsole } from '../discord/setupConsole.js';
+import type { DiagnosticsConsole } from '../discord/diagnosticsConsole.js';
+import { BUILT_IN_DIAGNOSTICS_USER } from '../util/builtInNote.js';
 import type { AirlineSettings } from '../services/airlineSettings.js';
 import type { Logger } from '../util/log.js';
 import { inviteUrl } from './invite.js';
@@ -102,6 +105,16 @@ export class Supervisor {
     return this.bot?.roles ?? null;
   }
 
+  /** What the settings page's "Operations Update" section reads and saves with, or null while the bot is not running. */
+  operations(): OpsConsole | null {
+    return this.bot?.operations ?? null;
+  }
+
+  /** What the settings page's "Send diagnostics" button reads and sends with, or null while the bot is not running. */
+  diagnostics(): DiagnosticsConsole | null {
+    return this.bot?.diagnostics ?? null;
+  }
+
   /** What the settings page runs the `/setup` commands with, or null while the bot is not running. */
   setup(): SetupConsole | null {
     return this.bot?.setup ?? null;
@@ -122,9 +135,10 @@ export class Supervisor {
       message: warning ? `${this.message} ${warning}` : this.message,
       ...(warning ? { warning } : {}),
       botName: this.botName,
-      inviteUrl: clientId ? inviteUrl(clientId) : null,
+      inviteUrl: clientId && this.phase !== 'locked' ? inviteUrl(clientId) : null,
       servers: this.servers,
       configured: { discordToken: settings.discordToken !== '', google: googleKeyInfo(this.o.paths), fshub: settings.fshubAccessToken !== '' },
+      diagnosticsAvailable: BUILT_IN_DIAGNOSTICS_USER !== '',
       version: this.o.version,
       updatedAt: this.updatedAt,
     };
@@ -135,6 +149,11 @@ export class Supervisor {
     this.message = message;
     this.updatedAt = this.now();
     this.o.onState(this.state());
+  }
+
+  /** A protected program whose password has not been given: the bot is not started, and the tray says what is waited for. */
+  waitForPassword(): void {
+    this.set('locked', 'Enter the password on the setup page to start the bot.');
   }
 
   /** Start, or start again, from the saved settings. */

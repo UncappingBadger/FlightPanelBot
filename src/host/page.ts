@@ -112,7 +112,8 @@ export function renderPage(version: string): string {
       <li>the Discord bot token, the FsHub token, the Google key and the Twitch sign-in;</li>
       <li>every airline, flight panel, reservation, pilot name and setting;</li>
       <li><b>the record of payments made to pilots.</b> The bot will no longer know what it has paid, so first tick <b>Pilot Paid</b> in your sheet for every flight that has been paid, or it can be paid again;</li>
-      <li>pilots' <code>/banking</code> sign-ins, the backup copies of the database and the logs.</li>
+      <li>pilots' <code>/banking</code> sign-ins, the backup copies of the database and the logs;</li>
+      <li>the program's password, where it has one: it is asked for again the next time the program is started.</li>
     </ul>
     <p><b>Start with Windows</b> is switched off. Your Google Sheet is not changed. Messages the bot has posted in Discord stay there: delete them by hand.</p>
     <div class="msg hidden" id="reset-msg"></div>
@@ -234,12 +235,44 @@ export function renderPage(version: string): string {
       <div class="row"><button id="role-save">Save</button><button class="secondary hidden" id="role-remove">Remove this role</button></div>
       <div class="msg hidden" id="role-msg"></div>
     </div>
-    <p class="muted" style="margin-top:14px">Only you, on this page: sign-ins and tokens, Reset everything, who can do what, updates, restart and logs.</p>
+    <p class="muted" style="margin-top:14px">Only you, on this page: sign-ins and tokens, Reset everything, who can do what, the Operations Update, send diagnostics, updates, restart and logs.</p>
     <dialog id="role-dialog" class="ask" aria-labelledby="role-dialog-title">
       <h2 id="role-dialog-title">Check before saving</h2>
       <dl id="role-summary"></dl>
       <div class="row end"><button class="secondary" id="role-back" type="button">Go back</button><button id="role-yes" type="button">Yes, save</button></div>
     </dialog>
+  </section>
+
+  <section id="s-diagnostics" style="display:none">
+    <h2>Send diagnostics</h2>
+    <p class="muted">A private message on Discord to Badger, this program's developer, with a text file attached: the settings for the server chosen at the top of this page (every tab on this page, in one place) and the last 24 hours of this program's log. It never includes a password, the Discord bot token, the Google key or the FsHub token.</p>
+    <p id="diag-state" class="muted"></p>
+    <div class="row" style="margin-top:0"><button id="diag-open">Send diagnostics</button></div>
+    <div class="msg hidden" id="diag-msg"></div>
+    <dialog id="diag-dialog" class="ask" aria-labelledby="diag-dialog-title">
+      <h2 id="diag-dialog-title">Send diagnostics to Badger?</h2>
+      <p>This sends <b>Badger</b> (the program's developer), as a Discord direct message, a text file with the settings for <b id="diag-server"></b> and the last 24 hours of this program's log. It is for troubleshooting only: no password, Discord bot token, Google key or FsHub token is ever included.</p>
+      <div class="msg hidden" id="diag-dialog-msg"></div>
+      <div class="row end"><button class="secondary" id="diag-cancel" type="button" autofocus>Cancel</button><button id="diag-go" type="button">Send</button></div>
+    </dialog>
+  </section>
+
+  <section id="s-operations" style="display:none">
+    <h2>Operations Update</h2>
+    <p class="muted">A report of how the airline did, posted by the bot an hour after a day’s last landing window closes. It comes as two reports: the <b>main report</b>, which stays in its channel, and the <b>managers’ report</b>, which the bot deletes 24 hours after posting it. Choose a channel for each, and where every part goes.</p>
+    <p id="ops-state" class="muted">Loading…</p>
+    <div id="ops-body" class="hidden">
+      <p id="ops-scope" style="font-weight:600"></p>
+      <p id="ops-now" class="muted"></p>
+      <label for="ops-main">Main report channel</label>
+      <select id="ops-main"></select>
+      <label for="ops-managers">Managers’ report channel</label>
+      <select id="ops-managers"></select>
+      <h3>What goes where</h3>
+      <table id="ops-parts"></table>
+      <div class="row"><button id="ops-save">Save</button></div>
+      <div class="msg hidden" id="ops-msg"></div>
+    </div>
   </section>
 
   <section id="s-airline" style="display:none">
@@ -376,6 +409,11 @@ export function renderPage(version: string): string {
     $('google-remove').style.display = g.present ? '' : 'none';
     $('fshub-state').textContent = s.configured.fshub ? 'A token is saved. Paste a new one only to replace it.' : 'No token saved: the bot never contacts FsHub.';
     $('fshub-remove').style.display = s.configured.fshub ? '' : 'none';
+    if (!!s.diagnosticsAvailable !== diagnosticsShown) {
+      diagnosticsShown = !!s.diagnosticsAvailable;
+      buildNav(); markNav();
+      if (!diagnosticsShown && current === 'diagnostics') selectTab('bot');
+    }
   }
   function ago(ms) {
     var m = Math.round((Date.now() - ms) / 60000);
@@ -450,6 +488,8 @@ export function renderPage(version: string): string {
   var HOST_TABS = [['bot', 'Discord bot'], ['google', 'Google Sheets key'], ['fshub-token', 'FsHub token'], ['twitch', 'Twitch chat'], ['doris', 'Doris'], ['updates', 'Updates'], ['backups', 'Backups'], ['activity', 'Activity']];
   /* Doris has a tab only where she has a channel (or has been switched off, so she can be switched back on). */
   var dorisShown = false;
+  /* Send diagnostics has a tab only where this copy of the program has someone built in to send it to. */
+  var diagnosticsShown = false;
   var tabs = [], tabById = {}, current = '', online = false, setupLoaded = false, servers = [], choices = { channels: [], roles: [] };
   var scope = { guild: '', panel: '' };
   var airlineId = '', fleetDefaults = { warn: 400, tier1: 500, tier2: 600 };
@@ -481,6 +521,9 @@ export function renderPage(version: string): string {
     HOST_TABS.forEach(function (t) { if (t[0] !== 'doris' || dorisShown) item(t[0], t[1]); });
     add(nav, 'h4', 'Roles');
     item('roles', 'Who can do what');
+    add(nav, 'h4', 'Reports');
+    item('operations', 'Operations Update');
+    if (diagnosticsShown) { add(nav, 'h4', 'Support'); item('diagnostics', 'Send diagnostics'); }
     var group = '';
     tabs.forEach(function (t) { if (t.group !== group) { group = t.group; add(nav, 'h4', group); } item(t.id, t.label); });
   }
@@ -524,10 +567,14 @@ export function renderPage(version: string): string {
     [].forEach.call(document.querySelectorAll('[data-pane]'), function (p) {
       p.style.display = !def && p.getAttribute('data-pane') === id ? '' : 'none';
     });
-    $('scope').style.display = def || id === 'roles' ? '' : 'none';
-    $('scope-airline').style.display = def && def.scope === 'airline' ? '' : 'none';
+    $('scope').style.display = def || id === 'roles' || id === 'operations' || id === 'diagnostics' ? '' : 'none';
+    $('scope-airline').style.display = (def && def.scope === 'airline') || id === 'operations' ? '' : 'none';
     $('s-roles').style.display = id === 'roles' ? '' : 'none';
     if (id === 'roles') loadRoles();
+    $('s-operations').style.display = id === 'operations' ? '' : 'none';
+    if (id === 'operations') loadOps();
+    $('s-diagnostics').style.display = id === 'diagnostics' ? '' : 'none';
+    if (id === 'diagnostics') diagState();
     $('cmd').style.display = def && !def.custom ? '' : 'none';
     $('s-airline').style.display = def && def.custom === 'safety' ? '' : 'none';
     if (!def) return;
@@ -727,6 +774,82 @@ export function renderPage(version: string): string {
       return loadRoles(true).then(function () { show($('role-msg'), 'Removed.', false); });
     }).catch(function (err) { show($('role-msg'), err.message, true); });
   };
+  /* ---- Operations Update: what each of its two reports shows, and where it goes, airline by airline. ---- */
+  var PLACES = [['main', 'Main report only'], ['managers', 'Managers’ report only'], ['both', 'Both'], ['off', 'Not shown']];
+  function loadOps() {
+    var why = needScope({ scope: 'airline' });
+    if (why) { $('ops-body').className = 'hidden'; $('ops-state').textContent = why; return; }
+    var panel = scope.panel;
+    $('ops-body').className = 'hidden'; $('ops-state').textContent = 'Loading…';
+    api('/api/operations?panel=' + encodeURIComponent(panel)).then(function (v) {
+      if (current !== 'operations' || panel !== scope.panel) return;
+      $('ops-state').textContent = ''; $('ops-body').className = ''; $('ops-msg').className = 'msg hidden';
+      renderOps(v);
+    }).catch(function (e) { $('ops-state').textContent = e.message; });
+  }
+  function channelList(sel, first, channels, chosen) {
+    sel.textContent = '';
+    option(sel, '', first);
+    channels.forEach(function (c) { option(sel, c.id, '#' + c.name); });
+    sel.value = chosen || '';
+    /* A channel that was chosen and has since been deleted is shown as that, not as the automatic choice. */
+    if (chosen && sel.value !== chosen) { option(sel, chosen, 'a deleted channel: choose another'); sel.value = chosen; }
+  }
+  function renderOps(v) {
+    $('ops-scope').textContent = 'This applies to the airline ' + v.airline + ' in the server ' + v.server + '.';
+    $('ops-now').textContent = v.status;
+    channelList($('ops-main'), v.builtIn ? '#' + v.builtIn.name + ' (the channel built into the bot)' : 'Choose a channel', v.channels, v.mainChannelId);
+    var automatic = v.automatic.map(function (c) { return '#' + c.name; }).join(', ');
+    channelList($('ops-managers'), automatic ? 'Automatic: ' + automatic + ' (from Who can do what: Add profit and pay to the sheet)' : 'Choose a channel', v.channels, v.managersChannelId);
+    var table = $('ops-parts'); table.textContent = '';
+    v.sections.forEach(function (s) {
+      var tr = add(table, 'tr'), what = add(tr, 'td'), where = add(tr, 'td');
+      add(what, 'b', s.label); add(what, 'div', s.help, 'muted');
+      where.style.width = '230px';
+      var pick = add(where, 'select'); pick.setAttribute('data-part', s.id); pick.setAttribute('aria-label', 'Where ' + s.label + ' goes');
+      PLACES.forEach(function (p) { option(pick, p[0], p[1]); });
+      pick.value = s.place;
+    });
+  }
+  $('ops-save').onclick = function () {
+    var places = {};
+    [].forEach.call($('ops-parts').querySelectorAll('select'), function (s) { places[s.getAttribute('data-part')] = s.value; });
+    var panel = scope.panel;
+    $('ops-save').disabled = true;
+    api('/api/operations/save', { panel: Number(panel), mainChannelId: $('ops-main').value || null, managersChannelId: $('ops-managers').value || null, places: places }).then(function (r) {
+      if (panel !== scope.panel) return;
+      renderOps(r.view);
+      show($('ops-msg'), r.warnings.length ? 'Saved, but check this: ' + r.warnings.join(' ') : 'Saved.', r.warnings.length > 0);
+    }).catch(function (e) { show($('ops-msg'), e.message, true); }).then(function () { $('ops-save').disabled = false; });
+  };
+  /* ---- Send diagnostics: a direct message to Badger, only once the server owner has named the server and pressed Send in the dialog. ---- */
+  function diagState() {
+    var s = servers.filter(function (x) { return x.id === scope.guild; })[0];
+    $('diag-open').disabled = !s;
+    $('diag-state').textContent = s ? '' : 'Choose a server at the top of the page first.';
+    $('diag-msg').className = 'msg hidden';
+  }
+  $('diag-open').onclick = function () {
+    var s = servers.filter(function (x) { return x.id === scope.guild; })[0];
+    if (!s) return;
+    $('diag-server').textContent = s.name;
+    $('diag-dialog-msg').className = 'msg hidden';
+    $('diag-go').disabled = false; $('diag-cancel').disabled = false;
+    $('diag-dialog').showModal();
+    $('diag-cancel').focus();
+  };
+  $('diag-cancel').onclick = function () { $('diag-dialog').close(); };
+  $('diag-go').onclick = function () {
+    $('diag-go').disabled = true; $('diag-cancel').disabled = true;
+    show($('diag-dialog-msg'), 'Sending\u2026', false);
+    api('/api/diagnostics/send', { guild: scope.guild, confirm: true }).then(function (r) {
+      $('diag-dialog').close();
+      show($('diag-msg'), r.ok ? 'Sent.' : r.message, !r.ok);
+    }).catch(function (e) {
+      show($('diag-dialog-msg'), e.message, true);
+    }).then(function () { $('diag-go').disabled = false; $('diag-cancel').disabled = false; });
+  };
+  $('diag-dialog').addEventListener('cancel', function (ev) { if ($('diag-go').disabled) ev.preventDefault(); });
   /* The server and the airline the tabs act on. */
   function fillAirlines() {
     var s = servers.filter(function (x) { return x.id === scope.guild; })[0], list = s ? s.airlines : [], pa = $('pick-airline');
@@ -967,7 +1090,7 @@ export function renderPage(version: string): string {
   buildNav();
   var wanted = 'bot';
   try { wanted = localStorage.getItem('fpb-tab') || 'bot'; } catch (e) {}
-  function isHost(id) { return id === 'roles' || HOST_TABS.some(function (t) { return t[0] === id; }); }
+  function isHost(id) { return id === 'roles' || id === 'operations' || id === 'diagnostics' || HOST_TABS.some(function (t) { return t[0] === id; }); }
   selectTab(isHost(wanted) ? wanted : 'bot');
   api('/api/setup/tabs').then(function (r) {
     tabs = r.tabs; tabs.forEach(function (t) { tabById[t.id] = t; });

@@ -1,19 +1,23 @@
 import type { AeroAircraft, AirlinePerformance, LogFlight } from '../aeroconomy/account.js';
 import { AeroconomyError } from '../aeroconomy/http.js';
 import type { Job, Panel, Store } from '../db/store.js';
+import { flightSequence } from '../jobs/sheet.js';
 import { appNow } from '../util/clock.js';
 import { plainText, routeText, truncate } from '../util/format.js';
 import { silentLogger, type Logger } from '../util/log.js';
 import { cancelRecord, pruneCancellations } from './cancellations.js';
 import { ProfitError } from './airlineProfits.js';
 import { adviseFerries, candidatesFor, type AdviceFlight, type AdviceSource, type FerryAdvice } from './ferryAdvice.js';
-import { listPostRecords, loadPostRecord, prunePostRecords, referralFor, savePostRecord, type PostRecord, type Referral } from './operationsReferral.js';
+import { listPostRecords, loadPostRecord, prunePostRecords, referralFor, savePostRecord, type PostedReport, type PostRecord, type Referral } from './operationsReferral.js';
+import { DEFAULT_PLACES, destinationsFor, partsIn, savedOpsSettings, type OpsDestinations, type OpsSection, type OpsView } from './operationsSettings.js';
 
 /**
- * The Operations Update: once a day, when the landing windows of a day's flights have closed, a plain post in one channel saying how the airline did: its profit,
- * the flights completed and cancelled (and why), where the aircraft those cancelled flights were for are now and whether they have to be ferried to where they are
- * needed next, what each aircraft that flew earned, its customer service rating with a trend, and its government subsidy.
- * It is from the bot, in no one's voice, and pings nobody.
+ * The Operations Update: once a day, when the landing windows of a day's flights have closed, a plain post saying how the airline did: its profit, the flights
+ * completed and cancelled (and why), where the aircraft those cancelled flights were for are now and whether they have to be ferried to where they are needed next,
+ * what each aircraft earned, its customer service rating with a trend, and its government subsidy. It is from the bot, in no one's voice, and pings nobody.
+ *
+ * There are two reports: the main one, which stays in its channel, and the managers' one, which is taken down a day later. Which parts go in which, and in which
+ * channels, is chosen for each airline on the settings page (operationsSettings.ts).
  *
  * A *period* is what one update covers: from the end of the one before to the moment the last window of a day's flights closed. Because one update starts exactly
  * where the last stopped, no flight is counted in two of them or in none. Flights are counted by when they landed (from the aircraft's logbook, which is also where
@@ -162,6 +166,8 @@ const MAX_LISTED = 20;
 const MAX_AIRCRAFT = 30;
 /** The most cancelled flights whose aircraft are spoken of one by one (those that must be ferried first); any more are counted. */
 const MAX_ADVICE = 10;
+/** The most flight IDs one entry names. */
+const MAX_CODES = 4;
 /** The most other aircraft named as being at the same airport. */
 const MAX_ALSO = 3;
 /** The longest an aircraft's entry may be, so the code block around a ferry is never cut open. */
@@ -231,14 +237,28 @@ export function adviceLine(a: FerryAdvice): string {
   return (a.kind === 'ferry' || a.kind === 'in-place' || a.kind === 'no-later-flight') && a.confirmed ? `${text}\nConfirmed by management.` : text;
 }
 
+/** The cancelled flights an entry is about. */
+const flightsOf = (a: FerryAdvice): AdviceFlight[] => [a.flight, ...(a.rest ?? [])];
+
+/** `TST-1`, `TST-1 and TST-2`, or `TST-1, TST-2, TST-3, TST-4 and 2 more`. */
+function inWords(items: readonly string[]): string {
+  const shown = items.slice(0, MAX_CODES);
+  if (items.length > shown.length) return `${shown.join(', ')} and ${items.length - shown.length} more`;
+  return shown.length > 1 ? `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}` : (shown[0] ?? '');
+}
+
 function adviceText(a: FerryAdvice): string {
   const md = (s: string, max: number): string => plainText(truncate(s, max));
-  const code = md(a.flight.code, 24);
+  const flights = flightsOf(a);
+  const code = inWords(flights.map((f) => md(f.code, 24)));
+  const one = flights.length === 1;
+  if (a.kind === 'joined') return '';
   if (a.kind === 'no-aircraft') {
+    const which = `so I can't tell which aircraft ${one ? 'it was' : 'they were'} for.`;
     const cannot =
       a.why === 'no-type'
-        ? "The schedule does not say what type of aircraft it needs, so I can't tell which aircraft it was for."
-        : `No ${md(a.flight.aircraft ?? 'aircraft', 24)} is at ${md(a.flight.dep, 8)} now, so I can't tell which aircraft it was for.`;
+        ? `The schedule does not say what type of aircraft ${one ? 'it needs' : 'they need'}, ${which}`
+        : `No ${md(a.flight.aircraft ?? 'aircraft', 24)} is at ${md(a.flight.dep, 8)} now, ${which}`;
     return `**${code}**\n${cannot}${a.asked ? " I've asked management and will update this when they answer." : ''}`;
   }
   if (a.kind === 'not-used') return `**${code}** - no action required\nManagement confirmed no aircraft was used.`;
@@ -267,49 +287,65 @@ function adviceText(a: FerryAdvice): string {
  */
 function adviceEntries(ferries: readonly FerryAdvice[]): string[] {
   const rank = (a: FerryAdvice): number => (a.kind === 'ferry' ? 0 : a.kind === 'no-aircraft' ? 1 : 2);
-  const ordered = [...ferries].sort((a, b) => rank(a) - rank(b));
+  const ordered = ferries.filter((a) => a.kind !== 'joined').sort((a, b) => rank(a) - rank(b));
   const entries = ordered.slice(0, MAX_ADVICE).map(adviceLine);
   const rest = ordered.slice(MAX_ADVICE);
   const more = (kind: (a: FerryAdvice) => boolean): number => rest.filter(kind).length;
   const ferry = more((a) => a.kind === 'ferry');
   const unknown = more((a) => a.kind === 'no-aircraft');
+  const unmatched = rest.filter((a) => a.kind === 'no-aircraft').reduce((sum, a) => sum + flightsOf(a).length, 0);
   if (ferry > 0) entries.push(`…and ${ferry} more aircraft to ferry.`);
-  if (unknown > 0) entries.push(`…and ${unknown} more cancelled flights I couldn't match to an aircraft.`);
+  if (unknown > 0) entries.push(`…and ${unmatched} more cancelled flights I couldn't match to an aircraft.`);
   if (rest.length - ferry - unknown > 0) entries.push(`…and ${rest.length - ferry - unknown} more aircraft, no action required.`);
   return entries;
 }
 
-/** The message for an update. Pure: the same report always gives the same message. */
-export function composeOperationsUpdate(r: OperationsReport): OperationsMessage {
-  const lines = [`**${plainText(r.airline)}** · flights of ${longDay(r.day)}`, ''];
-  lines.push(r.profit ? `**Airline profit:** ${money(r.profit.total)}` : `**Airline profit:** not available (${r.profitProblem ?? 'it could not be read'})`);
-  lines.push(`**Flights completed:** ${r.completed}`);
-  lines.push(`**Flights cancelled:** ${r.cancelled.length}`);
+const TITLES: Record<OpsView, string> = { main: 'Operations Update', managers: 'Operations Update (managers)' };
+
+/** What each aircraft that flew earned, one line each. */
+function aircraftLines(profit: NonNullable<OperationsReport['profit']>): string[] {
+  const lines = profit.aircraft.slice(0, MAX_AIRCRAFT).map((a) => `**${plainText(a.name)}**${a.type ? ` (${plainText(a.type)})` : ''} · ${a.flights} ${a.flights === 1 ? 'flight' : 'flights'} · ${money(a.profit)}`);
+  if (profit.aircraft.length > lines.length) lines.push(`…and ${profit.aircraft.length - lines.length} more aircraft`);
+  return lines.length > 0 ? lines : ['No aircraft flew in this period.'];
+}
+
+/**
+ * One of the two reports: the parts of the update chosen for it. Pure: the same report and choice always give the same message. Where the choice comes to nothing
+ * (see `hasContent`) the message is only its heading.
+ */
+export function composeOperationsUpdate(r: OperationsReport, parts: ReadonlySet<OpsSection> = partsIn(DEFAULT_PLACES, 'main'), view: OpsView = 'main'): OperationsMessage {
+  const figures: string[] = [];
+  if (parts.has('profit')) figures.push(r.profit ? `**Airline profit:** ${money(r.profit.total)}` : `**Airline profit:** not available (${r.profitProblem ?? 'it could not be read'})`);
+  if (parts.has('completed')) figures.push(`**Flights completed:** ${r.completed}`);
+  if (parts.has('cancelled')) figures.push(`**Flights cancelled:** ${r.cancelled.length}`);
+  const lines = [`**${plainText(r.airline)}** · flights of ${longDay(r.day)}`, ...(figures.length > 0 ? ['', ...figures] : [])];
   const fields: OperationsMessage['fields'] = [];
 
-  if (r.cancelled.length > 0) {
-    fields.push(...fieldsOf('Cancelled flights and why', cancelledLines(r.cancelled)));
+  if (parts.has('cancelled') && r.cancelled.length > 0) fields.push(...fieldsOf('Cancelled flights and why', cancelledLines(r.cancelled)));
+  if (parts.has('ferries') && r.cancelled.length > 0) {
     // Every aircraft is listed, so a reader sees at once that those without a ferry were looked at. (When the aircraft could not be read nobody can tell, and that is said.)
     if (r.ferries) fields.push(...fieldsOf('Aircraft from cancelled flights', adviceEntries(r.ferries), '\n\n', ENTRY_LIMIT));
     else fields.push({ name: 'Aircraft from cancelled flights', value: `Not available (${r.ferriesProblem ?? 'the airline\'s aircraft could not be read'}).` });
   }
-
-  if (r.profit) {
-    const aircraft = r.profit.aircraft.slice(0, MAX_AIRCRAFT).map((a) => `**${plainText(a.name)}**${a.type ? ` (${plainText(a.type)})` : ''} · ${a.flights} ${a.flights === 1 ? 'flight' : 'flights'} · ${money(a.profit)}`);
-    if (r.profit.aircraft.length > MAX_AIRCRAFT) aircraft.push(`…and ${r.profit.aircraft.length - MAX_AIRCRAFT} more aircraft`);
-    fields.push(...fieldsOf('Profit by aircraft', aircraft.length > 0 ? aircraft : ['No aircraft flew in this period.']));
+  if (parts.has('byAircraft')) {
+    if (r.profit) fields.push(...fieldsOf('Profit by aircraft', aircraftLines(r.profit)));
+    else fields.push({ name: 'Profit by aircraft', value: `Not available (${r.profitProblem ?? 'it could not be read'}).` });
   }
 
+  const service = parts.has('service');
+  const subsidy = parts.has('subsidy');
   if (r.performance) {
     const { reading, before } = r.performance;
-    fields.push({
-      name: 'Customer service',
-      value: reading.satisfaction === null ? 'Not available for this airline.' : `**${pct(reading.satisfaction)}** ${trendText(reading.satisfaction, before)}\nOver the last ${reading.satisfactionDays ?? 30} days.`,
-    });
+    if (service) {
+      fields.push({
+        name: 'Customer service',
+        value: reading.satisfaction === null ? 'Not available for this airline.' : `**${pct(reading.satisfaction)}** ${trendText(reading.satisfaction, before)}\nOver the last ${reading.satisfactionDays ?? 30} days.`,
+      });
+    }
     const s = reading.subsidy;
-    if (!s.available) {
+    if (subsidy && !s.available) {
       fields.push({ name: 'Government subsidy', value: 'Not available for this airline.' });
-    } else {
+    } else if (subsidy) {
       const judged = [
         s.satisfaction !== null ? `satisfaction ${pct(s.satisfaction)}${s.satisfactionRequired !== null ? ` (needs ${pct(s.satisfactionRequired)})` : ''}` : null,
         s.reliability !== null ? `reliability ${pct(s.reliability)}` : null,
@@ -326,35 +362,41 @@ export function composeOperationsUpdate(r: OperationsReport): OperationsMessage 
           .join('\n'),
       });
     }
-  } else {
-    fields.push({ name: 'Customer service and government subsidy', value: `Not available (${r.performanceProblem ?? 'they could not be read'}).` });
+  } else if (service || subsidy) {
+    const name = service && subsidy ? 'Customer service and government subsidy' : service ? 'Customer service' : 'Government subsidy';
+    fields.push({ name, value: `Not available (${r.performanceProblem ?? 'it could not be read'}).` });
   }
 
   return fit({
-    title: 'Operations Update',
+    title: TITLES[view],
     description: lines.join('\n'),
     fields: fields.slice(0, 25),
-    footer: `Flights that landed ${stamp(r.periodStart)} to ${stamp(r.periodEnd)} UTC`,
+    footer: `Flights that landed ${stamp(r.periodStart)} to ${stamp(r.periodEnd)} UTC${view === 'managers' ? ' · removed after 24 hours' : ''}`,
   });
 }
+
+/** Whether a report has anything under its heading: one that has not is not posted. */
+export const hasContent = (m: OperationsMessage): boolean => m.fields.length > 0 || m.description.includes('\n');
 
 /* ------------------------------------------------------------------ the service */
 
 export interface OperationsOptions {
   store: Store;
-  /** The channel the updates go in. */
-  channelId: string;
-  /** Whether the bot can see that channel (it is in the server). */
-  reachable: (channelId: string) => boolean;
-  /** Why the update can't be posted there although the bot has the channel (a permission is missing), in words; null when nothing is in the way. */
-  problem?: (channelId: string) => string | null;
-  /** The airlines whose updates go in it: the panels of the server the channel is in. */
+  /** The channel built into the program and the server it is in; null where there is none, or the bot is not in that server. */
+  builtIn?: () => { channelId: string; guildId: string } | null;
+  /** Every airline the bot runs. */
   panels: () => Panel[];
+  /** Why a report can't be posted in a channel (it is gone, or a permission is missing), in words; null when nothing is in the way. */
+  problem?: (channelId: string) => string | null;
+  /** The channels of the roles that add profit to the sheet (Who can do what), or the owner's: where the managers' report goes unless a channel is chosen for it. */
+  managers: (panel: Panel) => string[];
+  /** Note a report just posted for the managers, so it is taken down a day later. */
+  notice?: (channelId: string, messageId: string) => void;
   /** Each of an airline's aircraft with the flights in its logbook. Without it the update has no profit. */
   fleet?: (panel: Panel) => Promise<Array<{ aircraft: AeroAircraft; flights: LogFlight[] }>>;
   /** The airline's customer service and subsidy. Without it the update has neither. */
   performance?: (panel: Panel) => Promise<AirlinePerformance | null>;
-  /** Post an update in the channel: the message it landed as (its ID may be unknown), or null when it did not go. */
+  /** Post a report in a channel: the message it landed as (its ID may be unknown), or null when it did not go. */
   post: (channelId: string, message: OperationsMessage) => Promise<{ id: string | null } | null>;
   /** Whether there is anybody to ask which aircraft a cancelled flight was for (managers with somewhere to be told). Without it nobody is asked. */
   canRefer?: (panel: Panel) => boolean;
@@ -394,8 +436,10 @@ export class OperationsUpdate {
   /** The pass under way, if one is (see `kick`). */
   private working: Promise<number> | null = null;
   private stopped = false;
-  /** What the log was last told stands in the way of posting, and when. */
-  private told: { problem: string; at: number } | null = null;
+  /** What the log was last told stands in the way of posting each airline's update, and when. */
+  private readonly told = new Map<number, { problem: string; at: number }>();
+  /** The airlines the log has been told have nowhere for an update to go: said once. */
+  private readonly toldNowhere = new Set<number>();
 
   constructor(private readonly o: OperationsOptions) {
     this.store = o.store;
@@ -431,21 +475,21 @@ export class OperationsUpdate {
     await this.working?.catch(() => undefined);
   }
 
+  /** The settings of an airline's update were changed: look at it again at the next pass, not in ten minutes. */
+  changed(panelId: number): void {
+    this.lookAt.delete(panelId);
+    this.told.delete(panelId);
+    this.toldNowhere.delete(panelId);
+    this.retryAt = 0;
+  }
+
   /** One pass: post each update that is due. Returns how many went. Never throws. */
   async run(): Promise<number> {
     try {
       const now = this.now();
-      // (No such channel: a copy of the bot that is not in the server it belongs to, which has nothing to be told about.)
-      if (this.stopped || now < this.retryAt || !this.o.reachable(this.o.channelId)) return 0;
-      const panels = this.o.panels();
-      const problem = this.o.problem?.(this.o.channelId) ?? (panels.length === 0 ? 'no airline has a panel in the server its channel is in' : null);
-      if (problem) {
-        this.cannotPost(problem, now);
-        return 0;
-      }
-      this.told = null;
+      if (this.stopped || now < this.retryAt) return 0;
       let posted = 0;
-      for (const panel of panels) {
+      for (const panel of this.o.panels()) {
         // One airline's fault is not another's, and is not repeated every minute.
         try {
           posted += await this.runPanel(panel, now);
@@ -469,10 +513,17 @@ export class OperationsUpdate {
   }
 
   /** Something stands in the way of posting: say so where the person running the bot can see it, when it starts and every few hours after. */
-  private cannotPost(problem: string, now: number): void {
-    if (this.told?.problem === problem && now - this.told.at < REMIND_MS) return;
-    this.told = { problem, at: now };
-    this.log.warn(`The Operations Update can't be posted: ${problem}. Once that is put right, any update from the last three days still goes.`);
+  private cannotPost(panel: Panel, problem: string, now: number): void {
+    const last = this.told.get(panel.id);
+    if (last?.problem === problem && now - last.at < REMIND_MS) return;
+    this.told.set(panel.id, { problem, at: now });
+    this.log.warn(`The Operations Update for ${panel.airlineName} can't be posted: ${problem}. Once that is put right, any update from the last three days still goes.`);
+  }
+
+  /** Where an airline's two reports go and what is in each; null when nothing is to be posted for it. */
+  private destinations(panel: Panel): OpsDestinations | null {
+    const built = this.o.builtIn?.() ?? null;
+    return destinationsFor(savedOpsSettings(this.store, panel.id), built && built.guildId === panel.guildId ? built.channelId : null, () => this.o.managers(panel));
   }
 
   /** A read that may work later: say what is being waited for, and until when. */
@@ -484,6 +535,23 @@ export class OperationsUpdate {
   private async runPanel(panel: Panel, now: number): Promise<number> {
     // The schedule is looked at when something may be due, not every minute: the flights an airline has had pile up, and reading them all is the cost.
     if (now < (this.lookAt.get(panel.id) ?? 0)) return 0;
+    const to = this.destinations(panel);
+    if (!to) {
+      if (!this.toldNowhere.has(panel.id)) {
+        this.toldNowhere.add(panel.id);
+        this.log.info(`No Operations Update is posted for ${panel.airlineName}: no channel is chosen for it, or every part is set to Not shown (settings page, Operations Update)`);
+      }
+      this.lookAt.set(panel.id, now + LOOK_MS);
+      return 0;
+    }
+    // Both reports go together: while the main one can't be posted, neither is.
+    const trouble = (channelId: string): string | null => this.o.problem?.(channelId) ?? null;
+    const blocked = to.mainChannel ? trouble(to.mainChannel) : to.managerChannels.every((c) => trouble(c) !== null) ? trouble(to.managerChannels[0] as string) : null;
+    if (blocked) {
+      this.cannotPost(panel, blocked, now);
+      return 0;
+    }
+    this.told.delete(panel.id);
     const cutKey = `${KV.cut}${panel.id}`;
     let before = this.num(cutKey);
     const days = flightDays(this.store.listFlightWindows(panel.id));
@@ -499,11 +567,11 @@ export class OperationsUpdate {
         this.store.setKv(cutKey, String(before));
         continue;
       }
-      const built = await this.build(panel, day, before ?? day.closesAt - DAY, now);
+      const built = await this.build(panel, day, before ?? day.closesAt - DAY, now, new Set([...to.parts.main, ...to.parts.managers]));
       // (Stopped while the logbooks were being read: nothing is posted, and the update is made at the next start.)
       if (this.stopped) break;
-      const message = built === 'later' ? null : await this.o.post(this.o.channelId, composeOperationsUpdate(built.report));
-      if (built === 'later' || !message) {
+      const sent = built === 'later' ? null : await this.send(panel, built.report, to);
+      if (built === 'later' || !sent) {
         this.retryAt = now + RETRY_MS;
         if (built !== 'later') this.log.warn(`The Operations Update for ${panel.airlineName} did not go to Discord; it is tried again in half an hour`);
         break;
@@ -512,9 +580,11 @@ export class OperationsUpdate {
       before = day.closesAt;
       const satisfaction = built.report.performance?.reading.satisfaction;
       if (satisfaction !== null && satisfaction !== undefined) this.store.setKv(`${KV.satisfaction}${panel.id}`, String(satisfaction));
+      // (A day with nothing in it for either report is done with, and not counted.)
+      if (sent.count === 0) continue;
       posted++;
       this.log.info(`Posted the Operations Update for ${panel.airlineName}, flights of ${day.day}`);
-      await this.openQuestions(panel, built, message.id);
+      await this.openQuestions(panel, built, sent.posts);
     }
     // Nothing was due: look again when the next day's windows have closed, or in ten minutes if that is sooner. Something was: look again at the next pass.
     if (dueCount === 0) this.lookAt.set(panel.id, Math.min(now + LOOK_MS, ...days.filter((d) => (before === null || d.closesAt > before) && d.closesAt + GRACE_MS > now).map((d) => d.closesAt + GRACE_MS)));
@@ -524,11 +594,53 @@ export class OperationsUpdate {
     return posted;
   }
 
-  /** Write down what was posted and ask management about each flight whose aircraft could not be told, so their answer can change the post. */
-  private async openQuestions(panel: Panel, built: Built, messageId: string | null): Promise<void> {
+  /**
+   * Post the two reports. Null when what had to go did not, so it is tried again: the main report, or the managers' one where it is the only one. A managers' report
+   * that does not go after the main one has is not sent again. `count` is how many messages were posted, and `posts` those whose ID is known.
+   */
+  private async send(panel: Panel, report: OperationsReport, to: OpsDestinations): Promise<{ count: number; posts: PostedReport[] } | null> {
+    const posts: PostedReport[] = [];
+    let count = 0;
+    const note = (channelId: string, messageId: string | null, view: OpsView): void => {
+      count++;
+      if (messageId) posts.push({ channelId, messageId, view, parts: [...to.parts[view]] });
+    };
+    const main = composeOperationsUpdate(report, to.parts.main, 'main');
+    if (to.mainChannel && hasContent(main)) {
+      const sent = await this.o.post(to.mainChannel, main);
+      if (!sent) return null;
+      note(to.mainChannel, sent.id, 'main');
+    }
+    const forManagers = composeOperationsUpdate(report, to.parts.managers, 'managers');
+    if (!hasContent(forManagers)) return { count, posts };
+    if (to.parts.managers.size > 0 && to.managerChannels.length === 0) this.log.warn(`The managers of ${panel.airlineName} have no channel for their Operations Update: choose one on the settings page`);
+    const mainWent = count > 0;
+    let told = false;
+    for (const channelId of to.managerChannels) {
+      try {
+        const sent = await this.o.post(channelId, forManagers);
+        if (!sent) {
+          this.log.warn(`The managers' report of ${panel.airlineName} did not go to channel ${channelId}`);
+          continue;
+        }
+        told = true;
+        if (sent.id) this.o.notice?.(channelId, sent.id);
+        note(channelId, sent.id, 'managers');
+      } catch (e) {
+        this.log.warn(`Could not send the managers of ${panel.airlineName} their Operations Update`, e);
+      }
+    }
+    if (!mainWent && !told && to.managerChannels.length > 0) return null;
+    return { count, posts };
+  }
+
+  /** Write down what was posted and ask management about each flight whose aircraft could not be told, so their answer can change the posts that show it. */
+  private async openQuestions(panel: Panel, built: Built, posts: PostedReport[]): Promise<void> {
+    const showing = posts.filter((p) => p.parts.includes('ferries'));
     const asked = (built.report.ferries ?? []).flatMap((a, i) => (a.kind === 'no-aircraft' && a.asked ? [i] : []));
-    if (asked.length === 0 || !messageId) return;
-    const record: PostRecord = { panelId: panel.id, channelId: this.o.channelId, messageId, postedAt: this.now(), report: built.report, fleet: built.fleet, needs: built.needs, unasked: asked };
+    const first = showing[0];
+    if (asked.length === 0 || !first) return;
+    const record: PostRecord = { panelId: panel.id, channelId: first.channelId, messageId: first.messageId, posts: showing, postedAt: this.now(), report: built.report, fleet: built.fleet, needs: built.needs, unasked: asked };
     savePostRecord(this.store, record);
     await this.putQuestions(panel, record);
   }
@@ -568,7 +680,7 @@ export class OperationsUpdate {
   }
 
   /** What the update for a period says. `'later'` when something could not be read for a reason that may pass, and there is still time to wait. */
-  private async build(panel: Panel, day: FlightDay, start: number, now: number): Promise<Built | 'later'> {
+  private async build(panel: Panel, day: FlightDay, start: number, now: number, show: ReadonlySet<OpsSection>): Promise<Built | 'later'> {
     const end = day.closesAt;
     const patient = now < end + GRACE_MS + PATIENCE_MS;
     const jobs = this.store.listJobs(panel.id).filter((j) => j.status !== 'removed');
@@ -578,7 +690,9 @@ export class OperationsUpdate {
     let profitProblem: string | null = 'no Aeroconomy access is set up';
     let landed: number | null = null;
     let fleetNow: AeroAircraft[] | null = null;
-    if (this.o.fleet) {
+    // Only what is shown somewhere is read, so a part that is switched off never holds the update up.
+    const wantsFleet = (['profit', 'completed', 'byAircraft', 'ferries'] as const).some((part) => show.has(part));
+    if (this.o.fleet && wantsFleet) {
       try {
         const aircraft: NonNullable<OperationsReport['profit']>['aircraft'] = [];
         // A retry (the post did not go, or something else could not be read) does not read every logbook again.
@@ -607,7 +721,7 @@ export class OperationsUpdate {
     // Customer service and the subsidy.
     let performance: OperationsReport['performance'] = null;
     let performanceProblem: string | null = 'no Aeroconomy access is set up';
-    if (this.o.performance) {
+    if (this.o.performance && (show.has('service') || show.has('subsidy'))) {
       try {
         const reading = await this.o.performance(panel);
         if (reading) {
@@ -643,10 +757,20 @@ export class OperationsUpdate {
       .filter((a) => a.airport !== undefined)
       .map((a) => ({ serial: a.serial, registration: a.registration, type: a.type, ...(a.airport !== undefined ? { airport: a.airport } : {}), ...(a.lessee !== undefined ? { lessee: a.lessee } : {}) }));
     let needs: AdviceFlight[] = [];
-    if (fleetNow && cancelledJobs.length > 0) {
+    if (fleetNow && cancelledJobs.length > 0 && show.has('ferries')) {
       const flightOf = (job: Job): AdviceFlight => {
         const legs = this.store.listLegs(job.id);
-        return { code: job.code, aircraft: job.aircraft, dep: (legs[0]?.dep ?? '').toUpperCase(), route: routeText(legs), opens: job.availableFrom, closes: job.deadline };
+        const last = legs[legs.length - 1];
+        return {
+          code: job.code,
+          aircraft: job.aircraft,
+          dep: (legs[0]?.dep ?? '').toUpperCase(),
+          ...(last ? { arr: last.arr.toUpperCase() } : {}),
+          route: routeText(legs),
+          opens: job.availableFrom,
+          closes: job.deadline,
+          sequence: flightSequence(job.notes),
+        };
       };
       needs = jobs.filter((j) => j.status === 'open' && j.completedAt === null && (j.deadline === null || j.deadline > now) && cancelRecord(this.store, panel.id, j.id) === null).map(flightOf);
       // Where the aircraft could not be told, management is asked (when there is anybody to ask, and anybody to choose between).
