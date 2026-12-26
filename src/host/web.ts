@@ -245,7 +245,10 @@ export async function startWebServer(opts: WebOptions): Promise<WebServer> {
     if (req.method === 'GET' && url.pathname === '/') return send(res, 200, renderPage(opts.version), 'text/html; charset=utf-8');
     if (req.method === 'GET' && url.pathname === '/api/state') return json(res, 200, { ...opts.supervisor.state(), update: opts.updates.status(), ...(opts.backups ? { backup: opts.backups.status() } : {}), sponsor: BUILT_IN_SPONSOR });
     // Every scheduled check's and outside connection's last outcome, for the Status tab. Empty while the bot is not running.
-    if (req.method === 'GET' && url.pathname === '/api/status') return json(res, 200, { entries: opts.supervisor.health()?.all() ?? {} });
+    if (req.method === 'GET' && url.pathname === '/api/status') {
+      const health = opts.supervisor.health();
+      return json(res, 200, { entries: health?.all() ?? {}, bitInProgress: health?.bitInProgress() ?? false });
+    }
     if (req.method === 'GET' && url.pathname === '/api/logs') {
       const count = Math.min(Math.max(Number(url.searchParams.get('n')) || 200, 1), 500);
       return json(res, 200, { lines: opts.tail(count) });

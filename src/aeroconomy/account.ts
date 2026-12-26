@@ -259,6 +259,7 @@ function aircraftFrom(raw: unknown): AeroAircraft | null {
   if (!row.success) return null;
   const serial = Number(row.data.serial);
   if (!Number.isSafeInteger(serial) || serial <= 0) return null;
+  const maintenanceAt = maintenanceUntil(row.data.maintenance);
   return {
     serial,
     registration: row.data.registration ?? null,
@@ -275,7 +276,7 @@ function aircraftFrom(raw: unknown): AeroAircraft | null {
     ...(percent(row.data.wear) !== null ? { interiorWear: percent(row.data.wear) as number } : {}),
     ...(percent(row.data.damage) !== null ? { exteriorWear: percent(row.data.damage) as number } : {}),
     ...(lesseeOf(row.data.lessee) !== null ? { lessee: lesseeOf(row.data.lessee) as { airlineId: number | null } } : {}),
-    ...(row.data.maintenance !== undefined ? { underMaintenance: isSaid(row.data.maintenance), ...(maintenanceUntil(row.data.maintenance) !== null ? { maintenanceUntil: maintenanceUntil(row.data.maintenance) as number } : {}) } : {}),
+    ...(row.data.maintenance !== undefined ? { underMaintenance: isSaid(row.data.maintenance), ...(maintenanceAt !== null ? { maintenanceUntil: maintenanceAt } : {}) } : {}),
     ...(typeof row.data.is_flyable === 'boolean' ? { isFlyable: row.data.is_flyable } : {}),
     ...(typeof row.data.systems_failure === 'boolean' ? { systemsFailure: row.data.systems_failure } : {}),
     ...(typeof row.data.airborne === 'boolean' ? { airborne: row.data.airborne } : {}),

@@ -597,16 +597,18 @@ namespace FlightPanelBot
 
         private void OnPhase(string phase, string text)
         {
+            // The settings page (the Status tab first, so its own built-in connection test is seen running) is opened once,
+            // automatically, the moment the bot has anything to show: every time it is closed and run again, not only while
+            // it is locked or not yet set up. A protected build still shows its password box there first; nothing here skips it.
+            if (!openedSetup && status != null && status.SettingsUrl != null) { openedSetup = true; OpenSettings(); }
+
             if (phase == "locked")
             {
-                // The setup page shows nothing but the box for the password, so it is put in front of them.
                 Balloon("setup", "Password needed", "Click here to enter the password.", ToolTipIcon.Info);
-                if (!openedSetup && status != null && status.SettingsUrl != null) { openedSetup = true; OpenSettings(); }
             }
             else if (phase == "needs-setup")
             {
                 Balloon("setup", "Finish setting up", "Click here to enter your Discord bot token.", ToolTipIcon.Info);
-                if (!openedSetup && status != null && status.SettingsUrl != null) { openedSetup = true; OpenSettings(); }
             }
             else if (phase == "online" && !announcedOnline)
             {

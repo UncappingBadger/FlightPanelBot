@@ -49,6 +49,7 @@ const job = (over: Partial<Job> = {}): Job => ({
   completedAt: null,
   completedBy: null,
   completedVia: null,
+  divertVia: null,
   ...over,
 });
 const view = (over: Partial<Job> = {}, route: Array<[string, string]> = [['KJFK', 'KBOS']]): JobView => ({

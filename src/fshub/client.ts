@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { readTextCapped } from '../util/http.js';
+import { readTextCapped, tracked } from '../util/http.js';
 import { silentLogger, type Logger } from '../util/log.js';
 import { since } from '../util/clock.js';
 
@@ -446,15 +446,8 @@ export class FsHubClient implements FsHubApi {
 
   /** One GET. 404 and 204 come back as plain statuses; everything else that isn't a success throws a FsHubError. Its outcome is passed
    *  to `onResult`, for the Status page. */
-  private async get(path: string): Promise<{ status: number; json: unknown }> {
-    try {
-      const value = await this.getAttempt(path);
-      this.onResult(true, null);
-      return value;
-    } catch (e) {
-      this.onResult(false, e instanceof Error ? e.message : String(e));
-      throw e;
-    }
+  private get(path: string): Promise<{ status: number; json: unknown }> {
+    return tracked(this.onResult, () => this.getAttempt(path));
   }
 
   private async getAttempt(path: string): Promise<{ status: number; json: unknown }> {

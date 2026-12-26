@@ -1,5 +1,5 @@
 import { colLetter, type SheetRef } from '../jobs/sheet.js';
-import { readTextCapped } from '../util/http.js';
+import { readTextCapped, tracked } from '../util/http.js';
 import { GoogleAuthError, type TokenProvider } from './serviceAccount.js';
 
 export type SheetsErrorCode =
@@ -85,15 +85,8 @@ export class SheetsApi implements SheetsPort {
     this.titles.delete(this.titleKey(ref));
   }
 
-  private async call(method: 'GET' | 'POST', url: string, body?: unknown): Promise<any> {
-    try {
-      const value = await this.callAttempt(method, url, body);
-      this.onResult(true, null);
-      return value;
-    } catch (e) {
-      this.onResult(false, e instanceof Error ? e.message : String(e));
-      throw e;
-    }
+  private call(method: 'GET' | 'POST', url: string, body?: unknown): Promise<any> {
+    return tracked(this.onResult, () => this.callAttempt(method, url, body));
   }
 
   private async callAttempt(method: 'GET' | 'POST', url: string, body?: unknown): Promise<any> {

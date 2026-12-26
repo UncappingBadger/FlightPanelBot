@@ -53,7 +53,7 @@ export function renderPage(version: string): string {
   label.check { display:flex; gap:8px; align-items:center; font-weight:400; margin:10px 0 0; }
   ol, ul { padding-left:20px; margin:0 0 12px; } li { margin:4px 0; }
   summary { cursor:pointer; }
-  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:12px; } .row.end { justify-content:flex-end; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:12px; } .row.end { justify-content:flex-end; } .row.center { justify-content:center; }
   .msg, .out { margin-top:10px; padding:8px 12px; border:1px solid var(--rule); border-radius:6px; background:var(--box); }
   .msg.bad, .out.bad { color:var(--bad); border-color:#5a2a2a; }
   .out { overflow-wrap:anywhere; } .out div + div { margin-top:3px; }
@@ -77,8 +77,10 @@ export function renderPage(version: string): string {
   nav#nav { position:sticky; top:8px; align-self:start; max-height:calc(100vh - 16px); overflow:auto; scrollbar-width:thin; padding:0 0 8px; direction:rtl; }
   nav#nav > * { direction:ltr; }
   nav#nav h4 { margin:14px 12px 4px; font-size:11px; text-transform:uppercase; letter-spacing:.07em; color:var(--dim); } nav#nav h4:first-child { margin-top:6px; }
-  nav#nav button { display:block; width:100%; text-align:left; background:transparent; color:#9a9a9a; border:0; border-left:3px solid transparent; border-radius:8px 0 0 8px; padding:6px 10px; font-size:13px; }
+  nav#nav button { display:flex; align-items:center; gap:8px; width:100%; text-align:left; background:transparent; color:#9a9a9a; border:0; border-left:3px solid transparent; border-radius:8px 0 0 8px; padding:6px 10px; font-size:13px; }
+  nav#nav button::before { content:''; width:5px; height:5px; border-radius:50%; background:transparent; flex:none; }
   nav#nav button:hover { background:var(--box); color:#fff; } nav#nav button.on { background:var(--panel); color:#fff; border-left-color:var(--gold); }
+  nav#nav button.on::before { background:var(--gold); }
   nav#nav button:focus-visible { outline-offset:-2px; }
   #panes { background:var(--panel); border-radius:8px; padding:2px 20px 20px; min-width:0; }
   section { padding:16px 0 0; } #s-invite { border-top:1px solid var(--rule); margin-top:18px; }
@@ -100,16 +102,16 @@ export function renderPage(version: string): string {
   .sp-crumb b { color:#cccccc; }
   .sp-sponsor:not(.hidden) { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--dim); text-transform:uppercase; letter-spacing:.04em; }
   .sp-sponsor img { height:22px; max-width:120px; object-fit:contain; }
-  .sp-head { text-align:center; padding:10px 0 18px; }
-  .sp-badge { display:inline-block; border:1px solid var(--edge); border-radius:20px; padding:3px 14px; font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); }
+  .sp-head { text-align:center; padding:10px 0 14px; }
+  .sp-badge { display:inline-block; border:2px solid var(--edge); border-radius:999px; padding:10px 32px; font-size:24px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); margin:0 0 10px; }
   .sp-badge.ok { border-color:var(--ok); color:var(--ok); } .sp-badge.bad { border-color:var(--bad); color:var(--bad); }
-  .sp-headline { font-size:28px; font-weight:700; letter-spacing:.03em; margin:10px 0 4px; color:var(--ok); }
-  .sp-headline.bad { color:var(--bad); }
   .sp-sub { color:var(--muted); font-size:12.5px; }
-  .sp-sector { margin:20px 0 0; }
-  .sp-sector h4 { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--dim); border-bottom:1px solid var(--rule); padding-bottom:6px; margin:0 0 2px; }
+  .sp-sector { margin:14px 0 0; }
+  .sp-sector h4 { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--dim); border-bottom:1px solid var(--rule); padding-bottom:4px; margin:0 0 2px; }
+  #sp-sectors { columns:2 300px; column-gap:24px; }
+  #sp-sectors .sp-sector { break-inside:avoid; }
   table.sp-table { width:100%; border-collapse:collapse; font-size:12.5px; }
-  table.sp-table td { padding:6px 4px; border-top:1px solid var(--rule); vertical-align:middle; }
+  table.sp-table td { padding:5px 4px; border-top:1px solid var(--rule); vertical-align:middle; }
   table.sp-table td.sp-tag { width:90px; }
   table.sp-table td.sp-when { width:120px; text-align:right; color:var(--muted); white-space:nowrap; }
   .sp-tagtext { display:inline-block; border-radius:3px; padding:1px 7px; font-size:11px; font-weight:700; letter-spacing:.04em; }
@@ -117,11 +119,14 @@ export function renderPage(version: string): string {
   .sp-tagtext.bad { background:rgba(255,123,123,.12); color:var(--bad); cursor:help; }
   .sp-tagtext.late { background:var(--gold-bg); color:var(--gold); cursor:help; }
   .sp-tagtext.never { background:var(--box); color:var(--dim); }
-  .sp-conn-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:10px; margin-top:10px; }
-  .sp-conn { background:var(--box); border:1px solid var(--rule); border-left:3px solid var(--dim); border-radius:4px; padding:8px 12px; font-size:12.5px; }
+  .sp-tagtext.off { background:var(--box); color:var(--dim); cursor:help; }
+  .sp-conn-grid { display:flex; flex-wrap:wrap; justify-content:center; gap:10px; margin-top:10px; }
+  .sp-conn { flex:1 1 220px; max-width:300px; background:var(--box); border:1px solid var(--rule); border-left:3px solid var(--dim); border-radius:4px; padding:8px 12px; font-size:12.5px; }
   .sp-conn.ok { border-left-color:var(--ok); } .sp-conn.bad { border-left-color:var(--bad); cursor:help; } .sp-conn.never { border-left-color:var(--dim); }
+  .sp-conn.off { border-left-color:var(--dim); cursor:help; }
   .sp-conn .sp-conn-name { display:block; color:#dddddd; font-weight:700; margin-bottom:3px; }
   .sp-conn .sp-conn-state.ok { color:var(--ok); } .sp-conn .sp-conn-state.bad { color:var(--bad); } .sp-conn .sp-conn-state.never { color:var(--dim); }
+  .sp-conn .sp-conn-state.off { color:var(--dim); }
 </style>
 </head>
 <body>
@@ -190,23 +195,22 @@ export function renderPage(version: string): string {
       <div class="sp-sponsor hidden" id="sp-sponsor"><span>Proudly supporting</span><img id="sp-sponsor-logo" alt=""><b id="sp-sponsor-name"></b></div>
     </div>
     <div class="sp-head">
-      <span class="sp-badge" id="sp-badge">CHECKING&hellip;</span>
-      <div class="sp-headline" id="sp-headline">CHECKING&hellip;</div>
+      <div class="sp-badge" id="sp-badge">CHECKING&hellip;</div>
       <div class="sp-sub" id="sp-sub">A one-stop look at everything this bot depends on.</div>
     </div>
-    <div id="sp-sectors"></div>
     <div class="sp-sector">
       <h4>Connections</h4>
       <div class="sp-conn-grid" id="sp-connections"></div>
     </div>
     <div class="sp-sector">
       <h4>This computer</h4>
-      <div class="row" style="margin-top:8px">
+      <div class="row center" style="margin-top:8px">
         <button class="secondary" id="status-restart">Restart the bot</button>
         <button class="secondary" id="status-close">Close the bot</button>
         <button class="danger" id="reset-open" type="button">Reset everything</button>
       </div>
     </div>
+    <div id="sp-sectors"></div>
     <div class="sp-sector">
       <h4>Activity log</h4>
       <div class="row" style="margin-top:8px"><button class="secondary" id="logs-refresh">Refresh log</button></div>
@@ -1148,17 +1152,20 @@ export function renderPage(version: string): string {
   ];
   function checkState(entry, now) {
     if (!entry || entry.at === null) return 'never';
+    if (entry.ok === null) return 'off';
     if (entry.ok === false) return 'bad';
     return now - entry.at > LATE_MS ? 'late' : 'ok';
   }
   function connState(entry) {
     if (!entry || entry.at === null) return 'never';
+    if (entry.ok === null) return 'off';
     return entry.ok ? 'ok' : 'bad';
   }
-  function tagWord(state) { return state === 'ok' ? '[ OK ]' : state === 'bad' ? '[ FAIL ]' : state === 'late' ? '[ LATE ]' : '[ \\u2014 ]'; }
+  function tagWord(state) { return state === 'ok' ? '[ OK ]' : state === 'bad' ? '[ FAIL ]' : state === 'late' ? '[ LATE ]' : state === 'off' ? '[ OFF ]' : '[ \\u2014 ]'; }
   function tagTitle(entry, state) {
     if (state === 'bad') return (entry && entry.detail) || 'Failed.';
     if (state === 'late') return entry && entry.at !== null ? 'Last ran ' + ago(entry.at) + '; expected every few minutes.' : '';
+    if (state === 'off') return (entry && entry.detail) || 'Not set up for this install.';
     return '';
   }
   function sectorTable(items, entries, now) {
@@ -1170,7 +1177,7 @@ export function renderPage(version: string): string {
       var title = tagTitle(entry, state);
       if (title) tag.title = title;
       add(tr, 'td', label);
-      add(tr, 'td', entry && entry.at !== null ? ago(entry.at) : 'never', 'sp-when');
+      add(tr, 'td', entry && entry.at !== null && state !== 'off' ? ago(entry.at) : 'never', 'sp-when');
     });
     return table;
   }
@@ -1178,9 +1185,10 @@ export function renderPage(version: string): string {
     var entry = entries[id] || null, state = connState(entry);
     var div = document.createElement('div'); div.className = 'sp-conn ' + state;
     add(div, 'span', label, 'sp-conn-name');
-    var text = state === 'ok' ? 'SUCCESSFUL CONNECTION' : state === 'bad' ? 'FAILED CONNECTION' : 'Not tried yet';
+    var text = state === 'ok' ? 'SUCCESSFUL CONNECTION' : state === 'bad' ? 'FAILED CONNECTION' : state === 'off' ? (entry.offLabel || 'OFF') : 'Not tried yet';
     add(div, 'span', text, 'sp-conn-state ' + state);
     if (state === 'bad') div.title = (entry && entry.detail) || 'Failed.';
+    if (state === 'off' && entry && entry.detail) div.title = entry.detail;
     return div;
   }
   function renderStatus(r) {
@@ -1197,22 +1205,22 @@ export function renderPage(version: string): string {
       connBox.appendChild(connTile(c[0], c[1], entries));
       if (connState(entries[c[0]]) === 'bad') issues++;
     });
-    var badge = $('sp-badge'), headline = $('sp-headline'), sub = $('sp-sub');
-    if (issues > 0) {
+    var badge = $('sp-badge'), sub = $('sp-sub');
+    if (r.bitInProgress) {
+      badge.className = 'sp-badge'; badge.textContent = 'BUILT-IN TEST RUNNING';
+      sub.textContent = 'Checking every connection this bot depends on now\\u2026';
+    } else if (issues > 0) {
       badge.className = 'sp-badge bad'; badge.textContent = issues + (issues === 1 ? ' ITEM NEEDS ATTENTION' : ' ITEMS NEED ATTENTION');
-      headline.className = 'sp-headline bad'; headline.textContent = 'NEEDS ATTENTION';
       sub.textContent = 'Hover a red or amber tag below for why.';
     } else {
       badge.className = 'sp-badge ok'; badge.textContent = 'ALL CLEAR';
-      headline.className = 'sp-headline'; headline.textContent = 'ALL CHECKS CLEAR';
       sub.textContent = 'Everything the bot depends on is answering.';
     }
   }
   function statusPoll() { api('/api/status').then(renderStatus).catch(function () { statusDown(); }); }
   /* Neither poll above could reach the bot at all (not just one failed check): the one place the server owner is told, since this is the first page they see. */
   function statusDown() {
-    $('sp-badge').className = 'sp-badge bad'; $('sp-badge').textContent = 'NO CONTACT';
-    $('sp-headline').className = 'sp-headline bad'; $('sp-headline').textContent = 'LOST CONTACT WITH THE BOT';
+    $('sp-badge').className = 'sp-badge bad'; $('sp-badge').textContent = 'LOST CONTACT';
     $('sp-sub').textContent = 'This page can\\u2019t reach the bot right now. If you just restarted or closed it, this clears on its own once it\\u2019s back.';
   }
 

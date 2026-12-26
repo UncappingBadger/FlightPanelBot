@@ -896,6 +896,35 @@ describe('the local setup page', () => {
     });
   });
 
+  describe("the Status tab's own data (/api/status)", () => {
+    it('is empty, and no start-up test is said to be running, while the bot is not running', async () => {
+      assert.deepEqual(await (await fetch(url('/api/status'))).json(), { entries: {}, bitInProgress: false });
+    });
+
+    it('carries every marked or switched-off entry, and whether the start-up test is still running, once the bot is up', async () => {
+      const bot = new FakeBot();
+      bot.health.mark('conn-aeroconomy', true);
+      bot.health.off('conn-fshub', 'NOT CONFIGURED', 'No FsHub token is saved.');
+      const running = new Supervisor({ paths, log: silentLogger, version: '1', onState: () => {}, startBot: async () => bot });
+      saveSettings(paths, { discordToken: TOKEN, checkForUpdates: true, logLevel: 'info', fshubAccessToken: '' });
+      await running.start();
+      const second = await startWebServer({ supervisor: running, updates, paths, log: silentLogger, version: '1', key: KEY, tail: () => [], onQuit: () => {}, fetchFn: fakeFetch });
+      const at = (path: string) => `http://127.0.0.1:${second.port}${path}${path.includes('?') ? '&' : '?'}k=${KEY}`;
+      try {
+        const res = (await (await fetch(at('/api/status'))).json()) as { entries: Record<string, unknown>; bitInProgress: boolean };
+        assert.equal(res.bitInProgress, true, 'a fresh health log has not been told the start-up test finished');
+        assert.deepEqual(res.entries['conn-aeroconomy'], { at: (res.entries['conn-aeroconomy'] as { at: unknown }).at, ok: true, detail: null, offLabel: null });
+        assert.deepEqual(res.entries['conn-fshub'], { at: (res.entries['conn-fshub'] as { at: unknown }).at, ok: null, detail: 'No FsHub token is saved.', offLabel: 'NOT CONFIGURED' });
+        bot.health.bitFinished();
+        const after = (await (await fetch(at('/api/status'))).json()) as { bitInProgress: boolean };
+        assert.equal(after.bitInProgress, false);
+      } finally {
+        await second.close();
+        await running.stop();
+      }
+    });
+  });
+
   describe('the Send diagnostics section', () => {
     it('is on the page, on the Status tab', async () => {
       const html = await (await fetch(url('/'))).text();

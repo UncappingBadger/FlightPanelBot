@@ -1,6 +1,7 @@
-import { ChannelType, type Guild } from 'discord.js';
+import type { Guild } from 'discord.js';
 import type { Panel, Store } from '../db/store.js';
 import { SettingsError } from '../services/airlineSettings.js';
+import { postableChannelsOf, sentence } from './consoleChannels.js';
 import { DEFAULT_PLACES, destinationsFor, OPS_PLACES, OPS_SECTIONS, partsIn, savedOpsSettings, saveOpsSettings, type OpsPlace, type OpsPlaces, type OpsSection, type OpsSettings } from '../services/operationsSettings.js';
 
 /** What the "Operations Update" section of the host's settings page shows and saves, for one airline. */
@@ -38,8 +39,6 @@ export interface OpsSaved {
   warnings: string[];
 }
 
-const POSTING_TYPES: ReadonlySet<number> = new Set([ChannelType.GuildText, ChannelType.GuildAnnouncement]);
-
 export interface OpsConsoleDeps {
   store: Store;
   guild(id: string): Promise<Guild | null>;
@@ -52,8 +51,6 @@ export interface OpsConsoleDeps {
   changed(panelId: number): void;
 }
 
-const sentence = (text: string): string => `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
-
 export class OpsConsole {
   constructor(private readonly deps: OpsConsoleDeps) {}
 
@@ -62,10 +59,7 @@ export class OpsConsole {
     if (!panel) throw new SettingsError('That airline is not set up any more. Reload the page.', 404);
     const guild = await this.deps.guild(panel.guildId);
     if (!guild) throw new SettingsError("I'm not in that server (any more). Choose another, or add the bot to it again.", 404);
-    const channels = [...guild.channels.cache.values()]
-      .filter((c) => POSTING_TYPES.has(c.type))
-      .sort((a, b) => ((a as { rawPosition?: number }).rawPosition ?? 0) - ((b as { rawPosition?: number }).rawPosition ?? 0))
-      .map((c) => ({ id: c.id, name: c.name }));
+    const channels = postableChannelsOf(guild);
     const built = this.deps.builtIn();
     return { panel, guild, channels, builtIn: built && built.guildId === guild.id ? built.channelId : null };
   }

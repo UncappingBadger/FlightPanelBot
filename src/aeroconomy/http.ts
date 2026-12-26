@@ -1,4 +1,4 @@
-import { readTextCapped } from '../util/http.js';
+import { readTextCapped, tracked } from '../util/http.js';
 import { silentLogger, type Logger } from '../util/log.js';
 
 export const AEROCONOMY_API = 'https://aeroconomy.com/api/v1';
@@ -72,15 +72,8 @@ export abstract class AeroHttp {
 
   /** The JSON at a path, or null for a 404. Anything else that is not a good answer throws. Waits its turn, and out a 429. Every call's
    *  outcome (a 404 counts as success: Aeroconomy answered) is passed to `onResult`, for the Status page. */
-  protected async fetchJson(path: string, bearer?: string): Promise<unknown | null> {
-    try {
-      const value = await this.fetchJsonAttempt(path, bearer);
-      this.onResult(true, null);
-      return value;
-    } catch (e) {
-      this.onResult(false, e instanceof Error ? e.message : String(e));
-      throw e;
-    }
+  protected fetchJson(path: string, bearer?: string): Promise<unknown | null> {
+    return tracked(this.onResult, () => this.fetchJsonAttempt(path, bearer));
   }
 
   private async fetchJsonAttempt(path: string, bearer?: string): Promise<unknown | null> {

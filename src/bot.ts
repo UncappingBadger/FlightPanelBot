@@ -68,6 +68,7 @@ import { AeroconomyPaymentsClient } from './aeroconomy/payments.js';
 import { Payroll } from './services/payrollService.js';
 import { AeroNumbers } from './services/aeroNumbers.js';
 import { HealthLog } from './services/health.js';
+import { runBit } from './services/bitTest.js';
 import { HourlySlot } from './services/hourlySlot.js';
 import { FlightEtas } from './services/flightEtas.js';
 import { LiveTracker } from './services/liveTracker.js';
@@ -233,6 +234,8 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   // Optional: with a Google service account, pilots' names and completions are written to a linked sheet.
   // Demo mode never writes to a real sheet unless asked to, since its pilots and flights are made up.
   let writeback: SheetWriteBack | null = null;
+  // Gets a fresh Google access token, for the start-up test (services/bitTest.ts): null until a real Google key is in use.
+  let googleToken: (() => Promise<string>) | null = null;
   // What the bot knows of a flight, so a write finds its row even when rows of one route and day have been re-ordered since the last read.
   const flightOf = (panelId: number, sourceKey: string) => store.flightHint(panelId, sourceKey);
   if (DEBUG_BUILD) {
@@ -244,7 +247,8 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
       log.info('Demo mode: not writing to Google Sheets (set AEROBOT_DEMO_WRITEBACK=1 to allow it, ideally against a copy of the sheet).');
     } else {
       const account = loadServiceAccount(config.googleServiceAccountFile);
-      writeback = new SheetWriteBack(new SheetsApi(tokenProvider(account), fetch, Date.now, (ok, detail) => health.mark('conn-sheets', ok, detail)), account.email, { logger: log, flightOf });
+      googleToken = tokenProvider(account);
+      writeback = new SheetWriteBack(new SheetsApi(googleToken, fetch, Date.now, (ok, detail) => health.mark('conn-sheets', ok, detail)), account.email, { logger: log, flightOf });
       log.info(`Google Sheets write-back is available. Sheets must be shared with ${account.email} as an Editor.`);
     }
   }
@@ -438,6 +442,24 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     ...(fshubSync ? { fshub: timed('FsHub sync', fshubSync) } : {}),
     ...(autoComplete ? { autoComplete: timed('auto-complete', autoComplete) } : {}),
   });
+  // A scheduled check this install has not set up is never run, so the Status page would otherwise show it as "never" forever,
+  // indistinguishable from one that simply has not had its turn yet. Marked off instead, at once, and never as a failure.
+  {
+    // 'fshub'/'autoComplete'/'ferries' are only ever scheduled when fshubSync is built (above); 'service'/'fleetUpdate' are
+    // scheduled straight off config.fshubToken. Read from those same two conditions, not a re-stated copy of either, so
+    // this can never drift from what the scheduler actually runs.
+    const why = 'No FsHub token is saved.';
+    if (!fshubSync) for (const id of ['fshub', 'autoComplete', 'ferries']) health.off(id, 'NOT CONFIGURED', why);
+    if (!config.fshubToken) for (const id of ['service', 'fleetUpdate']) health.off(id, 'NOT CONFIGURED', why);
+  }
+  if (!writeback) {
+    const why = 'No Google key is saved.';
+    health.off('retries', 'NOT CONFIGURED', why);
+    health.off('backupPilots', 'NOT CONFIGURED', why);
+  }
+  if (!dailyNote) health.off('daily', 'NOT CONFIGURED', 'No owner is chosen for the daily note.');
+  if (!doris) health.off('doris', 'NOT CONFIGURED', 'No channel is chosen for Doris.');
+  if (!payroll) health.off('payroll', 'OFF', `Paying pilots is switched off (${PAYROLL_OFF_FLAG}).`);
   if (perf) {
     const realTick = scheduler.tick.bind(scheduler);
     scheduler.tick = () => perf.time('whole pass', realTick);
@@ -588,6 +610,16 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
       for (const p of store.listAllPanels()) panels.schedule(p.id);
       void menus.restore().catch((e) => log.warn('Could not check the task menus', e));
       scheduler.start();
+      // The bot's own built-in test: tries every outside connection at once, so the Status page has a real answer
+      // for each the moment the host opens it, rather than "not tried yet" until the first scheduled job gets to it.
+      void runBit({
+        health,
+        aeroconomy: aeroPublic,
+        fshub,
+        liveFeed,
+        googleToken,
+        sheetsInUse: () => store.listAllPanels().some((p) => p.sheetId !== null && p.writeback),
+      }).catch((e) => log.warn('The start-up test failed', e));
       if (perf && feeder) {
         perf.start();
         // The made-up sheets keep changing, as real ones do: once an hour of the faster clock. A panel with no sheet is given the made-up one.

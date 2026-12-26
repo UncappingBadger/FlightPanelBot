@@ -1,6 +1,7 @@
-import { ChannelType, type Guild } from 'discord.js';
+import type { Guild } from 'discord.js';
 import type { Panel, Store } from '../db/store.js';
 import { SettingsError } from '../services/airlineSettings.js';
+import { postableChannelsOf, sentence } from './consoleChannels.js';
 import { DEFAULT_FLEET_SHOWN, FLEET_SECTIONS, savedFleetSettings, saveFleetSettings, type FleetSection, type FleetSettings } from '../services/fleetSettings.js';
 
 /** What the "Fleet Update" section of the host's settings page shows and saves, for one airline. */
@@ -32,8 +33,6 @@ export interface FleetSaved {
   warnings: string[];
 }
 
-const POSTING_TYPES: ReadonlySet<number> = new Set([ChannelType.GuildText, ChannelType.GuildAnnouncement]);
-
 export interface FleetConsoleDeps {
   store: Store;
   guild(id: string): Promise<Guild | null>;
@@ -43,8 +42,6 @@ export interface FleetConsoleDeps {
   changed(panelId: number): void;
 }
 
-const sentence = (text: string): string => `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
-
 export class FleetConsole {
   constructor(private readonly deps: FleetConsoleDeps) {}
 
@@ -53,10 +50,7 @@ export class FleetConsole {
     if (!panel) throw new SettingsError('That airline is not set up any more. Reload the page.', 404);
     const guild = await this.deps.guild(panel.guildId);
     if (!guild) throw new SettingsError("I'm not in that server (any more). Choose another, or add the bot to it again.", 404);
-    const channels = [...guild.channels.cache.values()]
-      .filter((c) => POSTING_TYPES.has(c.type))
-      .sort((a, b) => ((a as { rawPosition?: number }).rawPosition ?? 0) - ((b as { rawPosition?: number }).rawPosition ?? 0))
-      .map((c) => ({ id: c.id, name: c.name }));
+    const channels = postableChannelsOf(guild);
     return { panel, guild, channels };
   }
 
