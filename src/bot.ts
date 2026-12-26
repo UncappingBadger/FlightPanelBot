@@ -67,6 +67,7 @@ import { AeroconomyGateway, NotConnectedGateway } from './services/payGateway.js
 import { AeroconomyPaymentsClient } from './aeroconomy/payments.js';
 import { Payroll } from './services/payrollService.js';
 import { AeroNumbers } from './services/aeroNumbers.js';
+import { HealthLog } from './services/health.js';
 import { HourlySlot } from './services/hourlySlot.js';
 import { FlightEtas } from './services/flightEtas.js';
 import { LiveTracker } from './services/liveTracker.js';
@@ -137,6 +138,8 @@ export interface BotHandle {
   readonly fleetUpdate: FleetConsole;
   /** What the settings page's "Send diagnostics" button reads and sends with. */
   readonly diagnostics: DiagnosticsConsole;
+  /** What the settings page's Status tab reads for each scheduled check's and each outside connection's last outcome. */
+  readonly health: HealthLog;
   /** Stop cleanly: no more background work, disconnect from Discord, close the database. */
   stop(): Promise<void>;
 }
@@ -171,10 +174,12 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   log.info(`The hourly checks run together at ${String(slot.minute).padStart(2, '0')} minutes past each hour (UTC)`);
   if (DEBUG_BUILD && !TEST_BUILD) dbg(log, `DEBUG BUILD: a linked sheet is read every ${DEBUG_SHEET_INTERVAL_MS / 60_000} minutes (within a minute after that: the scheduler ticks once a minute), not once an hour, so the Distance fill can be watched; the other hourly checks are unchanged`);
   const demoSource = new DemoJobSource();
+  // Every scheduled check's last run, and every outside connection's last try, for the settings page's Status tab. Kept only in memory.
+  const health = new HealthLog();
   // A flight whose row has no flight number can take Aeroconomy's own number for it (read from Aeroconomy's public contracts, no account
   // needed), for a panel that has it switched on (`/setup flight-numbers`) and is linked to its airline's FsHub number. The numbers are
   // read slowly in the background, and applied by the same refresh that reads the sheet.
-  const aeroPublic = new AeroconomyClient({ logger: log, userAgent: `FlightPanelBot/${process.env.FPB_VERSION ?? 'dev'}` });
+  const aeroPublic = new AeroconomyClient({ logger: log, userAgent: `FlightPanelBot/${process.env.FPB_VERSION ?? 'dev'}`, onResult: (ok, detail) => health.mark('conn-aeroconomy', ok, detail) });
   const aeroNumbers = new AeroNumbers({
     store,
     client: aeroPublic,
@@ -208,7 +213,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   const cover = new CoverService({ store, jobs, tell: async (panel, text) => (await ctx.tellCover?.(panel, text)) === true, logger: log });
   // Optional: with a FsHub token, typed pilot IDs are checked, and a panel linked to its airline's FsHub roster
   // learns who is who by itself. Nothing is asked of FsHub without one.
-  const fshub = config.fshubToken ? new FsHubClient({ token: config.fshubToken, logger: log, userAgent: `FlightPanelBot/${process.env.FPB_VERSION ?? 'dev'}` }) : null;
+  const fshub = config.fshubToken ? new FsHubClient({ token: config.fshubToken, logger: log, userAgent: `FlightPanelBot/${process.env.FPB_VERSION ?? 'dev'}`, onResult: (ok, detail) => health.mark('conn-fshub', ok, detail) }) : null;
   // A pilot FsHub shows landing very hard gets a light-hearted message (they can switch it off). It only needs FsHub's flights, so it rides on that read.
   let notifier: Notifier | null = null;
   const managersOf = managersLookup(store, async (guildId, roleIds) => (await notifier?.managerIds(guildId, roleIds)) ?? []);
@@ -239,7 +244,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
       log.info('Demo mode: not writing to Google Sheets (set AEROBOT_DEMO_WRITEBACK=1 to allow it, ideally against a copy of the sheet).');
     } else {
       const account = loadServiceAccount(config.googleServiceAccountFile);
-      writeback = new SheetWriteBack(new SheetsApi(tokenProvider(account)), account.email, { logger: log, flightOf });
+      writeback = new SheetWriteBack(new SheetsApi(tokenProvider(account), fetch, Date.now, (ok, detail) => health.mark('conn-sheets', ok, detail)), account.email, { logger: log, flightOf });
       log.info(`Google Sheets write-back is available. Sheets must be shared with ${account.email} as an Editor.`);
     }
   }
@@ -279,7 +284,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   windows = new WindowCheck({ store, numbers: aeroNumbers, send: async (discordId, content) => (await notifier?.dm(discordId, content)) === true, managers: managersOf, logger: log });
   // FsHub's public live feed (no token): who is flying now, so a warning skips a pilot already in the air, and a flight is looked for in
   // FsHub's own record the minute its pilot lands (it is only completed when FsHub shows it flown).
-  const liveFeed = new LiveFeed({ logger: log, userAgent: `FlightPanelBot/${process.env.FPB_VERSION ?? 'dev'}` });
+  const liveFeed = new LiveFeed({ logger: log, userAgent: `FlightPanelBot/${process.env.FPB_VERSION ?? 'dev'}`, onResult: (ok, detail) => health.mark('conn-fshub-live', ok, detail) });
   const live = new LiveTracker({
     store,
     feed: liveFeed,
@@ -394,6 +399,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   });
   const scheduler = new Scheduler(jobs, refresher, {
     logger: log,
+    health,
     ...(TEST_BUILD ? { tickMs: 2_000 } : {}),
     ...(payroll ? { payroll: timed('daily pay list', { run: async () => void (await payrollDaily?.run()) }) } : {}),
     reminders: timed('midnight list', reminders),
@@ -486,7 +492,6 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     fleet: profits ? (panel) => profits.fleetCondition(panel) : null,
     post: (channelId, messageId, message) => notifier?.postOrEditEmbed(channelId, messageId, message) ?? Promise.resolve(null),
     remove: (channelId, messageId) => notifier?.removeEmbed(channelId, messageId) ?? Promise.resolve(),
-    slot,
     logger: log,
   });
   // The Operations Update: how each airline did when the windows of a day's flights closed, as plain posts from the bot.
@@ -689,6 +694,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     operations: opsConsole,
     fleetUpdate: fleetConsole,
     diagnostics,
+    health,
     setup: new SetupConsole({
       ctx,
       discord: {

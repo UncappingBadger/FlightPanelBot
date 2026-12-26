@@ -323,6 +323,8 @@ export interface FsHubOptions {
   baseUrl?: string;
   /** Sent as the User-Agent. Carries nothing about the user. */
   userAgent?: string;
+  /** Told of every request's outcome, for the Status page. Left out, nothing is recorded. A 404 or 204 counts as a success: FsHub answered. */
+  onResult?: (ok: boolean, detail: string | null) => void;
 }
 
 export class FsHubClient implements FsHubApi {
@@ -332,6 +334,7 @@ export class FsHubClient implements FsHubApi {
   private readonly log: Logger;
   private readonly base: string;
   private readonly userAgent: string;
+  private readonly onResult: NonNullable<FsHubOptions['onResult']>;
   private readonly stamps: number[] = [];
   private account_: { at: number; value: FsHubAccount } | null = null;
   private readonly pilots = new Map<number, { at: number; value: FsHubPilot | null }>();
@@ -344,6 +347,7 @@ export class FsHubClient implements FsHubApi {
     this.log = opts.logger ?? silentLogger;
     this.base = (opts.baseUrl ?? FSHUB_API).replace(/\/+$/, '');
     this.userAgent = opts.userAgent ?? 'FlightPanelBot';
+    this.onResult = opts.onResult ?? (() => undefined);
   }
 
   async account(): Promise<FsHubAccount> {
@@ -440,8 +444,20 @@ export class FsHubClient implements FsHubApi {
     cache.set(id, { at: this.now(), value });
   }
 
-  /** One GET. 404 and 204 come back as plain statuses; everything else that isn't a success throws a FsHubError. */
+  /** One GET. 404 and 204 come back as plain statuses; everything else that isn't a success throws a FsHubError. Its outcome is passed
+   *  to `onResult`, for the Status page. */
   private async get(path: string): Promise<{ status: number; json: unknown }> {
+    try {
+      const value = await this.getAttempt(path);
+      this.onResult(true, null);
+      return value;
+    } catch (e) {
+      this.onResult(false, e instanceof Error ? e.message : String(e));
+      throw e;
+    }
+  }
+
+  private async getAttempt(path: string): Promise<{ status: number; json: unknown }> {
     const t = this.now();
     while (this.stamps.length > 0 && since(this.stamps[0] as number, t) >= 60_000) this.stamps.shift();
     if (this.stamps.length >= REQUESTS_PER_MINUTE) throw new FsHubError('rate-limited', 'FsHub is busy right now. Try again in a minute.');

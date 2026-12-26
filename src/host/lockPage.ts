@@ -8,7 +8,7 @@ export function renderLockPage(): string {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Flight Panel Bot Setup</title>
+<title>Kevin - Virtual Airline Scheduler Setup</title>
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -29,7 +29,7 @@ export function renderLockPage(): string {
 </head>
 <body>
 <main>
-  <h1>Flight Panel Bot Setup</h1>
+  <h1>Kevin - Virtual Airline Scheduler Setup</h1>
   <form id="form">
     <label for="password">Please Enter Password</label>
     <p>Password is case sensitive</p>

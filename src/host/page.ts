@@ -9,7 +9,7 @@ export function renderPage(version: string): string {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Flight Panel Bot v${safeVersion} (By Badger)</title>
+<title>Kevin - Virtual Airline Scheduler v${safeVersion} (By Badger)</title>
 <style>
   /* The look of the TruckHub and ZoidHub apps: dark only, a title bar, a gold accent, and tabs that run into the panel they open. */
   :root { color-scheme: dark; --page:#0e0e0e; --card:#161616; --panel:#1e1e1e; --bar:#202020; --box:#242424; --field:#2a2a2a; --hover:#3a3a3a; --edge:#404040; --rule:#333333; --ink:#eeeeee; --muted:#9d9d9d; --dim:#808080; --gold:#e0a030; --gold-bg:#3d2f12; --gold-hover:#4f3d17; --ok:#5fd85f; --bad:#ff7b7b; }
@@ -30,7 +30,7 @@ export function renderPage(version: string): string {
   .status { display:flex; gap:12px; align-items:center; background:var(--box); border:1px solid var(--edge); border-radius:6px; padding:10px 14px; margin:10px 0; }
   .status.update b { display:block; }
   .dot { width:11px; height:11px; border-radius:50%; background:var(--gold); flex:none; }
-  .dot.online { background:var(--ok); box-shadow:0 0 8px rgba(95,216,95,.55); } .dot.error { background:var(--bad); box-shadow:0 0 8px rgba(255,123,123,.55); } .dot.update { background:var(--gold); }
+  .dot.update { background:var(--gold); }
   .status.update { background:var(--gold-bg); border-color:var(--gold); } .status.update .muted { color:#dccca4; }
   button, a.btn { display:inline-block; border:1px solid var(--gold); border-radius:4px; padding:7px 14px; background:var(--gold-bg); color:var(--gold); font:inherit; font-weight:600; cursor:pointer; text-decoration:none; }
   button:hover, a.btn:hover { background:var(--gold-hover); }
@@ -92,17 +92,46 @@ export function renderPage(version: string): string {
     #panes { padding:2px 14px 16px; }
   }
   .hidden { display:none; }
+
+  /* The Status tab: a dense, monospace "board" look, apart from the rest of the page. */
+  .statuspage { font-family:Consolas,"SFMono-Regular",ui-monospace,monospace; }
+  .sp-top { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px 16px; margin-bottom:14px; }
+  .sp-crumb { font-size:12px; letter-spacing:.05em; color:var(--dim); text-transform:uppercase; }
+  .sp-crumb b { color:#cccccc; }
+  .sp-sponsor:not(.hidden) { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--dim); text-transform:uppercase; letter-spacing:.04em; }
+  .sp-sponsor img { height:22px; max-width:120px; object-fit:contain; }
+  .sp-head { text-align:center; padding:10px 0 18px; }
+  .sp-badge { display:inline-block; border:1px solid var(--edge); border-radius:20px; padding:3px 14px; font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); }
+  .sp-badge.ok { border-color:var(--ok); color:var(--ok); } .sp-badge.bad { border-color:var(--bad); color:var(--bad); }
+  .sp-headline { font-size:28px; font-weight:700; letter-spacing:.03em; margin:10px 0 4px; color:var(--ok); }
+  .sp-headline.bad { color:var(--bad); }
+  .sp-sub { color:var(--muted); font-size:12.5px; }
+  .sp-sector { margin:20px 0 0; }
+  .sp-sector h4 { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--dim); border-bottom:1px solid var(--rule); padding-bottom:6px; margin:0 0 2px; }
+  table.sp-table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  table.sp-table td { padding:6px 4px; border-top:1px solid var(--rule); vertical-align:middle; }
+  table.sp-table td.sp-tag { width:90px; }
+  table.sp-table td.sp-when { width:120px; text-align:right; color:var(--muted); white-space:nowrap; }
+  .sp-tagtext { display:inline-block; border-radius:3px; padding:1px 7px; font-size:11px; font-weight:700; letter-spacing:.04em; }
+  .sp-tagtext.ok { background:rgba(95,216,95,.12); color:var(--ok); }
+  .sp-tagtext.bad { background:rgba(255,123,123,.12); color:var(--bad); cursor:help; }
+  .sp-tagtext.late { background:var(--gold-bg); color:var(--gold); cursor:help; }
+  .sp-tagtext.never { background:var(--box); color:var(--dim); }
+  .sp-conn-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:10px; margin-top:10px; }
+  .sp-conn { background:var(--box); border:1px solid var(--rule); border-left:3px solid var(--dim); border-radius:4px; padding:8px 12px; font-size:12.5px; }
+  .sp-conn.ok { border-left-color:var(--ok); } .sp-conn.bad { border-left-color:var(--bad); cursor:help; } .sp-conn.never { border-left-color:var(--dim); }
+  .sp-conn .sp-conn-name { display:block; color:#dddddd; font-weight:700; margin-bottom:3px; }
+  .sp-conn .sp-conn-state.ok { color:var(--ok); } .sp-conn .sp-conn-state.bad { color:var(--bad); } .sp-conn .sp-conn-state.never { color:var(--dim); }
 </style>
 </head>
 <body>
 <main>
   <header class="titlebar">
     <div class="brand">
-      <h1>Flight Panel Bot</h1>
+      <h1>Kevin - Virtual Airline Scheduler</h1>
       <span class="by">By Badger</span>
       <span class="ver">v${safeVersion}</span>
     </div>
-    <button class="danger" id="reset-open" type="button">Reset everything</button>
   </header>
   <div class="content">
   <dialog id="reset-dialog" aria-labelledby="reset-title">
@@ -119,10 +148,14 @@ export function renderPage(version: string): string {
     <div class="msg hidden" id="reset-msg"></div>
     <div class="row end"><button class="secondary" id="reset-cancel" type="button" autofocus>Cancel</button><button class="danger" id="reset-go" type="button">Delete everything</button></div>
   </dialog>
+  <dialog id="close-dialog" class="ask" aria-labelledby="close-title">
+    <h2 id="close-title">Close the bot?</h2>
+    <p>It goes offline in Discord and stops doing anything until you start it again: right-click the tray icon (near the clock) and choose Restart the bot.</p>
+    <div class="row end"><button class="secondary" id="close-cancel" type="button" autofocus>Cancel</button><button class="danger" id="close-go" type="button">Close the bot</button></div>
+  </dialog>
   <p class="muted">Runs on this computer and keeps your airline's flight panel working in your Discord server. This page is only reachable from this computer.</p>
 
   <div class="msg hidden" id="reset-done"></div>
-  <div class="status"><span class="dot" id="dot"></span><div><b id="phase">Checking…</b><span class="muted" id="message"></span></div></div>
 
   <div class="status update hidden" id="update-banner">
     <span class="dot update"></span>
@@ -149,6 +182,53 @@ export function renderPage(version: string): string {
     <div class="row"><button id="cmd-run">Apply</button></div>
     <div class="out hidden" id="cmd-out"></div>
     <div id="cmd-files"></div>
+  </section>
+
+  <section data-pane="status" class="statuspage">
+    <div class="sp-top">
+      <div class="sp-crumb">STATUS <b>// Kevin &middot; Virtual Airline Scheduler</b></div>
+      <div class="sp-sponsor hidden" id="sp-sponsor"><span>Proudly supporting</span><img id="sp-sponsor-logo" alt=""><b id="sp-sponsor-name"></b></div>
+    </div>
+    <div class="sp-head">
+      <span class="sp-badge" id="sp-badge">CHECKING&hellip;</span>
+      <div class="sp-headline" id="sp-headline">CHECKING&hellip;</div>
+      <div class="sp-sub" id="sp-sub">A one-stop look at everything this bot depends on.</div>
+    </div>
+    <div id="sp-sectors"></div>
+    <div class="sp-sector">
+      <h4>Connections</h4>
+      <div class="sp-conn-grid" id="sp-connections"></div>
+    </div>
+    <div class="sp-sector">
+      <h4>This computer</h4>
+      <div class="row" style="margin-top:8px">
+        <button class="secondary" id="status-restart">Restart the bot</button>
+        <button class="secondary" id="status-close">Close the bot</button>
+        <button class="danger" id="reset-open" type="button">Reset everything</button>
+      </div>
+    </div>
+    <div class="sp-sector">
+      <h4>Activity log</h4>
+      <div class="row" style="margin-top:8px"><button class="secondary" id="logs-refresh">Refresh log</button></div>
+      <pre id="logs">Loading&hellip;</pre>
+      <p class="muted">To stop the bot without the button above, right-click the tray icon (near the clock) and choose Quit. Your settings and data stay on this computer, in <code>%APPDATA%\\FlightPanelBot</code>.</p>
+    </div>
+  </section>
+
+  <section id="s-diagnostics" class="statuspage" style="display:none">
+    <div class="sp-sector" style="margin-top:0">
+      <h4>Send diagnostics</h4>
+      <p class="muted">A private message on Discord to Badger, this program's developer, with a text file attached: the settings for the server chosen above (every tab on this page, in one place) and the last 24 hours of this program's log. It never includes a password, the Discord bot token, the Google key or the FsHub token.</p>
+      <p id="diag-state" class="muted"></p>
+      <div class="row" style="margin-top:0"><button id="diag-open">Send diagnostics</button></div>
+      <div class="msg hidden" id="diag-msg"></div>
+    </div>
+    <dialog id="diag-dialog" class="ask" aria-labelledby="diag-dialog-title">
+      <h2 id="diag-dialog-title">Send diagnostics to Badger?</h2>
+      <p>This sends <b>Badger</b> (the program's developer), as a Discord direct message, a text file with the settings for <b id="diag-server"></b> and the last 24 hours of this program's log. It is for troubleshooting only: no password, Discord bot token, Google key or FsHub token is ever included.</p>
+      <div class="msg hidden" id="diag-dialog-msg"></div>
+      <div class="row end"><button class="secondary" id="diag-cancel" type="button" autofocus>Cancel</button><button id="diag-go" type="button">Send</button></div>
+    </dialog>
   </section>
 
   <section id="s-tokens" data-pane="bot">
@@ -235,25 +315,11 @@ export function renderPage(version: string): string {
       <div class="row"><button id="role-save">Save</button><button class="secondary hidden" id="role-remove">Remove this role</button></div>
       <div class="msg hidden" id="role-msg"></div>
     </div>
-    <p class="muted" style="margin-top:14px">Only you, on this page: sign-ins and tokens, Reset everything, who can do what, the Operations Update, the Fleet Update, send diagnostics, updates, restart and logs.</p>
+    <p class="muted" style="margin-top:14px">Only you, on this page: sign-ins and tokens, Reset everything, who can do what, the Operations Update, the Fleet Update, send diagnostics, updates, restarting or closing the bot, and logs.</p>
     <dialog id="role-dialog" class="ask" aria-labelledby="role-dialog-title">
       <h2 id="role-dialog-title">Check before saving</h2>
       <dl id="role-summary"></dl>
       <div class="row end"><button class="secondary" id="role-back" type="button">Go back</button><button id="role-yes" type="button">Yes, save</button></div>
-    </dialog>
-  </section>
-
-  <section id="s-diagnostics" style="display:none">
-    <h2>Send diagnostics</h2>
-    <p class="muted">A private message on Discord to Badger, this program's developer, with a text file attached: the settings for the server chosen at the top of this page (every tab on this page, in one place) and the last 24 hours of this program's log. It never includes a password, the Discord bot token, the Google key or the FsHub token.</p>
-    <p id="diag-state" class="muted"></p>
-    <div class="row" style="margin-top:0"><button id="diag-open">Send diagnostics</button></div>
-    <div class="msg hidden" id="diag-msg"></div>
-    <dialog id="diag-dialog" class="ask" aria-labelledby="diag-dialog-title">
-      <h2 id="diag-dialog-title">Send diagnostics to Badger?</h2>
-      <p>This sends <b>Badger</b> (the program's developer), as a Discord direct message, a text file with the settings for <b id="diag-server"></b> and the last 24 hours of this program's log. It is for troubleshooting only: no password, Discord bot token, Google key or FsHub token is ever included.</p>
-      <div class="msg hidden" id="diag-dialog-msg"></div>
-      <div class="row end"><button class="secondary" id="diag-cancel" type="button" autofocus>Cancel</button><button id="diag-go" type="button">Send</button></div>
     </dialog>
   </section>
 
@@ -277,17 +343,17 @@ export function renderPage(version: string): string {
 
   <section id="s-fleetupdate" style="display:none">
     <h2>Fleet Update</h2>
-    <p class="muted">A report on the airline's aircraft, redrawn in the same message every hour: which are currently locked for their 100-hour check (and until when, if Aeroconomy says), which it will not currently let anyone fly, and which have a systems failure. Choose a channel for it below.</p>
-    <p id="fleet-state" class="muted">Loading…</p>
-    <div id="fleet-body" class="hidden">
-      <p id="fleet-scope" style="font-weight:600"></p>
-      <p id="fleet-now" class="muted"></p>
-      <label for="fleet-channel">Channel</label>
-      <select id="fleet-channel"></select>
+    <p class="muted">A report on the airline's aircraft, touched only when something about it changes: which are currently locked for their 100-hour check (and until when, if Aeroconomy says), which it will not currently let anyone fly, and which have a systems failure. Choose a channel for it below.</p>
+    <p id="flu-state" class="muted">Loading…</p>
+    <div id="flu-body" class="hidden">
+      <p id="flu-scope" style="font-weight:600"></p>
+      <p id="flu-now" class="muted"></p>
+      <label for="flu-channel">Channel</label>
+      <select id="flu-channel"></select>
       <h3>What it shows</h3>
-      <div id="fleet-sections" class="ticks"></div>
-      <div class="row"><button id="fleet-save">Save</button></div>
-      <div class="msg hidden" id="fleet-msg"></div>
+      <div id="flu-sections" class="ticks"></div>
+      <div class="row"><button id="flu-save">Save</button></div>
+      <div class="msg hidden" id="flu-msg"></div>
     </div>
   </section>
 
@@ -376,13 +442,6 @@ export function renderPage(version: string): string {
     <div class="msg hidden" id="backup-msg"></div>
   </section>
 
-  <section data-pane="activity">
-    <h2>Activity</h2>
-    <div class="row" style="margin-top:0"><button class="secondary" id="restart">Restart the bot</button><button class="secondary" id="logs-refresh">Refresh log</button></div>
-    <pre id="logs">Loading…</pre>
-  </section>
-
-  <p class="muted" data-pane="activity">To stop the bot, right-click the tray icon (near the clock) and choose Quit. Your settings and data stay on this computer, in <code>%APPDATA%\\FlightPanelBot</code>.</p>
   </div>
   </div>
   </div>
@@ -397,14 +456,10 @@ export function renderPage(version: string): string {
     return fetch(path, opts).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || 'Something went wrong.'); return j; }); });
   }
   function show(el, text, bad) { el.textContent = text; el.className = 'msg' + (bad ? ' bad' : ''); }
-  var PHASES = { 'needs-setup': 'Needs setup', starting: 'Starting…', online: 'Online', retrying: 'Not online yet', error: 'Needs attention', stopped: 'Stopped' };
   var CMD = { registered: 'ready', unchanged: 'ready', pending: 'setting up\\u2026', failed: 'couldn\\u2019t set up commands, will retry on restart', 'no-access': 'added without command access: remove the bot and add it again with the link above' };
 
   function render(s) {
     setupSync(s.phase);
-    $('phase').textContent = PHASES[s.phase] || s.phase;
-    $('message').textContent = ' ' + (s.message ? '\\u2014 ' + s.message : '');
-    $('dot').className = 'dot ' + (s.phase === 'online' ? 'online' : s.phase === 'error' ? 'error' : '');
     $('discord-set').textContent = s.configured.discordToken ? 'A token is saved. Paste a new one only to replace it.' + (s.botName ? ' Bot: ' + s.botName : '') : '';
     if (s.inviteUrl) {
       $('invite').href = s.inviteUrl; $('invite').className = 'btn'; $('copy').className = 'secondary';
@@ -427,9 +482,17 @@ export function renderPage(version: string): string {
     $('fshub-remove').style.display = s.configured.fshub ? '' : 'none';
     if (!!s.diagnosticsAvailable !== diagnosticsShown) {
       diagnosticsShown = !!s.diagnosticsAvailable;
-      buildNav(); markNav();
-      if (!diagnosticsShown && current === 'diagnostics') selectTab('bot');
+      updateDiagVisibility();
     }
+    if (s.sponsor) {
+      $('sp-sponsor').className = 'sp-sponsor';
+      $('sp-sponsor-logo').src = s.sponsor.logo;
+      $('sp-sponsor-name').textContent = s.sponsor.name;
+    } else $('sp-sponsor').className = 'sp-sponsor hidden';
+  }
+  /* The "Send diagnostics" section lives on the Status page, and only where this copy of the program has someone built in to send it to. */
+  function updateDiagVisibility() {
+    $('s-diagnostics').style.display = current === 'status' && diagnosticsShown ? '' : 'none';
   }
   function ago(ms) {
     var m = Math.round((Date.now() - ms) / 60000);
@@ -501,7 +564,7 @@ export function renderPage(version: string): string {
     }, Math.max(intervalSec, 3) * 1000);
   }
   /* ---- Tabs. The host's own settings come first; every /setup command is a tab of its own, made from the command's definition. ---- */
-  var HOST_TABS = [['bot', 'Discord bot'], ['google', 'Google Sheets key'], ['fshub-token', 'FsHub token'], ['twitch', 'Twitch chat'], ['doris', 'Doris'], ['updates', 'Updates'], ['backups', 'Backups'], ['activity', 'Activity']];
+  var HOST_TABS = [['status', 'Status'], ['bot', 'Discord bot'], ['google', 'Google Sheets key'], ['fshub-token', 'FsHub token'], ['twitch', 'Twitch chat'], ['doris', 'Doris'], ['updates', 'Updates'], ['backups', 'Backups']];
   /* Doris has a tab only where she has a channel (or has been switched off, so she can be switched back on). */
   var dorisShown = false;
   /* Send diagnostics has a tab only where this copy of the program has someone built in to send it to. */
@@ -540,7 +603,6 @@ export function renderPage(version: string): string {
     add(nav, 'h4', 'Reports');
     item('operations', 'Operations Update');
     item('fleetupdate', 'Fleet Update');
-    if (diagnosticsShown) { add(nav, 'h4', 'Support'); item('diagnostics', 'Send diagnostics'); }
     var group = '';
     tabs.forEach(function (t) { if (t.group !== group) { group = t.group; add(nav, 'h4', group); } item(t.id, t.label); });
   }
@@ -584,16 +646,16 @@ export function renderPage(version: string): string {
     [].forEach.call(document.querySelectorAll('[data-pane]'), function (p) {
       p.style.display = !def && p.getAttribute('data-pane') === id ? '' : 'none';
     });
-    $('scope').style.display = def || id === 'roles' || id === 'operations' || id === 'fleetupdate' || id === 'diagnostics' ? '' : 'none';
+    $('scope').style.display = def || id === 'roles' || id === 'operations' || id === 'fleetupdate' || (id === 'status' && diagnosticsShown) ? '' : 'none';
     $('scope-airline').style.display = (def && def.scope === 'airline') || id === 'operations' || id === 'fleetupdate' ? '' : 'none';
     $('s-roles').style.display = id === 'roles' ? '' : 'none';
     if (id === 'roles') loadRoles();
     $('s-operations').style.display = id === 'operations' ? '' : 'none';
     if (id === 'operations') loadOps();
     $('s-fleetupdate').style.display = id === 'fleetupdate' ? '' : 'none';
-    if (id === 'fleetupdate') loadFleet();
-    $('s-diagnostics').style.display = id === 'diagnostics' ? '' : 'none';
-    if (id === 'diagnostics') diagState();
+    if (id === 'fleetupdate') loadFleetUpdate();
+    updateDiagVisibility();
+    if (id === 'status') { diagState(); statusPoll(); }
     $('cmd').style.display = def && !def.custom ? '' : 'none';
     $('s-airline').style.display = def && def.custom === 'safety' ? '' : 'none';
     if (!def) return;
@@ -841,23 +903,23 @@ export function renderPage(version: string): string {
       show($('ops-msg'), r.warnings.length ? 'Saved, but check this: ' + r.warnings.join(' ') : 'Saved.', r.warnings.length > 0);
     }).catch(function (e) { show($('ops-msg'), e.message, true); }).then(function () { $('ops-save').disabled = false; });
   };
-  /* ---- Fleet Update: aircraft under maintenance, not flyable, or with a systems failure, redrawn in one message every hour, airline by airline. ---- */
-  function loadFleet() {
+  /* ---- Fleet Update: aircraft under maintenance, not flyable, or with a systems failure, touched only when something changes, airline by airline. ---- */
+  function loadFleetUpdate() {
     var why = needScope({ scope: 'airline' });
-    if (why) { $('fleet-body').className = 'hidden'; $('fleet-state').textContent = why; return; }
+    if (why) { $('flu-body').className = 'hidden'; $('flu-state').textContent = why; return; }
     var panel = scope.panel;
-    $('fleet-body').className = 'hidden'; $('fleet-state').textContent = 'Loading…';
+    $('flu-body').className = 'hidden'; $('flu-state').textContent = 'Loading…';
     api('/api/fleetupdate?panel=' + encodeURIComponent(panel)).then(function (v) {
       if (current !== 'fleetupdate' || panel !== scope.panel) return;
-      $('fleet-state').textContent = ''; $('fleet-body').className = ''; $('fleet-msg').className = 'msg hidden';
-      renderFleet(v);
-    }).catch(function (e) { $('fleet-state').textContent = e.message; });
+      $('flu-state').textContent = ''; $('flu-body').className = ''; $('flu-msg').className = 'msg hidden';
+      renderFleetUpdate(v);
+    }).catch(function (e) { $('flu-state').textContent = e.message; });
   }
-  function renderFleet(v) {
-    $('fleet-scope').textContent = 'This applies to the airline ' + v.airline + ' in the server ' + v.server + '.';
-    $('fleet-now').textContent = v.status;
-    channelList($('fleet-channel'), 'Choose a channel', v.channels, v.channelId);
-    var box = $('fleet-sections'); box.textContent = '';
+  function renderFleetUpdate(v) {
+    $('flu-scope').textContent = 'This applies to the airline ' + v.airline + ' in the server ' + v.server + '.';
+    $('flu-now').textContent = v.status;
+    channelList($('flu-channel'), 'Choose a channel', v.channels, v.channelId);
+    var box = $('flu-sections'); box.textContent = '';
     v.sections.forEach(function (s) {
       var l = add(box, 'label', undefined, 'tick'), c = add(l, 'input'); c.type = 'checkbox'; c.value = s.id;
       c.checked = !!s.shown;
@@ -865,15 +927,15 @@ export function renderPage(version: string): string {
       add(text, 'span', s.help, 'help');
     });
   }
-  $('fleet-save').onclick = function () {
-    var shown = ticked('fleet-sections').map(function (c) { return c.value; });
+  $('flu-save').onclick = function () {
+    var shown = ticked('flu-sections').map(function (c) { return c.value; });
     var panel = scope.panel;
-    $('fleet-save').disabled = true;
-    api('/api/fleetupdate/save', { panel: Number(panel), channelId: $('fleet-channel').value || null, shown: shown }).then(function (r) {
+    $('flu-save').disabled = true;
+    api('/api/fleetupdate/save', { panel: Number(panel), channelId: $('flu-channel').value || null, shown: shown }).then(function (r) {
       if (panel !== scope.panel) return;
-      renderFleet(r.view);
-      show($('fleet-msg'), r.warnings.length ? 'Saved, but check this: ' + r.warnings.join(' ') : 'Saved.', r.warnings.length > 0);
-    }).catch(function (e) { show($('fleet-msg'), e.message, true); }).then(function () { $('fleet-save').disabled = false; });
+      renderFleetUpdate(r.view);
+      show($('flu-msg'), r.warnings.length ? 'Saved, but check this: ' + r.warnings.join(' ') : 'Saved.', r.warnings.length > 0);
+    }).catch(function (e) { show($('flu-msg'), e.message, true); }).then(function () { $('flu-save').disabled = false; });
   };
   /* ---- Send diagnostics: a direct message to Badger, only once the server owner has named the server and pressed Send in the dialog. ---- */
   function diagState() {
@@ -1053,8 +1115,106 @@ export function renderPage(version: string): string {
     $('fleet-table').className = 'fleet'; $('fleet-add').value = '';
     show($('fleet-msg'), 'The ' + code + ' is added to the list: set its limits and press Save aircraft limits.', false);
   };
-  function poll() { api('/api/state').then(render).catch(function () { $('phase').textContent = 'Lost contact with the bot'; }); }
+  function poll() { api('/api/state').then(render).catch(function () { statusDown(); }); }
   function logs() { api('/api/logs?n=150').then(function (j) { var p = $('logs'); var atEnd = p.scrollTop + p.clientHeight >= p.scrollHeight - 20; p.textContent = j.lines.join('\\n') || 'Nothing yet.'; if (atEnd) p.scrollTop = p.scrollHeight; }); }
+
+  /* ---- The Status tab: every scheduled check, grouped, and every outside connection, with how long ago each last ran or was tried. ---- */
+  /* A check that has not run again within this long (the lane and the main pass both run about once a minute) is shown as running late. */
+  var LATE_MS = 5 * 60000;
+  var CHECK_GROUPS = [
+    { name: 'Flights & rosters', items: [
+      ['fshub', 'FsHub rosters & flights'], ['autoComplete', 'Auto-complete flown flights'], ['live', 'Live flight tracking'],
+      ['etas', 'Expected landing times'], ['monitors', 'Flight monitors (/monitor)'], ['departures', 'Departure warnings'],
+      ['numbers', "Aeroconomy's flight numbers"],
+    ] },
+    { name: 'Reports', items: [
+      ['service', 'Aircraft that need servicing'], ['fleetUpdate', 'Fleet Update'], ['operations', 'Operations Update'],
+      ['doris', 'Doris\\u2019s daily post'], ['daily', 'Daily note to the owner'], ['payroll', 'Daily pay list'],
+    ] },
+    { name: 'Upkeep', items: [
+      ['sources', 'Schedule source refresh'], ['retries', 'Sheet write-back retries'], ['backupPilots', 'Backup pilots sync'],
+      ['ferries', 'Ferry flights'], ['cleanup', 'Clearing yesterday\\u2019s list'], ['reminders', 'Pilot reminders'],
+      ['cover', 'Flights given up'], ['notices', 'Tidying managers\\u2019 channels'],
+    ] },
+    { name: 'Boards', items: [
+      ['markets', 'AeroDAQ market boards'], ['weather', 'Weather boards'], ['hubs', 'Hubs boards'], ['banking', 'Bank-account alerts'],
+    ] },
+  ];
+  var CONNECTIONS = [
+    ['conn-aeroconomy', 'Aeroconomy'],
+    ['conn-fshub', 'FsHub account'],
+    ['conn-fshub-live', 'FsHub live feed (landings, landing rate)'],
+    ['conn-sheets', 'Google Sheets write-back'],
+  ];
+  function checkState(entry, now) {
+    if (!entry || entry.at === null) return 'never';
+    if (entry.ok === false) return 'bad';
+    return now - entry.at > LATE_MS ? 'late' : 'ok';
+  }
+  function connState(entry) {
+    if (!entry || entry.at === null) return 'never';
+    return entry.ok ? 'ok' : 'bad';
+  }
+  function tagWord(state) { return state === 'ok' ? '[ OK ]' : state === 'bad' ? '[ FAIL ]' : state === 'late' ? '[ LATE ]' : '[ \\u2014 ]'; }
+  function tagTitle(entry, state) {
+    if (state === 'bad') return (entry && entry.detail) || 'Failed.';
+    if (state === 'late') return entry && entry.at !== null ? 'Last ran ' + ago(entry.at) + '; expected every few minutes.' : '';
+    return '';
+  }
+  function sectorTable(items, entries, now) {
+    var table = document.createElement('table'); table.className = 'sp-table';
+    items.forEach(function (it) {
+      var id = it[0], label = it[1], entry = entries[id] || null, state = checkState(entry, now);
+      var tr = add(table, 'tr');
+      var tag = add(add(tr, 'td', undefined, 'sp-tag'), 'span', tagWord(state), 'sp-tagtext ' + state);
+      var title = tagTitle(entry, state);
+      if (title) tag.title = title;
+      add(tr, 'td', label);
+      add(tr, 'td', entry && entry.at !== null ? ago(entry.at) : 'never', 'sp-when');
+    });
+    return table;
+  }
+  function connTile(id, label, entries) {
+    var entry = entries[id] || null, state = connState(entry);
+    var div = document.createElement('div'); div.className = 'sp-conn ' + state;
+    add(div, 'span', label, 'sp-conn-name');
+    var text = state === 'ok' ? 'SUCCESSFUL CONNECTION' : state === 'bad' ? 'FAILED CONNECTION' : 'Not tried yet';
+    add(div, 'span', text, 'sp-conn-state ' + state);
+    if (state === 'bad') div.title = (entry && entry.detail) || 'Failed.';
+    return div;
+  }
+  function renderStatus(r) {
+    var entries = r.entries || {}, now = Date.now(), issues = 0;
+    var sectors = $('sp-sectors'); sectors.textContent = '';
+    CHECK_GROUPS.forEach(function (g) {
+      var box = add(sectors, 'div', undefined, 'sp-sector');
+      add(box, 'h4', g.name);
+      box.appendChild(sectorTable(g.items, entries, now));
+      g.items.forEach(function (it) { var st = checkState(entries[it[0]], now); if (st === 'bad' || st === 'late') issues++; });
+    });
+    var connBox = $('sp-connections'); connBox.textContent = '';
+    CONNECTIONS.forEach(function (c) {
+      connBox.appendChild(connTile(c[0], c[1], entries));
+      if (connState(entries[c[0]]) === 'bad') issues++;
+    });
+    var badge = $('sp-badge'), headline = $('sp-headline'), sub = $('sp-sub');
+    if (issues > 0) {
+      badge.className = 'sp-badge bad'; badge.textContent = issues + (issues === 1 ? ' ITEM NEEDS ATTENTION' : ' ITEMS NEED ATTENTION');
+      headline.className = 'sp-headline bad'; headline.textContent = 'NEEDS ATTENTION';
+      sub.textContent = 'Hover a red or amber tag below for why.';
+    } else {
+      badge.className = 'sp-badge ok'; badge.textContent = 'ALL CLEAR';
+      headline.className = 'sp-headline'; headline.textContent = 'ALL CHECKS CLEAR';
+      sub.textContent = 'Everything the bot depends on is answering.';
+    }
+  }
+  function statusPoll() { api('/api/status').then(renderStatus).catch(function () { statusDown(); }); }
+  /* Neither poll above could reach the bot at all (not just one failed check): the one place the server owner is told, since this is the first page they see. */
+  function statusDown() {
+    $('sp-badge').className = 'sp-badge bad'; $('sp-badge').textContent = 'NO CONTACT';
+    $('sp-headline').className = 'sp-headline bad'; $('sp-headline').textContent = 'LOST CONTACT WITH THE BOT';
+    $('sp-sub').textContent = 'This page can\\u2019t reach the bot right now. If you just restarted or closed it, this clears on its own once it\\u2019s back.';
+  }
 
   $('save').onclick = function () {
     var body = { discordToken: $('discord').value };
@@ -1109,7 +1269,10 @@ export function renderPage(version: string): string {
       .catch(function (e) { show($('twitch-msg'), e.message, true); }).then(function () { $('twitch-save').disabled = false; });
   };
   $('twitch-disconnect').onclick = function () { api('/api/twitch/disconnect', {}).then(function () { show($('twitch-msg'), 'Disconnected from Twitch.', false); twitchPoll(); poll(); }); };
-  $('restart').onclick = function () { api('/api/restart', {}).then(poll); };
+  $('status-restart').onclick = function () { api('/api/restart', {}).then(poll); };
+  $('status-close').onclick = function () { $('close-dialog').showModal(); };
+  $('close-cancel').onclick = function () { $('close-dialog').close(); };
+  $('close-go').onclick = function () { $('close-go').disabled = true; api('/api/quit', {}).catch(function () {}); };
   /* Reset everything: the button only opens the warning; nothing is deleted until Delete everything is pressed there. */
   $('reset-open').onclick = function () { $('reset-msg').className = 'msg hidden'; $('reset-dialog').showModal(); $('reset-cancel').focus(); };
   $('reset-cancel').onclick = function () { $('reset-dialog').close(); };
@@ -1141,16 +1304,16 @@ export function renderPage(version: string): string {
     reader.readAsText(f);
   };
   buildNav();
-  var wanted = 'bot';
-  try { wanted = localStorage.getItem('fpb-tab') || 'bot'; } catch (e) {}
-  function isHost(id) { return id === 'roles' || id === 'operations' || id === 'fleetupdate' || id === 'diagnostics' || HOST_TABS.some(function (t) { return t[0] === id; }); }
-  selectTab(isHost(wanted) ? wanted : 'bot');
+  var wanted = 'status';
+  try { wanted = localStorage.getItem('fpb-tab') || 'status'; } catch (e) {}
+  function isHost(id) { return id === 'roles' || id === 'operations' || id === 'fleetupdate' || HOST_TABS.some(function (t) { return t[0] === id; }); }
+  selectTab(isHost(wanted) ? wanted : 'status');
   api('/api/setup/tabs').then(function (r) {
     tabs = r.tabs; tabs.forEach(function (t) { tabById[t.id] = t; });
     buildNav();
-    selectTab(tabById[wanted] || isHost(wanted) ? wanted : 'bot');
+    selectTab(tabById[wanted] || isHost(wanted) ? wanted : 'status');
   }).catch(function () {});
-  poll(); logs(); twitchPoll(); dorisPoll(); setInterval(poll, 2500); setInterval(logs, 5000); setInterval(twitchPoll, 5000); setInterval(dorisPoll, 5000);
+  poll(); logs(); twitchPoll(); dorisPoll(); statusPoll(); setInterval(poll, 2500); setInterval(logs, 5000); setInterval(twitchPoll, 5000); setInterval(dorisPoll, 5000); setInterval(statusPoll, 5000);
 })();
 </script>
 </body>

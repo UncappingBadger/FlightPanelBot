@@ -109,6 +109,29 @@ function readDiagnosticsUser() {
 }
 const diagnosticsUser = readDiagnosticsUser();
 
+// Who the settings page's Status tab credits ("Proudly supporting") and their logo: FPB_SPONSOR_NAME/FPB_SPONSOR_LOGO in the
+// environment, else "sponsorName"/"sponsorLogo" (a path to an image file, read relative to the repository root) in build-local.json.
+// As above, never in the repository; a build given neither shows no sponsor. Left out of a debug build, like the others above.
+function readSponsor() {
+  if (debug) return { name: '', logo: '' };
+  let local = {};
+  try {
+    local = JSON.parse(readFileSync(join(root, 'build-local.json'), 'utf8'));
+  } catch {
+    local = {};
+  }
+  const name = (process.env.FPB_SPONSOR_NAME ?? String(local.sponsorName ?? '')).trim();
+  const logoPath = (process.env.FPB_SPONSOR_LOGO ?? String(local.sponsorLogo ?? '')).trim();
+  if (!name || !logoPath) return { name: '', logo: '' };
+  const file = resolve(root, logoPath);
+  if (!existsSync(file)) throw new Error(`The sponsor logo (FPB_SPONSOR_LOGO or build-local.json "sponsorLogo") names a file that does not exist: ${file}`);
+  const ext = file.toLowerCase().split('.').pop();
+  const mime = ext === 'png' ? 'image/png' : ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'svg' ? 'image/svg+xml' : ext === 'webp' ? 'image/webp' : null;
+  if (!mime) throw new Error(`The sponsor logo (${file}) must be a .png, .jpg, .webp or .svg file.`);
+  return { name, logo: `data:${mime};base64,${readFileSync(file).toString('base64')}` };
+}
+const sponsor = readSponsor();
+
 // The password the program asks for before it will run: FPB_PASSWORD in the environment, else build-local.json (git-ignored), which holds either "password"
 // or, so that the password is written down nowhere, "passwordLock" (the salted hash makeLock makes of it). Only a hash ever goes into the program. A normal
 // build is refused without one, so that a release can't go out unprotected by accident; --no-password says it is meant. A test build, whose data is made up,
@@ -138,6 +161,7 @@ step('Bundling the bot into one file');
 console.log(`  once-a-day note: ${noteUser ? 'a person is built in (the ID is not shown)' : 'nobody built in'}`);
 console.log(`  Doris: ${dorisChannel ? 'a channel is built in (the ID is not shown)' : 'no channel built in'}`);
 console.log(`  send diagnostics: ${diagnosticsUser ? 'a person is built in (the ID is not shown)' : 'nobody built in, so the button is off'}`);
+console.log(`  sponsor: ${sponsor.name ? `"${sponsor.name}" is built in` : 'none built in'}`);
 console.log(`  password: ${lock ? 'the program asks for one before it runs' : 'none, so anyone can run this program'}`);
 await build({
   entryPoints: [join(root, 'src/host/main.ts')],
@@ -161,6 +185,8 @@ await build({
     __FPB_NOTE_USER__: JSON.stringify(noteUser),
     __FPB_DORIS_CHANNEL__: JSON.stringify(dorisChannel),
     __FPB_DIAGNOSTICS_USER__: JSON.stringify(diagnosticsUser),
+    __FPB_SPONSOR_NAME__: JSON.stringify(sponsor.name),
+    __FPB_SPONSOR_LOGO__: JSON.stringify(sponsor.logo),
     __FPB_ACCESS__: JSON.stringify(lock),
   },
   logLevel: 'warning',
@@ -319,10 +345,10 @@ writeFileSync(
 writeFileSync(
   join(work, 'AssemblyInfo.cs'),
   `using System.Reflection;
-[assembly: AssemblyTitle("Flight Panel Bot")]
+[assembly: AssemblyTitle("Kevin - Virtual Airline Scheduler")]
 [assembly: AssemblyDescription("Runs a virtual airline's Discord flight panel bot from the Windows notification area.")]
 [assembly: AssemblyCompany("UncappingBadger")]
-[assembly: AssemblyProduct("Flight Panel Bot")]
+[assembly: AssemblyProduct("Kevin - Virtual Airline Scheduler")]
 [assembly: AssemblyCopyright("MIT licence. Unofficial: not affiliated with FsHub, Aeroconomy, AeroDAQ, VATSIM or Discord.")]
 [assembly: AssemblyVersion("${assemblyVersion}")]
 [assembly: AssemblyFileVersion("${assemblyVersion}")]
@@ -362,7 +388,7 @@ if (compile.status !== 0) throw new Error('The launcher did not compile.');
 /* ------------------------------------------------------------------ 5. notices and checksum */
 
 step('Writing the notices, zipping the folder and writing the checksum');
-const debugReadme = (v) => `Flight Panel Bot ${v}  -  DIAGNOSTIC BUILD (not a release)
+const debugReadme = (v) => `Kevin - Virtual Airline Scheduler ${v}  -  DIAGNOSTIC BUILD (not a release)
 
 This is a special build of the bot made only to find out what is going wrong. It does the same job as the normal
 program, with the same settings and data, but it writes a very detailed log of its own.
@@ -380,10 +406,10 @@ the formats of cells are in a small file beside it, <the .csv's name>.formats.js
 how the bot treats a Distance cell formatted as a date, for example   { "B5": { "type": "DATE" } }
 
 What to do:
- 1. Right-click the Flight Panel Bot icon near the clock and choose Quit, so the normal bot is not running.
+ 1. Right-click the Kevin icon near the clock and choose Quit, so the normal bot is not running.
     (Only one copy can run at a time.)
  2. Extract the whole zip (right-click it, Extract All), then double-click FlightPanelBot-DEBUG.exe in the folder. It uses your existing settings, so the bot comes back by itself.
-    Its icon's tooltip says "Flight Panel Bot DEBUG".
+    Its icon's tooltip says "Kevin - Virtual Airline Scheduler DEBUG".
  3. Use the bot for about an hour as you normally would, and also try the things you have had trouble with
     (for example /setup refresh, and /setup refresh-roles with a member who has the role). Write down roughly
     what time you tried each one. To follow the log as it is written, run this in PowerShell:
@@ -400,7 +426,7 @@ schedule in debug-sheets holds the same pilot names.
 
 This build never checks for updates. Please do not enable "Start with Windows" while using it.
 `;
-const testReadme = (v, speed) => `Flight Panel Bot ${v}  -  TEST BUILD (not a release)
+const testReadme = (v, speed) => `Kevin - Virtual Airline Scheduler ${v}  -  TEST BUILD (not a release)
 
 A build made to WATCH the bot's timers fire and to see how it performs. Its clock runs ${speed} times faster than real time:
 a day lasts ${(24 * 60 / speed).toFixed(1)} minutes and an hour ${(3600 / speed).toFixed(1)} seconds. So the checks that happen once a day (the midnight list of flights
@@ -449,7 +475,7 @@ const thirdParty = existsSync(join(root, 'THIRD_PARTY_NOTICES.md')) ? readFileSy
 writeFileSync(
   join(appDir, 'THIRD_PARTY_NOTICES.txt'),
   [
-    'Flight Panel Bot includes the following open-source software.',
+    'Kevin - Virtual Airline Scheduler includes the following open-source software.',
     '',
     thirdParty,
     '',
@@ -473,7 +499,7 @@ writeFileSync(
     ? testReadme(version, scale)
     : debug
     ? debugReadme(version)
-    : `Flight Panel Bot ${version}
+    : `Kevin - Virtual Airline Scheduler ${version}
 By UncappingBadger. Unofficial: not affiliated with FsHub, Aeroconomy, AeroDAQ, VATSIM or Discord.
 
 Runs your virtual airline's flight panel in your own Discord server, from your own Windows PC.
@@ -494,7 +520,7 @@ Right-click the icon for settings, the user manual, the log, restarting the bot,
 The bot only works while this program is running, so keep it on a computer that stays on.
 
 Your settings, data and logs are in %APPDATA%\\FlightPanelBot. To reset everything, use the red Reset everything
-button at the top right of the settings page. It cannot be undone.
+button on the Status page (the first tab). It cannot be undone.
 
 Updates: once a day the program asks GitHub whether a newer version has been released. If there is one, the
 icon pops up a notice (once), its menu shows "A new version is available", and the setup page links to the

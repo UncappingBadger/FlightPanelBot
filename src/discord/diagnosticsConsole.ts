@@ -99,7 +99,7 @@ export class DiagnosticsConsole {
     }
     const settings = await this.settingsText(guildId);
     const stamp = new Date(this.deps.now()).toISOString();
-    const text = `Flight Panel Bot diagnostics — ${stamp}\n\n${settings}\n\n## Log (last 24 hours)\n\n${logTail || '(nothing logged in the last 24 hours)'}`;
+    const text = `Kevin - Virtual Airline Scheduler diagnostics — ${stamp}\n\n${settings}\n\n## Log (last 24 hours)\n\n${logTail || '(nothing logged in the last 24 hours)'}`;
     const cut = text.length > MAX_BYTES;
     const data = Buffer.from(cut ? `${text.slice(0, MAX_BYTES)}\n\n(cut off here: too long to send whole)` : text, 'utf8');
     const sent = await this.deps.dmFile(this.deps.recipient, `Diagnostics for a server, sent from its settings page just now.`, { name: `diagnostics-${stamp.replace(/[:.]/g, '-')}.txt`, data });

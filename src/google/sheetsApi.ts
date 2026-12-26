@@ -75,6 +75,8 @@ export class SheetsApi implements SheetsPort {
     private readonly token: TokenProvider,
     private readonly fetchFn: typeof fetch = fetch,
     private readonly now: () => number = Date.now,
+    /** Told of every call's outcome, for the Status page. Left out, nothing is recorded. */
+    private readonly onResult: (ok: boolean, detail: string | null) => void = () => undefined,
   ) {}
 
   private titleKey = (ref: SheetRef): string => `${ref.id}#${ref.gid ?? ''}`;
@@ -84,6 +86,17 @@ export class SheetsApi implements SheetsPort {
   }
 
   private async call(method: 'GET' | 'POST', url: string, body?: unknown): Promise<any> {
+    try {
+      const value = await this.callAttempt(method, url, body);
+      this.onResult(true, null);
+      return value;
+    } catch (e) {
+      this.onResult(false, e instanceof Error ? e.message : String(e));
+      throw e;
+    }
+  }
+
+  private async callAttempt(method: 'GET' | 'POST', url: string, body?: unknown): Promise<any> {
     let accessToken: string;
     try {
       accessToken = await this.token();

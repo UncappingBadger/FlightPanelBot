@@ -214,6 +214,8 @@ export interface LiveFeedOptions {
   userAgent?: string;
   baseUrl?: string;
   now?: () => number;
+  /** Told of every request's outcome, for the Status page. Left out, nothing is recorded. A 404 counts as a success: the feed answered. */
+  onResult?: (ok: boolean, detail: string | null) => void;
 }
 
 export class LiveFeed {
@@ -229,6 +231,7 @@ export class LiveFeed {
   private readonly airlineCacheMs: number;
   /** An airline's flights as last read, and the read that is under way (callers that come while one is waiting share it). */
   private readonly airlines = new Map<string, { at: number; flights?: AirlineFlight[]; pending?: Promise<AirlineFlight[]> }>();
+  private readonly onResult: NonNullable<LiveFeedOptions['onResult']>;
 
   constructor(opts: LiveFeedOptions = {}) {
     this.airlineCacheMs = opts.airlineCacheMs ?? AIRLINE_CACHE_MS;
@@ -237,6 +240,7 @@ export class LiveFeed {
     this.userAgent = opts.userAgent ?? 'FlightPanelBot';
     this.base = (opts.baseUrl ?? LIVE_FEED).replace(/\/+$/, '');
     this.now = opts.now ?? Date.now;
+    this.onResult = opts.onResult ?? (() => undefined);
   }
 
   /** The FsHub IDs of the pilots online right now. */
@@ -387,6 +391,7 @@ export class LiveFeed {
 
   /** The error for a request that got no good answer. Whoever runs the bot is told in the log, at most once an hour. */
   private failed(message: string): LiveFeedError {
+    this.onResult(false, message);
     const now = this.now();
     if (this.lastWarnAt === null || since(this.lastWarnAt, now) >= WARN_AGAIN_MS) {
       this.lastWarnAt = now;
@@ -397,6 +402,7 @@ export class LiveFeed {
   }
 
   private answered(): void {
+    this.onResult(true, null);
     if (!this.warned) return;
     this.warned = false;
     this.log.info("FsHub's live feed is answering again");

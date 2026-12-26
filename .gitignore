@@ -13,3 +13,5 @@ release-test*/
 
 # a person built into a release build (see scripts/build-host.mjs); never committed
 build-local.json
+# a sponsor's logo built into a release build (see scripts/build-host.mjs); never committed
+branding/

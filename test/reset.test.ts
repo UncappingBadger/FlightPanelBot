@@ -7,6 +7,7 @@ import type { BotHandle } from '../src/bot.js';
 import { openDatabase } from '../src/db/db.js';
 import { Store } from '../src/db/store.js';
 import { createFileLogger } from '../src/host/fileLogger.js';
+import { HealthLog } from '../src/services/health.js';
 import { renderPage } from '../src/host/page.js';
 import { hostPaths, type HostPaths } from '../src/host/paths.js';
 import { deleteEverything, RESET_MARKER, resettable } from '../src/host/reset.js';
@@ -51,6 +52,7 @@ describe('Reset everything', () => {
       operations: null as unknown as BotHandle['operations'],
       fleetUpdate: null as unknown as BotHandle['fleetUpdate'],
       diagnostics: null as unknown as BotHandle['diagnostics'],
+      health: new HealthLog(),
       stop: async () => {
         store.close();
         open--;
@@ -191,9 +193,9 @@ describe('Reset everything', () => {
     assert.deepEqual(logger.tail(10), []);
   });
 
-  it('has a red button at the top of the settings page, which only opens a warning that it cannot be undone', () => {
+  it("has a red button on the Status page, grouped with the other buttons for this computer, which only opens a warning that it cannot be undone", () => {
     const html = renderPage('1.0.0');
-    assert.ok(html.indexOf('id="reset-open"') < html.indexOf('id="nav"'), 'above everything else');
+    assert.ok(html.indexOf('id="status-restart"') < html.indexOf('id="reset-open"'), 'grouped with the other buttons for this computer, on the Status page');
     assert.match(html, /<button class="danger" id="reset-open" type="button">Reset everything<\/button>/);
     assert.match(html, /button\.danger \{ background:#c62828;/);
     assert.match(html, /<h2 id="reset-title">Reset everything\? This cannot be undone\.<\/h2>/);

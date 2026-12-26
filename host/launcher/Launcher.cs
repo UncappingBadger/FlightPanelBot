@@ -1,4 +1,4 @@
-// Flight Panel Bot: the Windows tray launcher.
+// Kevin - Virtual Airline Scheduler: the Windows tray launcher.
 //
 // One small program that (1) starts the bot, with no window, using the Node.js shipped beside it, (2) shows a
 // tray icon with its status, and (3) opens the bot's local setup page. Nothing is packed inside it or unpacked
@@ -41,7 +41,7 @@ namespace FlightPanelBot
         public static string LogsDir { get { return Path.Combine(AppHome, "logs"); } }
         public static string BotLog { get { return Path.Combine(LogsDir, BuildInfo.Debug ? "bot-debug.log" : "bot.log"); } }
         /// <summary>The name shown in the tray tooltip; a diagnostic build says so, so nobody mistakes it for a release.</summary>
-        public static string Title { get { return BuildInfo.Test ? "Flight Panel Bot TEST" : BuildInfo.Debug ? "Flight Panel Bot DEBUG" : "Flight Panel Bot"; } }
+        public static string Title { get { return BuildInfo.Test ? "Kevin - Virtual Airline Scheduler TEST" : BuildInfo.Debug ? "Kevin - Virtual Airline Scheduler DEBUG" : "Kevin - Virtual Airline Scheduler"; } }
         public static string LauncherLog { get { return Path.Combine(LogsDir, "launcher.log"); } }
         /// <summary>The folder this program is in; the bot and its Node.js are in folders beside it.</summary>
         public static string Install { get { return Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location); } }
@@ -184,7 +184,7 @@ namespace FlightPanelBot
             // An update that copied only some of the files over leaves a program and a bot that do not belong together.
             if (!string.Equals(Sha256(BotScript), BuildInfo.BotSha256, StringComparison.OrdinalIgnoreCase))
             {
-                return "The files in this folder are not all from the same version of Flight Panel Bot:\n" + Paths.Install +
+                return "The files in this folder are not all from the same version of Kevin:\n" + Paths.Install +
                     "\n\nQuit the bot, then extract the whole of the newest zip, either to the same place as before (replacing the files) or somewhere new, and run it again. Your settings and data are kept elsewhere and are not affected.";
             }
             return null;
@@ -336,7 +336,10 @@ namespace FlightPanelBot
             int code = -1;
             try { code = p.ExitCode; } catch (Exception) { }
             Log.Write("The bot exited with code " + code);
-            if (stopping) { if (Exited != null) Exited("stopped"); return; }
+            // Exit code 0 is always a clean, asked-for stop (see src/host/main.ts's quit()): whether this program asked for it (Quit on
+            // the tray menu) or the settings page did (its "Close the bot" button, which this program is not told about beforehand),
+            // it must not be restarted as if it had crashed.
+            if (stopping || code == 0) { if (Exited != null) Exited("stopped"); return; }
 
             // Too many quick restarts means something is badly wrong; stop and let the host look at the log.
             DateTime cutoff = DateTime.UtcNow.AddMinutes(-2);
@@ -434,7 +437,7 @@ namespace FlightPanelBot
             {
                 if (status != null && status.InviteUrl.Length > 0)
                 {
-                    try { Clipboard.SetText(status.InviteUrl); tray.ShowBalloonTip(3000, "Flight Panel Bot", "The invite link is on your clipboard.", ToolTipIcon.Info); } catch (Exception) { }
+                    try { Clipboard.SetText(status.InviteUrl); tray.ShowBalloonTip(3000, "Kevin", "The invite link is on your clipboard.", ToolTipIcon.Info); } catch (Exception) { }
                 }
             };
             ToolStripMenuItem log = new ToolStripMenuItem("Open the log");
@@ -448,7 +451,7 @@ namespace FlightPanelBot
             manual.Visible = Manual.Available;
             manual.Click += delegate
             {
-                if (!Manual.Open()) tray.ShowBalloonTip(4000, "Flight Panel Bot", "The manual could not be opened. The log has the reason.", ToolTipIcon.Warning);
+                if (!Manual.Open()) tray.ShowBalloonTip(4000, "Kevin", "The manual could not be opened. The log has the reason.", ToolTipIcon.Warning);
             };
             ToolStripMenuItem about = new ToolStripMenuItem("About");
             about.Click += delegate { About(); };
@@ -513,7 +516,7 @@ namespace FlightPanelBot
             catch (Exception e)
             {
                 Log.Write("Start-up failed: " + e);
-                MessageBox.Show("Flight Panel Bot could not start.\n\n" + e.Message + "\n\nThe log is in " + Paths.LogsDir, "Flight Panel Bot", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show("Kevin could not start.\n\n" + e.Message + "\n\nThe log is in " + Paths.LogsDir, "Kevin - Virtual Airline Scheduler", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 tray.Visible = false;
                 return;
             }
@@ -570,7 +573,7 @@ namespace FlightPanelBot
             }
             // Said once each time it appears: the owner may never open the settings page.
             bool warned = status != null && status.Warning.Length > 0;
-            if (warned && !announcedWarning) Balloon("warning", "Flight Panel Bot needs attention", Truncate(status.Warning, 200), ToolTipIcon.Warning);
+            if (warned && !announcedWarning) Balloon("warning", "Kevin needs attention", Truncate(status.Warning, 200), ToolTipIcon.Warning);
             announcedWarning = warned;
             AnnounceUpdate();
             RefreshMenu();
@@ -583,7 +586,7 @@ namespace FlightPanelBot
             if (status.UpdateLatest == announcedUpdate) return;
             announcedUpdate = status.UpdateLatest;
             Log.Write("A newer version is available (" + status.UpdateLatest + "); showing the notice.");
-            Balloon("update", "A new Flight Panel Bot is available", "Version " + Truncate(status.UpdateLatest, 20) + " is out. Click here to open the download page.", ToolTipIcon.Info);
+            Balloon("update", "A new version of Kevin is available", "Version " + Truncate(status.UpdateLatest, 20) + " is out. Click here to open the download page.", ToolTipIcon.Info);
         }
 
         private void OpenUpdatePage()
@@ -608,12 +611,12 @@ namespace FlightPanelBot
             else if (phase == "online" && !announcedOnline)
             {
                 announcedOnline = true;
-                Balloon("online", "Flight Panel Bot is online", status != null && status.BotName.Length > 0 ? status.BotName + " is running. It keeps working while this icon is here." : "The bot is running.", ToolTipIcon.Info);
+                Balloon("online", "Kevin is online", status != null && status.BotName.Length > 0 ? status.BotName + " is running. It keeps working while this icon is here." : "The bot is running.", ToolTipIcon.Info);
                 ShowStartupTipOnce();
             }
             else if (phase == "error")
             {
-                Balloon("error", "Flight Panel Bot needs attention", Truncate(text, 200), ToolTipIcon.Warning);
+                Balloon("error", "Kevin needs attention", Truncate(text, 200), ToolTipIcon.Warning);
             }
         }
 
@@ -701,7 +704,7 @@ namespace FlightPanelBot
         {
             BotStatus s = status ?? BotStatus.Read();
             if (s != null && s.SettingsUrl != null) Open(s.SettingsUrl);
-            else tray.ShowBalloonTip(3000, "Flight Panel Bot", "The bot is still starting. Try again in a moment.", ToolTipIcon.Info);
+            else tray.ShowBalloonTip(3000, "Kevin", "The bot is still starting. Try again in a moment.", ToolTipIcon.Info);
         }
 
         private static void Open(string target)
@@ -772,12 +775,12 @@ namespace FlightPanelBot
         private void About()
         {
             MessageBox.Show(
-                "Flight Panel Bot " + BuildInfo.Version + "\nBy UncappingBadger\n\n" +
+                "Kevin - Virtual Airline Scheduler " + BuildInfo.Version + "\nBy UncappingBadger\n\n" +
                 "Keeps your virtual airline's flight panel running in your own Discord server.\n" +
                 "Unofficial: not affiliated with, endorsed by, or sponsored by FsHub, Aeroconomy, AeroDAQ, VATSIM or Discord.\n\n" +
                 "Settings, data and logs: " + Paths.AppHome + "\n" +
                 "Licence: MIT. Includes Node.js and other open-source software; see THIRD_PARTY_NOTICES.txt that came with this program.",
-                "About Flight Panel Bot", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                "About Kevin - Virtual Airline Scheduler", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
         private void Quit()
@@ -835,11 +838,11 @@ namespace FlightPanelBot
                     BotStatus s = BotStatus.Read();
                     if (s != null && s.Version.Length > 0 && s.Version != BuildInfo.Version)
                     {
-                        MessageBox.Show("Flight Panel Bot " + s.Version + " is still running, so version " + BuildInfo.Version + " has not started.\n\n" +
-                            "Quit the one that is running (right-click its icon near the clock, then Quit), then start this one again.", "Flight Panel Bot", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        MessageBox.Show("Kevin - Virtual Airline Scheduler " + s.Version + " is still running, so version " + BuildInfo.Version + " has not started.\n\n" +
+                            "Quit the one that is running (right-click its icon near the clock, then Quit), then start this one again.", "Kevin - Virtual Airline Scheduler", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     }
                     else if (s != null && s.SettingsUrl != null) Shell.Open(s.SettingsUrl);
-                    else MessageBox.Show("Flight Panel Bot is already running. Look for its icon near the clock (it may be under the ^ arrow).", "Flight Panel Bot", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    else MessageBox.Show("Kevin is already running. Look for its icon near the clock (it may be under the ^ arrow).", "Kevin - Virtual Airline Scheduler", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return 0;
                 }
                 Application.EnableVisualStyles();

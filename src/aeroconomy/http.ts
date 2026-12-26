@@ -27,6 +27,8 @@ export interface AeroHttpOptions {
   gapMs?: number;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  /** Told of every request's outcome, for the Status page. Left out, nothing is recorded. A 404 (nothing there) counts as a success: Aeroconomy answered. */
+  onResult?: (ok: boolean, detail: string | null) => void;
 }
 
 /**
@@ -42,6 +44,7 @@ export abstract class AeroHttp {
   private readonly gapMs: number;
   private readonly sleep: (ms: number) => Promise<void>;
   protected readonly now: () => number;
+  private readonly onResult: NonNullable<AeroHttpOptions['onResult']>;
   private lastAt = 0;
   private turn: Promise<void> = Promise.resolve();
 
@@ -53,6 +56,7 @@ export abstract class AeroHttp {
     this.gapMs = opts.gapMs ?? 2500;
     this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.now = opts.now ?? Date.now;
+    this.onResult = opts.onResult ?? (() => undefined);
   }
 
   /** Wait until the next request may go: in the order asked, with the gap between each, however many are asking at once. */
@@ -66,8 +70,20 @@ export abstract class AeroHttp {
     return mine;
   }
 
-  /** The JSON at a path, or null for a 404. Anything else that is not a good answer throws. Waits its turn, and out a 429. */
+  /** The JSON at a path, or null for a 404. Anything else that is not a good answer throws. Waits its turn, and out a 429. Every call's
+   *  outcome (a 404 counts as success: Aeroconomy answered) is passed to `onResult`, for the Status page. */
   protected async fetchJson(path: string, bearer?: string): Promise<unknown | null> {
+    try {
+      const value = await this.fetchJsonAttempt(path, bearer);
+      this.onResult(true, null);
+      return value;
+    } catch (e) {
+      this.onResult(false, e instanceof Error ? e.message : String(e));
+      throw e;
+    }
+  }
+
+  private async fetchJsonAttempt(path: string, bearer?: string): Promise<unknown | null> {
     for (let attempt = 1; ; attempt++) {
       await this.takeTurn();
 

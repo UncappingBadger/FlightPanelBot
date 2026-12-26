@@ -30,7 +30,7 @@ async function main(): Promise<void> {
   // The debug build always logs everything, to its own file, and keeps more of it before rolling over.
   const logger = createFileLogger({ file: paths.logFile, level: DEBUG_BUILD ? 'debug' : loadSettings(paths).logLevel, ...(DEBUG_BUILD ? { maxBytes: 10_000_000, keep: 5, recent: 1000 } : {}) });
   const log = logger.log;
-  log.info(`Flight Panel Bot ${version} starting (data in ${paths.home})`);
+  log.info(`Kevin - Virtual Airline Scheduler ${version} starting (data in ${paths.home})`);
   if (DEBUG_BUILD) {
     log.info(`[dbg] DEBUG BUILD: a diagnostic build, not a release. Everything is written to ${paths.logFile}; the normal bot.log is not touched. Node ${process.version}, Windows ${release()} ${arch()}, pid ${process.pid}.`);
     log.info('[dbg] This log holds Discord user and server IDs, flight codes and the pilot names in the airline sheet. It holds no bot token, no Google key and no FsHub token.');

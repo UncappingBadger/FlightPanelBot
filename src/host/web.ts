@@ -23,6 +23,7 @@ import { discordTokenProblem, loadSettings, normalizeChannel, normalizeToken, re
 import type { Supervisor } from './supervisor.js';
 import type { DailyBackups } from './backups.js';
 import type { UpdateChecker } from './updates.js';
+import { BUILT_IN_SPONSOR } from '../util/builtInSponsor.js';
 
 export interface WebOptions {
   supervisor: Supervisor;
@@ -231,7 +232,7 @@ export async function startWebServer(opts: WebOptions): Promise<WebServer> {
 
     const url = new URL(req.url ?? '/', `http://${host}`);
     const given = url.searchParams.get('k') ?? String(req.headers['x-fpb-key'] ?? '');
-    if (!safeEqual(given, opts.key)) throw new HttpError(403, 'Open the setup page from the Flight Panel Bot tray icon.');
+    if (!safeEqual(given, opts.key)) throw new HttpError(403, 'Open the setup page from the Kevin tray icon.');
 
     // Until the password is in, there is nothing to read and nothing to change: only the screen that asks for it, and quitting.
     const locked = opts.gate?.locked === true;
@@ -242,7 +243,9 @@ export async function startWebServer(opts: WebOptions): Promise<WebServer> {
     }
 
     if (req.method === 'GET' && url.pathname === '/') return send(res, 200, renderPage(opts.version), 'text/html; charset=utf-8');
-    if (req.method === 'GET' && url.pathname === '/api/state') return json(res, 200, { ...opts.supervisor.state(), update: opts.updates.status(), ...(opts.backups ? { backup: opts.backups.status() } : {}) });
+    if (req.method === 'GET' && url.pathname === '/api/state') return json(res, 200, { ...opts.supervisor.state(), update: opts.updates.status(), ...(opts.backups ? { backup: opts.backups.status() } : {}), sponsor: BUILT_IN_SPONSOR });
+    // Every scheduled check's and outside connection's last outcome, for the Status tab. Empty while the bot is not running.
+    if (req.method === 'GET' && url.pathname === '/api/status') return json(res, 200, { entries: opts.supervisor.health()?.all() ?? {} });
     if (req.method === 'GET' && url.pathname === '/api/logs') {
       const count = Math.min(Math.max(Number(url.searchParams.get('n')) || 200, 1), 500);
       return json(res, 200, { lines: opts.tail(count) });

@@ -8,6 +8,7 @@ import type { SetupConsole } from '../discord/setupConsole.js';
 import type { DiagnosticsConsole } from '../discord/diagnosticsConsole.js';
 import { BUILT_IN_DIAGNOSTICS_USER } from '../util/builtInNote.js';
 import type { AirlineSettings } from '../services/airlineSettings.js';
+import type { HealthLog } from '../services/health.js';
 import type { Logger } from '../util/log.js';
 import { inviteUrl } from './invite.js';
 import type { HostPaths } from './paths.js';
@@ -119,6 +120,11 @@ export class Supervisor {
   /** What the settings page's "Send diagnostics" button reads and sends with, or null while the bot is not running. */
   diagnostics(): DiagnosticsConsole | null {
     return this.bot?.diagnostics ?? null;
+  }
+
+  /** What the settings page's Status tab reads, or null while the bot is not running (nothing has been checked since it last started). */
+  health(): HealthLog | null {
+    return this.bot?.health ?? null;
   }
 
   /** What the settings page runs the `/setup` commands with, or null while the bot is not running. */

@@ -1,4 +1,5 @@
 import { silentLogger, type Logger } from '../util/log.js';
+import type { HealthLog } from './health.js';
 import type { JobService } from './jobs.js';
 import type { SourceRefresher } from './refresh.js';
 import type { ReminderService } from './reminders.js';
@@ -8,6 +9,8 @@ export interface SchedulerOptions {
   /** How often the loop wakes up (ms). */
   tickMs?: number;
   logger?: Logger;
+  /** Where each check's outcome is recorded, for the Status page. Left out, nothing is recorded. */
+  health?: HealthLog;
   /** Announces flights that still have no pilot a day before they start. */
   reminders?: Pick<ReminderService, 'run'>;
   /** Tells an airline's managers about the flights pilots gave up that still have nobody, when it is time. */
@@ -50,7 +53,7 @@ export interface SchedulerOptions {
   ferries?: { run(): Promise<unknown> };
   /** Tells the managers which aircraft need servicing, once an hour (services/serviceWatch.ts). Runs in the same lane, after the FsHub reads. */
   service?: { run(): Promise<unknown> };
-  /** The airline's Fleet Update: aircraft under maintenance, not flyable, or with a systems failure, once an hour (services/fleetUpdate.ts). Runs in the same lane, beside the aircraft service check. */
+  /** The airline's Fleet Update: aircraft under maintenance, not flyable, or with a systems failure, every five minutes (services/fleetUpdate.ts). Runs in the same lane, beside the aircraft service check. */
   fleetUpdate?: { run(): Promise<unknown> };
   /** Doris's post of the day, in her channel (services/doris.ts). */
   doris?: { run(): Promise<unknown> };
@@ -75,6 +78,7 @@ export class Scheduler {
   private running = false;
   private readonly tickMs: number;
   private readonly log: Logger;
+  private readonly health: SchedulerOptions['health'];
   private readonly reminders: SchedulerOptions['reminders'];
   private readonly cover: SchedulerOptions['cover'];
   private readonly markets: SchedulerOptions['markets'];
@@ -115,6 +119,7 @@ export class Scheduler {
   ) {
     this.tickMs = opts.tickMs ?? 60_000;
     this.log = opts.logger ?? silentLogger;
+    this.health = opts.health;
     this.reminders = opts.reminders;
     this.cover = opts.cover;
     this.markets = opts.markets;
@@ -165,49 +170,63 @@ export class Scheduler {
     if (this.stopped || this.laneRunning || (!this.fshub && !this.autoComplete && !this.live && !this.etas && !this.monitors && !this.numbers && !this.departures && !this.daily && !this.doris && !this.operations && !this.ferries && !this.service && !this.fleetUpdate && !this.payroll && !this.backups && !this.retries)) return this.lane;
     this.laneRunning = true;
     this.lane = (async () => {
-      // One step of the lane. Once the bot is stopping, the steps that have not started are not started (the database and Discord are about to
-      // be closed), and a step that was cut short by that is not reported as a failure.
-      const step = async (work: { run(): Promise<unknown> } | undefined, what: string): Promise<void> => {
-        if (!work || this.stopped) return;
-        try {
-          await work.run();
-        } catch (e) {
-          if (!this.stopped) this.log.error(what, e);
-        }
-      };
       try {
-        await step(this.fshub, 'FsHub roster and flight sync failed');
-        await step(this.autoComplete, 'FsHub auto-complete failed');
+        await this.step(this.fshub, 'fshub', 'FsHub roster and flight sync failed');
+        await this.step(this.autoComplete, 'autoComplete', 'FsHub auto-complete failed');
         // After the FsHub reads, and after the scheduled flights have claimed their landings.
-        await step(this.ferries, 'Checking ferry flights failed');
+        await this.step(this.ferries, 'ferries', 'Checking ferry flights failed');
         // Which aircraft need a check or work (two requests to Aeroconomy for each airline somebody is set up to tell, once an hour).
-        await step(this.service, 'Looking at the aircraft that need servicing failed');
-        // The Fleet Update (two requests to Aeroconomy for each airline a channel is chosen for, once an hour).
-        await step(this.fleetUpdate, 'The Fleet Update failed');
+        await this.step(this.service, 'service', 'Looking at the aircraft that need servicing failed');
+        // The Fleet Update (two requests to Aeroconomy for each airline a channel is chosen for, every five minutes, less while an aircraft's lock is timed).
+        await this.step(this.fleetUpdate, 'fleetUpdate', 'The Fleet Update failed');
         // Who is flying, and a look for the flights of pilots who have just landed (after the reads, so they are current).
-        await step(this.live, 'Live tracking failed');
+        await this.step(this.live, 'live', 'Live tracking failed');
         // When the flights in the air are expected to land (one request for each airline).
-        await step(this.etas, 'Reading expected landing times failed');
+        await this.step(this.etas, 'etas', 'Reading expected landing times failed');
         // Flights people asked to be told about, from the same live feed (one request for each airline).
-        await step(this.monitors, 'Watching flights failed');
+        await this.step(this.monitors, 'monitors', 'Watching flights failed');
         // Aeroconomy's flight numbers, when due. This only starts the (slow) read in the background.
-        await step(this.numbers, 'Reading Aeroconomy flight numbers failed');
+        await this.step(this.numbers, 'numbers', 'Reading Aeroconomy flight numbers failed');
         // After the FsHub reads, so a leg FsHub has just shown flown is not warned about; and here, not in the main pass, because the
         // first look at an airport can mean a large download.
-        await step(this.departures, 'Departure warnings failed');
+        await this.step(this.departures, 'departures', 'Departure warnings failed');
         // Changes to the sheets that did not take a few minutes ago.
-        await step(this.retries, 'Trying sheet changes again failed');
+        await this.step(this.retries, 'retries', 'Trying sheet changes again failed');
         // Backup pilots put down before they were written in the sheet, or while it could not be reached.
-        await step(this.backups, 'Checking the backup pilots against the sheet failed');
-        await step(this.daily, 'The daily note failed');
-        await step(this.doris, "Doris's post failed");
-        await step(this.operations, 'The Operations Update failed');
-        await step(this.payroll, 'The daily pay list failed');
+        await this.step(this.backups, 'backupPilots', 'Checking the backup pilots against the sheet failed');
+        await this.step(this.daily, 'daily', 'The daily note failed');
+        await this.step(this.doris, 'doris', "Doris's post failed");
+        await this.step(this.operations, 'operations', 'The Operations Update failed');
+        await this.step(this.payroll, 'payroll', 'The daily pay list failed');
       } finally {
         this.laneRunning = false;
       }
     })();
     return this.lane;
+  }
+
+  /** One step of a pass or lane. Once the bot is stopping, a step that has not started is not started (the database and Discord are about to be
+   *  closed), and one that was cut short by that is not reported as a failure. Its outcome is recorded under `id` for the Status page. */
+  private async step(work: { run(): Promise<unknown> } | undefined, id: string, what: string): Promise<void> {
+    if (!work || this.stopped) return;
+    try {
+      await work.run();
+      this.health?.mark(id, true);
+    } catch (e) {
+      this.health?.mark(id, false, e instanceof Error ? e.message : String(e));
+      if (!this.stopped) this.log.error(what, e);
+    }
+  }
+
+  /** A step that runs beside the pass rather than inside it (weather, hubs and banking): the promise is still tracked by `idle()`, and its
+   *  outcome is still recorded for the Status page, but nothing here awaits it. */
+  private aside(run: () => Promise<unknown>, id: string, what: string): Promise<unknown> {
+    return run()
+      .then(() => this.health?.mark(id, true))
+      .catch((e) => {
+        this.health?.mark(id, false, e instanceof Error ? e.message : String(e));
+        if (!this.stopped) this.log.error(what, e);
+      });
   }
 
   /** Resolves once the FsHub lane, and the weather boards' redraw, have finished what they are doing (for tests, and for a tidy shutdown). */
@@ -219,13 +238,9 @@ export class Scheduler {
   async tick(): Promise<void> {
     if (this.running || this.stopped) return;
     this.running = true;
-    // Once the bot is stopping, the steps not yet started are not started, and one cut short by that is not reported as a failure.
-    const quiet = (what: string) => (e: unknown) => {
-      if (!this.stopped) this.log.error(what, e);
-    };
     try {
       // Pull fresh jobs first, then close anything past its deadline.
-      await this.refresher.refreshDue().catch(quiet('Source refresh failed'));
+      await this.step({ run: () => this.refresher.refreshDue() }, 'sources', 'Source refresh failed');
       if (this.stopped) return;
       this.jobs.expireDue();
       this.jobs.cleanup();
@@ -236,26 +251,29 @@ export class Scheduler {
         this.log.error('Panel time check failed', e);
       }
       // Clear the "pilots needed" list of a day that is nearly over away (23:59 UTC), first, so it is gone before the next one is posted...
-      await this.cleanup?.run().catch(quiet('Announcement cleanup failed'));
+      await this.step(this.cleanup, 'cleanup', 'Announcement cleanup failed');
       if (this.stopped) return;
       // ...then, at midnight UTC, list the day's flights that still have nobody (a failure in one cannot block the other).
-      await this.reminders?.run().catch(quiet('Pilot reminders failed'));
+      await this.step(this.reminders, 'reminders', 'Pilot reminders failed');
       if (this.stopped) return;
       // The flights pilots gave up that nobody has taken: their managers are told when the time is up.
-      await this.cover?.run().catch(quiet('Telling the managers about flights given up failed'));
+      await this.step(this.cover, 'cover', 'Telling the managers about flights given up failed');
       if (this.stopped) return;
       // What has been in the managers' channels for a day is taken down.
-      await this.notices?.run().catch(quiet("Tidying the managers' channels failed"));
+      await this.step(this.notices, 'notices', "Tidying the managers' channels failed");
       if (this.stopped) return;
       // And keep any AeroDAQ market boards fresh.
-      await this.markets?.run().catch(quiet('Market boards failed'));
+      await this.step(this.markets, 'markets', 'Market boards failed');
       if (this.stopped) return;
       // The weather boards, beside this pass for the same reason as FsHub's work: they ask VATSIM once for each airport.
-      if (this.weather) this.weatherRun = this.weather.run().catch(quiet('Weather boards failed'));
+      const weather = this.weather;
+      if (weather) this.weatherRun = this.aside(() => weather.run(), 'weather', 'Weather boards failed');
       // The airport figures and the hubs boards, the same way: the airports are read from Aeroconomy a few at a time.
-      if (this.hubs) this.hubsRun = this.hubs.run().catch(quiet('Hubs boards failed'));
+      const hubs = this.hubs;
+      if (hubs) this.hubsRun = this.aside(() => hubs.run(), 'hubs', 'Hubs boards failed');
       // Pilots' bank accounts, the same way: each is a request to Aeroconomy, which is asked slowly.
-      if (this.banking) this.bankingRun = this.banking.run().catch(quiet('Payment messages failed'));
+      const banking = this.banking;
+      if (banking) this.bankingRun = this.aside(() => banking.run(), 'banking', 'Payment messages failed');
       // FsHub's work goes on beside this pass, not inside it.
       void this.startLane();
     } catch (e) {

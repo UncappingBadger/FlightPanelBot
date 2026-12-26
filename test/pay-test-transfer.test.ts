@@ -75,7 +75,7 @@ describe('planning a test transfer', () => {
       recipientAccount: PERSONAL.number,
       uniqueId: 'fpb-test-abc123',
       cents: 100,
-      description: 'Flight Panel Bot test transfer',
+      description: 'Kevin test transfer',
     });
   });
 });
@@ -215,7 +215,7 @@ describe('/payroll accounts and /payroll test-transfer', () => {
       assert.equal(sent.recipientAccount, PERSONAL.number);
       assert.equal(sent.cents, 100);
       assert.match(sent.uniqueId, /^fpb-test-[0-9a-f]{16}$/);
-      assert.equal(sent.description, 'Flight Panel Bot test transfer');
+      assert.equal(sent.description, 'Kevin test transfer');
       assert.match(String(calls.updates[0].content), /^Sending \$1\.00 from/);
       assert.deepEqual(calls.updates[0].components, [], 'the buttons are gone while it sends');
       const result = String(calls.edits.at(-1).content);

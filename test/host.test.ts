@@ -13,6 +13,7 @@ import { makeLock } from '../scripts/access-lock.mjs';
 import { Gate } from '../src/host/access.js';
 import { checkDiscordToken } from '../src/host/accounts.js';
 import { createFileLogger } from '../src/host/fileLogger.js';
+import { HealthLog } from '../src/services/health.js';
 import { INVITE_PERMISSIONS, inviteUrl } from '../src/host/invite.js';
 import { appHome, hostPaths, type HostPaths } from '../src/host/paths.js';
 import { renderPage } from '../src/host/page.js';
@@ -370,6 +371,8 @@ class FakeBot implements BotHandle {
   fleetUpdate = null as unknown as BotHandle['fleetUpdate'];
   /** The "Send diagnostics" console; a test that uses it sets its own. */
   diagnostics = null as unknown as BotHandle['diagnostics'];
+  /** The Status tab's checks and connections; empty unless a test marks some. */
+  health = new HealthLog();
   constructor(
     private list: ServerInfo[] = [],
     settings?: BotHandle['settings'],
@@ -604,7 +607,7 @@ describe('the setup page of a protected build', () => {
     const res = await fetch(url('/'));
     assert.equal(res.status, 200);
     const html = await res.text();
-    for (const shown of ['<title>Flight Panel Bot Setup</title>', '>Flight Panel Bot Setup</h1>', 'Please Enter Password', 'Password is case sensitive', 'type="password"']) assert.ok(html.includes(shown), shown);
+    for (const shown of ['<title>Kevin - Virtual Airline Scheduler Setup</title>', '>Kevin - Virtual Airline Scheduler Setup</h1>', 'Please Enter Password', 'Password is case sensitive', 'type="password"']) assert.ok(html.includes(shown), shown);
     for (const hidden of ['By Badger', 'Reset everything', 'id="discord"']) assert.ok(!html.includes(hidden), hidden);
   });
 
@@ -781,7 +784,7 @@ describe('the local setup page', () => {
       assert.equal(res.headers.get('cache-control'), 'no-store');
       assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
       const html = await res.text();
-      assert.match(html, /Flight Panel Bot/);
+      assert.match(html, /Kevin - Virtual Airline Scheduler/);
       assert.match(html, /v9\.9\.9/);
       assert.equal(html.includes(KEY), false, 'the page does not embed the key; it reads it from the address');
       assert.doesNotMatch(html, /<script[^>]+src=/, 'no outside scripts');
@@ -894,10 +897,10 @@ describe('the local setup page', () => {
   });
 
   describe('the Send diagnostics section', () => {
-    it('is on the page, under Support', async () => {
+    it('is on the page, on the Status tab', async () => {
       const html = await (await fetch(url('/'))).text();
       assert.match(html, /id="s-diagnostics"/);
-      assert.match(html, /item\('diagnostics', 'Send diagnostics'\)/);
+      assert.match(html, /updateDiagVisibility/);
     });
 
     it('says the bot is not running until it is', async () => {

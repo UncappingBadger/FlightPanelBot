@@ -22,7 +22,7 @@ const payment = (over: Partial<PaymentRequest> = {}): PaymentRequest => ({
   idempotencyKey: 'fpb-test-0011223344556677',
   sourceAccount: SOURCE,
   recipientAccount: RECIPIENT,
-  description: 'Flight Panel Bot test transfer',
+  description: 'Kevin test transfer',
   cents: 100,
   ...over,
 });
@@ -40,11 +40,11 @@ const good = (over: { id?: number; total?: string; recipient?: string; balance?:
         id: over.id ?? 9134,
         created_at: '2026-11-22T12:45:30+00:00',
         direction: 'debit',
-        description: 'Flight Panel Bot test transfer',
+        description: 'Kevin test transfer',
         total_amount: over.total ?? '1.00',
         sender: { account_number: SOURCE, account_name: 'Example Air' },
         recipient: { account_number: over.recipient ?? RECIPIENT, account_name: 'Example Pilot' },
-        lines: [{ description: 'Flight Panel Bot test transfer', amount: over.total ?? '1.00' }],
+        lines: [{ description: 'Kevin test transfer', amount: over.total ?? '1.00' }],
       },
       meta: { source_account_number: SOURCE, balance: over.balance ?? '48749.00' },
     },
@@ -99,8 +99,8 @@ describe('the Aeroconomy payments client', () => {
       assert.deepEqual(bodyOf(c), {
         source_account_number: SOURCE,
         recipient_account_number: RECIPIENT,
-        description: 'Flight Panel Bot test transfer',
-        lines: [{ description: 'Flight Panel Bot test transfer', amount: '1.00' }],
+        description: 'Kevin test transfer',
+        lines: [{ description: 'Kevin test transfer', amount: '1.00' }],
       });
     });
 

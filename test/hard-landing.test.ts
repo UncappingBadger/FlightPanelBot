@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { MIGRATIONS } from '../src/db/db.js';
@@ -782,9 +781,7 @@ describe('upgrading a database that does not have the landing remarks yet', () =
 /* ------------------------------------------------------------------ what the public words say */
 
 describe('what is written down about it', () => {
-  it('says it plainly, and never names the scheduler character, in the README and /help', async () => {
-    const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
-    assert.doesNotMatch(readme, /kevin/i);
+  it('says it plainly in /help, without the in-character flourish the notes and remarks get', async () => {
     const help = commands.find((c) => c.data.name === 'help')!;
     let payload: any = null;
     await (help as any).execute({}, { reply: async (o: any) => (payload = o) });

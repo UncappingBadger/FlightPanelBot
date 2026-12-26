@@ -624,8 +624,8 @@ describe('the tabs on the setup page', () => {
     });
 
     it('keeps the settings that are the host\'s own, each as a tab of its own', () => {
-      for (const pane of ['bot', 'google', 'fshub-token', 'twitch', 'updates', 'activity']) assert.match(page, new RegExp(`data-pane="${pane}"`), pane);
-      for (const [id, name] of [['bot', 'Discord bot'], ['google', 'Google Sheets key'], ['fshub-token', 'FsHub token'], ['twitch', 'Twitch chat'], ['updates', 'Updates'], ['activity', 'Activity']]) assert.ok(script.includes(`['${id}', '${name}']`), id);
+      for (const pane of ['status', 'bot', 'google', 'fshub-token', 'twitch', 'updates']) assert.match(page, new RegExp(`data-pane="${pane}"`), pane);
+      for (const [id, name] of [['status', 'Status'], ['bot', 'Discord bot'], ['google', 'Google Sheets key'], ['fshub-token', 'FsHub token'], ['twitch', 'Twitch chat'], ['updates', 'Updates']]) assert.ok(script.includes(`['${id}', '${name}']`), id);
     });
 
     it('builds every tab from what the server says, and shows what a command said as text, never as markup', () => {

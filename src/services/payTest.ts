@@ -14,7 +14,7 @@ export const TEST_MAX_CENTS = 1000;
 /** What a test transfer is when no amount is given: one dollar. */
 export const TEST_DEFAULT_CENTS = 100;
 /** What a test transfer says it is for. */
-export const TEST_DESCRIPTION = 'Flight Panel Bot test transfer';
+export const TEST_DESCRIPTION = 'Kevin test transfer';
 
 export class TestTransferError extends Error {
   constructor(message: string) {
