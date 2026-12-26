@@ -2,16 +2,16 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import type { AeroAircraft } from '../src/aeroconomy/account.js';
 import { messageText, makeDiscordHarness, type DiscordHarness } from './discord-helpers.js';
-import { GUILD, HOUR, makeHarness, type Harness } from './helpers.js';
+import { GUILD, makeHarness, type Harness } from './helpers.js';
 import { composeFleetUpdate, FleetUpdate, hasFleetContent } from '../src/services/fleetUpdate.js';
 import { saveFleetSettings } from '../src/services/fleetSettings.js';
-import { HourlySlot } from '../src/services/hourlySlot.js';
 import { silentLogger, type Logger } from '../src/util/log.js';
 
 /* Everything here is made up: the airline, its aircraft and tail numbers, and the channel. */
 
 const MGMT = '700000000000000201';
 const NEWS = '700000000000000202';
+const FIVE_MIN = 5 * 60_000;
 const plane = (over: Partial<AeroAircraft> = {}): AeroAircraft => ({ serial: 151, registration: 'G-TSTA', type: 'B738', ownerType: 'airline', ownerAirlineId: 4242, businessId: 77, ...over });
 
 describe('composing the Fleet Update', () => {
@@ -38,15 +38,21 @@ describe('composing the Fleet Update', () => {
     assert.match(m.fields[1]!.value, /⚠️ \*\*G-TSTB\*\*/);
   });
 
-  it('has nothing to show, and nothing is posted, when no section matches anything', () => {
+  it('says None under every shown section when none matches, but is not posted: a fleet with nothing wrong has nothing to say', () => {
     const m = composeFleetUpdate('Test Air', [plane()], new Set(['maintenance', 'flyable', 'systemsFailure']), 0);
-    assert.equal(hasFleetContent(m), true, 'the sections are still shown, each saying None');
+    assert.deepEqual(m.fields.map((f) => f.value), ['None.', 'None.', 'None.'], 'the sections are still shown, each saying None');
+    assert.equal(hasFleetContent(m), false);
     assert.equal(composeFleetUpdate('Test Air', [plane()], new Set(), 0).fields.length, 0);
     assert.equal(hasFleetContent(composeFleetUpdate('Test Air', [plane()], new Set(), 0)), false);
   });
+
+  it('has something to show as soon as one shown section matches an aircraft, even while the others say None', () => {
+    const m = composeFleetUpdate('Test Air', [plane({ underMaintenance: true })], new Set(['maintenance', 'flyable', 'systemsFailure']), 0);
+    assert.equal(hasFleetContent(m), true);
+  });
 });
 
-describe('the hourly Fleet Update', () => {
+describe('the Fleet Update checks', () => {
   let h: Harness;
   let d: DiscordHarness;
   let log: Logger;
@@ -65,12 +71,12 @@ describe('the hourly Fleet Update', () => {
       },
       post: (channelId, messageId, message) => d.notifier.postOrEditEmbed(channelId, messageId, message),
       remove: (channelId, messageId) => d.notifier.removeEmbed(channelId, messageId),
-      slot: new HourlySlot(0),
       now: () => h.clock.now,
       logger: log,
     });
-  const nextHour = async () => {
-    h.clock.advance(HOUR);
+  /** Past the usual five-minute wait (or any shorter/longer one given), and looks again. */
+  const later = async (ms = FIVE_MIN) => {
+    h.clock.advance(ms);
     await update.run();
   };
 
@@ -92,7 +98,7 @@ describe('the hourly Fleet Update', () => {
     assert.deepEqual(onChannel(), []);
   });
 
-  it('posts the report once a channel is chosen, and edits the same message in place the next hour instead of posting again', async () => {
+  it('posts the report once a channel is chosen, and edits the same message in place next time instead of posting again', async () => {
     saveFleetSettings(h.store, h.panel.id, { channelId: MGMT, shown: new Set(['maintenance']) });
     await update.run();
     assert.equal(reads, 1);
@@ -100,23 +106,42 @@ describe('the hourly Fleet Update', () => {
     const id = onChannel()[0]!.id;
     assert.match(messageText(onChannel()[0]!), /G-TSTA/);
 
-    fleet = [plane({ underMaintenance: false })];
-    await nextHour();
+    fleet = [plane({ underMaintenance: true, maintenanceUntil: Date.parse('2026-12-27T00:00:00Z') })];
+    await later();
     assert.equal(d.client.channel(MGMT).sent.length, 1, 'edited, not reposted');
     assert.equal(onChannel()[0]!.id, id);
-    assert.match(messageText(onChannel()[0]!), /None\./);
+    assert.match(messageText(onChannel()[0]!), /until ~27 Dec/);
   });
 
-  it('looks at the fleet every hour, but leaves the message untouched when nothing about it has changed', async () => {
+  it('takes the message down, and posts nothing more, once the fleet is all clear', async () => {
+    saveFleetSettings(h.store, h.panel.id, { channelId: MGMT, shown: new Set(['maintenance']) });
+    await update.run();
+    assert.equal(onChannel().length, 1);
+    fleet = [plane({ underMaintenance: false })];
+    await later();
+    assert.deepEqual(onChannel(), [], 'nothing is wrong, so nothing is posted any more');
+  });
+
+  it('looks at the fleet every five minutes, but leaves the message untouched when nothing about it has changed', async () => {
     saveFleetSettings(h.store, h.panel.id, { channelId: MGMT, shown: new Set(['maintenance']) });
     await update.run();
     const message = onChannel()[0]!;
     assert.equal(message.edits.length, 0);
-    await nextHour();
-    await nextHour();
-    assert.equal(reads, 3, 'the fleet is still read every hour, to notice a change');
+    await later();
+    await later();
+    assert.equal(reads, 3, 'the fleet is still read every five minutes, to notice a change');
     assert.equal(message.edits.length, 0, 'the same, unchanged report is not re-sent to Discord at all');
     assert.equal(d.client.channel(MGMT).sent.length, 1);
+  });
+
+  it('does not look again before five minutes have passed', async () => {
+    saveFleetSettings(h.store, h.panel.id, { channelId: MGMT, shown: new Set(['maintenance']) });
+    await update.run();
+    assert.equal(reads, 1);
+    await later(FIVE_MIN - 1000);
+    assert.equal(reads, 1, 'not due yet');
+    await later(1000);
+    assert.equal(reads, 2, 'five minutes have now passed in total');
   });
 
   it('takes the message down, and posts nothing more, once every box is unticked', async () => {
@@ -124,7 +149,7 @@ describe('the hourly Fleet Update', () => {
     await update.run();
     assert.equal(onChannel().length, 1);
     saveFleetSettings(h.store, h.panel.id, { channelId: MGMT, shown: new Set() });
-    await nextHour();
+    await later();
     assert.deepEqual(onChannel(), []);
   });
 
@@ -133,7 +158,7 @@ describe('the hourly Fleet Update', () => {
     await update.run();
     assert.equal(onChannel().length, 1);
     saveFleetSettings(h.store, h.panel.id, { channelId: null, shown: new Set(['maintenance']) });
-    await nextHour();
+    await later();
     assert.deepEqual(onChannel(), []);
     assert.equal(reads, 1, 'the fleet is not read for an airline with no channel');
   });
@@ -143,27 +168,27 @@ describe('the hourly Fleet Update', () => {
     await update.run();
     assert.equal(onChannel(MGMT).length, 1);
     saveFleetSettings(h.store, h.panel.id, { channelId: NEWS, shown: new Set(['maintenance']) });
-    await nextHour();
+    await later();
     assert.deepEqual(onChannel(MGMT), [], 'taken down in the old channel');
     assert.equal(onChannel(NEWS).length, 1, 'posted anew in the new one');
   });
 
-  it('looks at the fleet once in an hour, and not again until the next, but at once when the settings changed', async () => {
+  it('looks at the fleet once in five minutes, and not again until the next, but at once when the settings changed', async () => {
     saveFleetSettings(h.store, h.panel.id, { channelId: MGMT, shown: new Set(['maintenance']) });
     await update.run();
     await update.run();
     assert.equal(reads, 1);
     update.changed(h.panel.id);
     await update.run();
-    assert.equal(reads, 2, 'redrawn at once after the settings changed, not held to the hour');
+    assert.equal(reads, 2, 'redrawn at once after the settings changed, not held to the usual five minutes');
   });
 
   it('posts afresh when the message was deleted in Discord and something has also changed', async () => {
     saveFleetSettings(h.store, h.panel.id, { channelId: MGMT, shown: new Set(['maintenance']) });
     await update.run();
     d.client.channel(MGMT).deleteMessage(onChannel()[0]!.id);
-    fleet = [plane({ underMaintenance: false })];
-    await nextHour();
+    fleet = [plane({ serial: 999, registration: 'G-TSTC', underMaintenance: true })];
+    await later();
     assert.equal(d.client.channel(MGMT).sent.length, 2, 'the gone message could not be edited, so a fresh one was sent');
   });
 
@@ -171,8 +196,46 @@ describe('the hourly Fleet Update', () => {
     saveFleetSettings(h.store, h.panel.id, { channelId: MGMT, shown: new Set(['maintenance']) });
     await update.run();
     d.client.channel(MGMT).deleteMessage(onChannel()[0]!.id);
-    await nextHour();
-    assert.equal(reads, 2, 'the fleet is still looked at every hour');
+    await later();
+    assert.equal(reads, 2, 'the fleet is still looked at every five minutes');
     assert.deepEqual(onChannel(), [], 'nothing matched to post again, so the channel is left as it is');
+  });
+
+  it('does not ask again before a 100-hour-check lock Aeroconomy gave a lift time for is due to lift', async () => {
+    const until = Date.parse('2026-11-11T13:20:00Z'); // twenty minutes after the harness starts, well past the usual five-minute wait
+    saveFleetSettings(h.store, h.panel.id, { channelId: MGMT, shown: new Set(['maintenance']) });
+    fleet = [plane({ underMaintenance: true, maintenanceUntil: until })];
+    await update.run();
+    assert.equal(reads, 1);
+    await later(); // five minutes on: still well short of the lock lifting
+    assert.equal(reads, 1, 'nothing to learn by asking before the lock is due to lift');
+    await later(until - h.clock.now);
+    assert.equal(reads, 2, 'asked again right as the lock was due to lift');
+  });
+
+  it('goes back to asking every five minutes once a locked aircraft is no longer under maintenance', async () => {
+    const until = Date.parse('2026-11-11T13:20:00Z');
+    saveFleetSettings(h.store, h.panel.id, { channelId: MGMT, shown: new Set(['maintenance']) });
+    fleet = [plane({ underMaintenance: true, maintenanceUntil: until })];
+    await update.run();
+    assert.equal(reads, 1);
+    fleet = [plane({ underMaintenance: false })];
+    await later(until - h.clock.now); // right at the lock's lift time, and it has in fact lifted
+    assert.equal(reads, 2);
+    await later(FIVE_MIN - 1000);
+    assert.equal(reads, 2, 'not due yet - back to the usual five minutes now nothing is locked');
+    await later(1000);
+    assert.equal(reads, 3);
+  });
+
+  it('keeps to the usual five minutes when an aircraft is under maintenance but Aeroconomy gives no lift time for it', async () => {
+    saveFleetSettings(h.store, h.panel.id, { channelId: MGMT, shown: new Set(['maintenance']) });
+    fleet = [plane({ underMaintenance: true })];
+    await update.run();
+    assert.equal(reads, 1);
+    await later(FIVE_MIN - 1000);
+    assert.equal(reads, 1, 'not due yet');
+    await later(1000);
+    assert.equal(reads, 2, 'asked again after the usual five minutes, with no lift time to wait out');
   });
 });

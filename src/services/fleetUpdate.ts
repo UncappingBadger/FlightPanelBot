@@ -4,15 +4,18 @@ import { appNow } from '../util/clock.js';
 import { plainText } from '../util/format.js';
 import { silentLogger, type Logger } from '../util/log.js';
 import { FLEET_SECTIONS, savedFleetSettings, type FleetSection } from './fleetSettings.js';
-import type { HourlySlot } from './hourlySlot.js';
 import { nameOf } from './serviceWatch.js';
 import { stamp } from './operationsUpdate.js';
 
 /**
  * The Fleet Update: a report on an airline's aircraft - which are currently locked for a 100-hour check, which Aeroconomy will not currently let anyone
- * fly, and which have a systems failure. The fleet is looked at once an hour, but the report (the same message, edited in place, not reposted) is only
- * touched when what it would say has actually changed since the last time it was. Which parts are shown, and the channel, are chosen for each airline on
- * the settings page (fleetSettings.ts). It is from the bot, in no one's voice, and pings nobody.
+ * fly, and which have a systems failure. Nothing is posted while the fleet is all clear, and the report (the same message, edited in place, not
+ * reposted) is only touched once more when what it would say has actually changed since the last time it was.
+ *
+ * Each airline's fleet is looked at every five minutes - except that once an aircraft turns up locked for its 100-hour check with a time Aeroconomy
+ * gives for when that lifts, there is no point asking again before then: the next look for that airline waits until the earliest such time, then goes
+ * back to every five minutes. Which parts are shown, and the channel, are chosen for each airline on the settings page (fleetSettings.ts). It is from
+ * the bot, in no one's voice, and pings nobody.
  */
 
 /** A message made of a title, a description and some fields, with a line at the foot: the same shape the Operations Update posts. */
@@ -21,6 +24,8 @@ export interface FleetMessage {
   description: string;
   fields: Array<{ name: string; value: string }>;
   footer: string;
+  /** Whether a shown section actually matched an aircraft, as opposed to every one of them saying None. */
+  hasIssues: boolean;
 }
 
 /** The most aircraft listed one by one under a section; any more are counted. */
@@ -54,9 +59,11 @@ const SECTION_MATCH: Record<FleetSection, (a: AeroAircraft) => boolean> = {
 /** What the update says. Pure: the same aircraft and choice of sections always give the same message. */
 export function composeFleetUpdate(airlineName: string, aircraft: readonly AeroAircraft[], shown: ReadonlySet<FleetSection>, now: number): FleetMessage {
   const fields: FleetMessage['fields'] = [];
+  let hasIssues = false;
   for (const section of FLEET_SECTIONS) {
     if (!shown.has(section.id)) continue;
     const matching = aircraft.filter(SECTION_MATCH[section.id]);
+    if (matching.length > 0) hasIssues = true;
     fields.push({ name: section.label, value: listOf(matching, (a) => SECTION_LINES[section.id](a, now)) });
   }
   return {
@@ -64,11 +71,12 @@ export function composeFleetUpdate(airlineName: string, aircraft: readonly AeroA
     description: `**${plainText(airlineName)}** · as Aeroconomy shows it now`,
     fields,
     footer: `Changed as of ${stamp(now)} UTC`,
+    hasIssues,
   };
 }
 
-/** Whether a report has anything to show: one that has not is not posted (and any posted earlier is taken down). */
-export const hasFleetContent = (m: FleetMessage): boolean => m.fields.length > 0;
+/** Whether a report has anything to show: a shown section ticked but matching no aircraft does not count, so an all-clear fleet is not posted (and any posted earlier is taken down). */
+export const hasFleetContent = (m: FleetMessage): boolean => m.hasIssues;
 
 export interface FleetUpdateDeps {
   store: Store;
@@ -79,7 +87,6 @@ export interface FleetUpdateDeps {
   post: (channelId: string, messageId: string | null, message: FleetMessage) => Promise<string | null>;
   /** Take a posted report down (the setting changed, or there is nothing left to show). A message already gone is not a failure. */
   remove: (channelId: string, messageId: string) => Promise<void>;
-  slot: HourlySlot;
   now?: () => number;
   logger?: Logger;
 }
@@ -91,8 +98,12 @@ interface State {
   signature: string;
 }
 
-const LAST_RUN = 'fleet.lastRun';
+/** How often an airline's fleet is looked at while nothing is known to still be locked. */
+const CHECK_EVERY = 5 * 60_000;
+
 const stateKey = (panelId: number): string => `fleet.state.${panelId}`;
+/** When an airline's fleet is next due a look: at or after this time (ms since the epoch). Unset or unreadable counts as due now. */
+const nextCheckKey = (panelId: number): string => `fleet.nextCheck.${panelId}`;
 
 function parseState(text: string): State | null {
   try {
@@ -117,16 +128,11 @@ export class FleetUpdate {
     this.now = d.now ?? appNow;
   }
 
-  /** Once an hour (in the hourly slot): look at the fleet of every airline that has a channel chosen for it, and touch its report only if that changed what it would say. */
+  /** Look at the fleet of every airline that has a channel chosen for it, those that are due for it, and touch a report only if that changed what it would say. */
   async run(): Promise<void> {
     if (!this.d.fleet || this.running) return;
     const now = this.now();
-    const raw = this.store.getKv(LAST_RUN);
-    const last = raw === null ? null : Number(raw);
-    if (!this.d.slot.due(last !== null && Number.isFinite(last) ? last : null, now)) return;
     this.running = true;
-    // Written first: Aeroconomy being down is tried again in the next hour, not every minute.
-    this.store.setKv(LAST_RUN, String(now));
     try {
       for (const panel of this.store.listFshubPanels()) {
         try {
@@ -140,9 +146,9 @@ export class FleetUpdate {
     }
   }
 
-  /** The settings of an airline's update were changed: redraw it at the next pass instead of waiting for the hour. */
-  changed(_panelId: number): void {
-    this.store.deleteKv(LAST_RUN);
+  /** The settings of an airline's update were changed: look at it again at the next pass instead of waiting for it to come due. */
+  changed(panelId: number): void {
+    this.store.deleteKv(nextCheckKey(panelId));
   }
 
   private async lookAt(panel: Panel, fleet: NonNullable<FleetUpdateDeps['fleet']>, now: number): Promise<void> {
@@ -159,6 +165,11 @@ export class FleetUpdate {
       }
       return;
     }
+    const dueKey = nextCheckKey(panel.id);
+    const dueRaw = this.store.getKv(dueKey);
+    const dueAt = dueRaw === null ? null : Number(dueRaw);
+    if (dueAt !== null && Number.isFinite(dueAt) && now < dueAt) return; // not yet - still waiting out a known lock, or five minutes have not passed
+
     const { aircraft } = await fleet(panel);
     const message = composeFleetUpdate(panel.airlineName, aircraft, settings.shown, now);
     if (!hasFleetContent(message)) {
@@ -166,14 +177,20 @@ export class FleetUpdate {
         await this.d.remove(state.channelId, state.messageId).catch(() => undefined);
         this.store.deleteKv(key);
       }
-      return;
+    } else {
+      const signature = JSON.stringify(message.fields);
+      const editing = state && state.channelId === settings.channelId ? state.messageId : null;
+      if (!editing || !state || state.signature !== signature) {
+        const id = await this.d.post(settings.channelId, editing, message);
+        if (id) {
+          if (!editing && state) await this.d.remove(state.channelId, state.messageId).catch(() => undefined);
+          this.store.setKv(key, JSON.stringify({ channelId: settings.channelId, messageId: id, signature }));
+        }
+      }
     }
-    const signature = JSON.stringify(message.fields);
-    const editing = state && state.channelId === settings.channelId ? state.messageId : null;
-    if (editing && state && state.signature === signature) return; // nothing a shown section cares about has changed since the last post
-    const id = await this.d.post(settings.channelId, editing, message);
-    if (!id) return; // tried again next hour
-    if (!editing && state) await this.d.remove(state.channelId, state.messageId).catch(() => undefined);
-    this.store.setKv(key, JSON.stringify({ channelId: settings.channelId, messageId: id, signature }));
+    // When does this airline need looking at again? Not before any lock Aeroconomy has given a lift time for - there is nothing to learn by asking
+    // sooner - and otherwise in five minutes, as usual.
+    const liftTimes = aircraft.filter((a) => a.underMaintenance === true).map((a) => a.maintenanceUntil).filter((t): t is number => typeof t === 'number' && t > now);
+    this.store.setKv(dueKey, String(liftTimes.length > 0 ? Math.min(...liftTimes) : now + CHECK_EVERY));
   }
 }
