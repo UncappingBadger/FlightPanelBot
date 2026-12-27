@@ -109,7 +109,8 @@ export function renderPage(version: string): string {
   .sp-sector { margin:14px 0 0; }
   .sp-sector h4 { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--dim); border-bottom:1px solid var(--rule); padding-bottom:4px; margin:0 0 2px; }
   #sp-sectors { columns:2 300px; column-gap:24px; }
-  #sp-sectors .sp-sector { break-inside:avoid; }
+  /* A sector pushed to the top of column 2 gets its top margin trimmed away (margins are cut at a column break, padding is not), so the two columns' first sectors would otherwise start at different heights. */
+  #sp-sectors .sp-sector { break-inside:avoid; margin-top:0; padding-top:14px; }
   table.sp-table { width:100%; border-collapse:collapse; font-size:12.5px; }
   table.sp-table td { padding:5px 4px; border-top:1px solid var(--rule); vertical-align:middle; }
   table.sp-table td.sp-tag { width:90px; }
