@@ -289,8 +289,8 @@ export class AeroNumbers {
    * One pass: start reading any airline that is due. The read goes slowly (see the client), so it is NOT waited for: it carries on in the
    * background and the pass returns at once, so nothing else the scheduler does is held up. Never throws.
    */
-  async run(): Promise<void> {
-    if (this.busy || this.stopped) return;
+  async run(): Promise<boolean> {
+    if (this.busy || this.stopped) return false;
     const now = this.now();
     const due = new Set<number>();
     for (const p of this.followed()) {
@@ -299,10 +299,11 @@ export class AeroNumbers {
       if (failed !== undefined && since(failed, now) < RETRY_MS) continue;
       if (!cache || this.slot.slotsSince(cache.at, now) >= REFRESH_SLOTS) due.add(p.fshubAirlineId);
     }
-    if (due.size === 0) return;
+    if (due.size === 0) return false;
     this.busy = this.readAll([...due]).finally(() => {
       this.busy = null;
     });
+    return true;
   }
 
   /** Resolves once the read that is under way has finished (for tests, and for a tidy shutdown). */

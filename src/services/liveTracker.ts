@@ -90,14 +90,16 @@ export class LiveTracker {
     return this.pending.size;
   }
 
-  /** One pass: ask the feed if it is due, then look again for the flights of pilots who have landed. */
-  async run(): Promise<void> {
+  /** One pass: ask the feed if it is due, then look again for the flights of pilots who have landed. Always does real work: it looks for a
+   *  landing every pass regardless of the feed poll's own 45-second gate, by design (live tracking is meant to be near-immediate). */
+  async run(): Promise<boolean> {
     const now = this.now();
     if (this.lastPollAt === null || since(this.lastPollAt, now) >= POLL_MS) {
       this.lastPollAt = now;
       await this.poll(now);
     }
     await this.checkLanded(now);
+    return true;
   }
 
   /** Every pilot who holds a leg of a flight not yet completed, on panels that follow flights live: FsHub ID to who and where. */
@@ -129,18 +131,20 @@ export class LiveTracker {
     const out = new Map<number, AirlineFlight[]>();
     const read = this.d.feed.airlineFlights;
     if (typeof read !== 'function') return out;
-    const codes = new Set<string>();
-    for (const users of tracked.values()) for (const { panel } of users) if (callsignCode(panel)) codes.add(callsignCode(panel));
-    for (const code of codes) {
-      let flights: AirlineFlight[];
-      try {
-        flights = await read.call(this.d.feed, code);
-      } catch (e) {
-        this.log.debug(`Live feed (${code}): ${e instanceof Error ? e.message : e}`);
-        continue;
+    const codeSet = new Set<string>();
+    for (const users of tracked.values()) for (const { panel } of users) { const code = callsignCode(panel); if (code) codeSet.add(code); }
+    const codes = [...codeSet];
+    // Each airline's feed is its own request, independent of every other's (the live feed has no gap-enforcing queue, only a
+    // per-minute budget it checks itself), so they are all read together rather than one after another.
+    const results = await Promise.allSettled(codes.map((code) => read.call(this.d.feed, code)));
+    codes.forEach((code, i) => {
+      const r = results[i]!;
+      if (r.status === 'rejected') {
+        this.log.debug(`Live feed (${code}): ${r.reason instanceof Error ? r.reason.message : r.reason}`);
+        return;
       }
-      for (const f of flights) if (f.pilotId !== null && tracked.has(f.pilotId)) out.set(f.pilotId, [...(out.get(f.pilotId) ?? []), f]);
-    }
+      for (const f of r.value) if (f.pilotId !== null && tracked.has(f.pilotId)) out.set(f.pilotId, [...(out.get(f.pilotId) ?? []), f]);
+    });
     return out;
   }
 

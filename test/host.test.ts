@@ -246,9 +246,10 @@ describe('the log file', () => {
     assert.ok(readFileSync(file, 'utf8').includes('line number 59'), 'the newest lines are in the live file');
   });
 
-  it('never throws, even when it cannot write', () => {
-    const logger = createFileLogger({ file: join(dir, 'bot.log', 'nested', 'x.log') });
+  it('never throws, even when it cannot write, including making its own folder', () => {
     writeFileSync(join(dir, 'bot.log'), 'a file where a folder is needed');
+    let logger!: ReturnType<typeof createFileLogger>;
+    assert.doesNotThrow(() => (logger = createFileLogger({ file: join(dir, 'bot.log', 'nested', 'x.log') })));
     assert.doesNotThrow(() => logger.log.info('still fine'));
     assert.equal(logger.tail(1)[0]!.includes('still fine'), true);
   });

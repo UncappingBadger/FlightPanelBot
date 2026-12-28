@@ -21,6 +21,10 @@ async function main(): Promise<void> {
   process.on('SIGINT', () => shutdown('SIGINT'));
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('unhandledRejection', (e) => log.error('Unhandled promise rejection', e));
+  process.on('uncaughtException', (e) => {
+    log.error('Unexpected error; stopping', e);
+    process.exit(1);
+  });
 }
 
 main().catch((e) => {

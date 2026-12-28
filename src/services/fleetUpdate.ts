@@ -128,15 +128,18 @@ export class FleetUpdate {
     this.now = d.now ?? appNow;
   }
 
-  /** Look at the fleet of every airline that has a channel chosen for it, those that are due for it, and touch a report only if that changed what it would say. */
-  async run(): Promise<void> {
-    if (!this.d.fleet || this.running) return;
+  /** Look at the fleet of every airline that has a channel chosen for it, those that are due for it, and touch a report only if that changed
+   *  what it would say. Returns whether any airline was actually due and looked at, as opposed to all of them still waiting out their five
+   *  minutes (or a known maintenance lock) or having no channel chosen. */
+  async run(): Promise<boolean> {
+    if (!this.d.fleet || this.running) return false;
     const now = this.now();
     this.running = true;
+    let did = false;
     try {
       for (const panel of this.store.listFshubPanels()) {
         try {
-          await this.lookAt(panel, this.d.fleet, now);
+          if (await this.lookAt(panel, this.d.fleet, now)) did = true;
         } catch (e) {
           this.log.warn(`Could not look at the fleet of ${panel.airlineName} for the Fleet Update`, e);
         }
@@ -144,6 +147,7 @@ export class FleetUpdate {
     } finally {
       this.running = false;
     }
+    return did;
   }
 
   /** The settings of an airline's update were changed: look at it again at the next pass instead of waiting for it to come due. */
@@ -151,7 +155,8 @@ export class FleetUpdate {
     this.store.deleteKv(nextCheckKey(panelId));
   }
 
-  private async lookAt(panel: Panel, fleet: NonNullable<FleetUpdateDeps['fleet']>, now: number): Promise<void> {
+  /** Whether this panel's fleet was actually looked at this pass, as opposed to having no channel chosen or not being due yet. */
+  private async lookAt(panel: Panel, fleet: NonNullable<FleetUpdateDeps['fleet']>, now: number): Promise<boolean> {
     const settings = savedFleetSettings(this.store, panel.id);
     const key = stateKey(panel.id);
     const state = (() => {
@@ -163,12 +168,12 @@ export class FleetUpdate {
         await this.d.remove(state.channelId, state.messageId).catch(() => undefined);
         this.store.deleteKv(key);
       }
-      return;
+      return false;
     }
     const dueKey = nextCheckKey(panel.id);
     const dueRaw = this.store.getKv(dueKey);
     const dueAt = dueRaw === null ? null : Number(dueRaw);
-    if (dueAt !== null && Number.isFinite(dueAt) && now < dueAt) return; // not yet - still waiting out a known lock, or five minutes have not passed
+    if (dueAt !== null && Number.isFinite(dueAt) && now < dueAt) return false; // not yet - still waiting out a known lock, or five minutes have not passed
 
     const { aircraft } = await fleet(panel);
     const message = composeFleetUpdate(panel.airlineName, aircraft, settings.shown, now);
@@ -192,5 +197,6 @@ export class FleetUpdate {
     // sooner - and otherwise in five minutes, as usual.
     const liftTimes = aircraft.filter((a) => a.underMaintenance === true).map((a) => a.maintenanceUntil).filter((t): t is number => typeof t === 'number' && t > now);
     this.store.setKv(dueKey, String(liftTimes.length > 0 ? Math.min(...liftTimes) : now + CHECK_EVERY));
+    return true;
   }
 }

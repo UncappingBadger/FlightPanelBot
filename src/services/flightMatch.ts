@@ -66,6 +66,12 @@ export function confirmationsFor(
     backupPilots?: Map<number, number>;
     /** FsHub flights already taken as confirming something else, which no leg here may use. */
     taken?: Iterable<number>;
+    /**
+     * This panel's own ferry-flight IDs and already-used FsHub flight IDs, for a caller checking several flights of the same
+     * panel in one pass that already has them (neither depends on `views`, so working them out again for every flight would
+     * repeat the same two queries for nothing). Left out, they are worked out here instead.
+     */
+    panelLookups?: { ferryFlightIds: ReadonlySet<number>; used: ReadonlyMap<number, number> };
   } = {},
 ): Confirmations {
   const out: Confirmations = new Map();
@@ -74,9 +80,9 @@ export function confirmationsFor(
 
   const claimed = new Set<number>(opts.taken ?? []);
   // A landing that flew a ferry is that ferry's, and no scheduled flight's.
-  for (const id of store.ferryFlightIds(panel.id)) claimed.add(id);
+  for (const id of opts.panelLookups?.ferryFlightIds ?? store.ferryFlightIds(panel.id)) claimed.add(id);
   // A landing that has completed one flight is only ever that flight's, on this check and on every later one.
-  const used = store.listFshubUsed(panel.id);
+  const used = opts.panelLookups?.used ?? store.listFshubUsed(panel.id);
   if (opts.strict) for (const id of countedByCompleted(store, panel, views, used, now)) claimed.add(id);
   for (const view of views) {
     const { from, to } = landingWindow(view.job, now);

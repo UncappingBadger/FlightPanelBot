@@ -407,6 +407,23 @@ describe('the once-a-day note', () => {
       assert.equal(JSON.parse(h.store.getKv('daily.bag')!).length, NOTES.length - 2);
     });
 
+    it('is not lost from the rotation when it is picked but could not be delivered', async () => {
+      h.store.setKv('daily.sent', '1');
+      h.clock.now = at(0, 9);
+      await n.run();
+      h.clock.now = n.plannedAt!;
+      deliver = false;
+      await n.run();
+      const picked = JSON.parse(h.store.getKv('daily.bag') ?? 'null');
+      assert.equal(picked, null, 'nothing drawn from the bag yet: the pick was not kept since it never went');
+      deliver = true;
+      h.clock.advance(31 * MIN);
+      await n.run();
+      assert.equal(sent.length, 2, 'the retry, now delivered');
+      const left = JSON.parse(h.store.getKv('daily.bag')!) as number[];
+      assert.equal(left.length, NOTES.length - 1, 'now one is drawn, since this one went');
+    });
+
     it('copes with a damaged list', async () => {
       h.store.setKv('daily.sent', '1');
       h.store.setKv('daily.bag', '{nonsense');

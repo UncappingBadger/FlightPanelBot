@@ -430,6 +430,11 @@ export const payrollHandler: ComponentHandler = {
         }
         return;
       }
+
+      default:
+        // A list left open across a bot update that renamed or dropped a button: say so, rather than leave the press unanswered.
+        await refuse(interaction, 'That is out of date. Ask for the list again.');
+        return;
     }
   },
 };
@@ -454,15 +459,18 @@ export class PayrollDaily {
     private readonly client: NoticeClient,
   ) {}
 
-  async run(): Promise<void> {
+  /** The daily pass over every airline with payroll on. Returns whether any of them was actually due today. */
+  async run(): Promise<boolean> {
     const { ctx } = this;
     const payroll = ctx.payroll;
-    if (!payroll) return;
+    if (!payroll) return false;
+    let did = false;
     for (const settings of ctx.store.listPayrollEnabled()) {
       const now = ctx.now();
       if (!payroll.isDue(settings, now)) continue;
       const panel = ctx.store.getPanel(settings.panelId);
       if (!panel) continue;
+      did = true;
       try {
         const draft = await payroll.prepare(panel, settings);
         if (draft.lines.length === 0) {
@@ -490,6 +498,7 @@ export class PayrollDaily {
         }
       }
     }
+    return did;
   }
 
   private tell(panel: Panel, text: string): Promise<boolean> {

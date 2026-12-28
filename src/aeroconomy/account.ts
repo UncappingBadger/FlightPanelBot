@@ -172,16 +172,21 @@ function percent(value: unknown): number | null {
 /** Whether a value is there at all and says something, as opposed to Aeroconomy's way of saying "no": absent, null, false, empty or zero. */
 const isSaid = (value: unknown): boolean => value !== null && value !== undefined && value !== false && value !== '' && value !== 0;
 
-/** A guess at the time a maintenance lock lifts, from whatever shape Aeroconomy puts in `maintenance` (unconfirmed: see `maintenanceUntil` on AeroAircraft). */
+/** No lock lasts anywhere near this long: a value further out than this is a misread, not a real lift time. */
+const MAINTENANCE_AHEAD_MS = 30 * 24 * 3_600_000;
+
+/**
+ * A guess at the time a maintenance lock lifts, from whatever shape Aeroconomy puts in `maintenance` (unconfirmed: see
+ * `maintenanceUntil` on AeroAircraft). Capped to a sane window ahead of now: a malformed date, or a number misread as the wrong
+ * unit, must not park the whole airline's Fleet Update on some implausible far-future date until then.
+ */
 function maintenanceUntil(value: unknown): number | null {
   if (!isSaid(value)) return null;
-  if (typeof value === 'string') {
-    const at = Date.parse(value);
-    return Number.isFinite(at) ? at : null;
-  }
+  const sane = (at: number): number | null => (Number.isFinite(at) && at <= Date.now() + MAINTENANCE_AHEAD_MS ? at : null);
+  if (typeof value === 'string') return sane(Date.parse(value));
   if (typeof value === 'number' && Number.isFinite(value)) {
-    if (value > 1e12) return value; // looks like epoch milliseconds
-    if (value > 1e9) return value * 1000; // looks like epoch seconds
+    if (value > 1e12) return sane(value); // looks like epoch milliseconds
+    if (value > 1e9) return sane(value * 1000); // looks like epoch seconds
     return null; // too small to be a sensible timestamp (a countdown in minutes or seconds, perhaps)
   }
   if (typeof value === 'object' && !Array.isArray(value)) {

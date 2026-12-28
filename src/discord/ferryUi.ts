@@ -17,7 +17,7 @@ import { plainText, truncate } from '../util/format.js';
 import { str } from '../jobs/import.js';
 import { bookingAccess } from './access.js';
 import type { BotContext, ComponentHandler, ComponentInteraction } from './context.js';
-import { mayDo, rolesFor, type Standing } from './roleAccess.js';
+import { mayDo, rolesFor, standingOfInteraction, type Standing } from './roleAccess.js';
 import { actionNotice } from './acknowledge.js';
 import { rememberNotice } from './managerNotices.js';
 import { noPings } from './ui.js';
@@ -134,6 +134,13 @@ export class FerryDesk {
     return false;
   }
 
+  /** Keep a draft, having first swept out any that timed out without the person ever coming back to it (there is no other sweep of this map). */
+  private remember(discordId: string, draft: Draft): void {
+    const now = this.now();
+    for (const [id, d] of this.drafts) if (d.expiresAt <= now) this.drafts.delete(id);
+    this.drafts.set(discordId, draft);
+  }
+
   /**
    * `add ferry`, from a manager: put a ferry flight on the airline's Ferry Flights tab for any pilot to take. The bot asks for the route, the aircraft and
    * the time it has to be landed by. It takes **Approve ferry flights** for the airline (the server owner and admins always may).
@@ -142,30 +149,32 @@ export class FerryDesk {
     const user = message.author;
     this.drafts.delete(user.id);
     ctx.store.deleteSession(user.id);
+    // Each airline's standing (a Discord round-trip) and sheet lookup (a Google round-trip) is independent of every other
+    // airline's, so every candidate panel is checked together rather than one at a time.
+    const candidates = ctx.store.listAllPanels().filter((p) => this.service.unavailable(p) === null);
+    const whos = await Promise.all(candidates.map((p) => this.standing(p, user.id)));
+    const eligible = candidates.filter((p, i) => whos[i] && mayDo(ctx.store, p.guildId, whos[i] as Standing, 'ferry', p.id));
+    const tabs = await Promise.allSettled(eligible.map((p) => this.service.ferryTab(p)));
     const mine: Panel[] = [];
     let problem = false;
-    for (const panel of ctx.store.listAllPanels()) {
-      if (this.service.unavailable(panel) !== null) continue;
-      const who = await this.standing(panel, user.id);
-      if (!who || !mayDo(ctx.store, panel.guildId, who, 'ferry', panel.id)) continue;
-      try {
-        if ((await this.service.ferryTab(panel)) !== null) mine.push(panel);
-      } catch (e) {
+    eligible.forEach((panel, i) => {
+      const t = tabs[i] as PromiseSettledResult<string | null>;
+      if (t.status === 'rejected') {
         problem = true;
-        ctx.log.warn(`Could not look for the Ferry Flights tab of ${panel.airlineName}`, e);
-      }
-    }
+        ctx.log.warn(`Could not look for the Ferry Flights tab of ${panel.airlineName}`, t.reason);
+      } else if (t.value !== null) mine.push(panel);
+    });
     if (mine.length === 0) {
       return say(user, problem ? "I couldn't read your airline's sheet just now. Try `add ferry` again in a minute." : "You can't add ferry flights for any airline here. It needs **Manage ferry flights** ticked for one of your roles (the server owner and admins can always), a **Ferry Flights** tab in the airline's sheet, and the bot writing to the sheet.");
     }
     const draft: Draft = { mode: 'add', step: 'dep', panels: mine.map((p) => p.id), displayName: null, expiresAt: this.now() + DRAFT_MS, tries: 0 };
     if (mine.length > 1) {
       draft.step = 'panel';
-      this.drafts.set(user.id, draft);
+      this.remember(user.id, draft);
       return say(user, `Which airline is this ferry for? Reply with the number.\n${mine.map((p, i) => `**${i + 1}.** ${plainText(p.airlineName)}`).join('\n')}\nSay \`cancel\` to stop.`);
     }
     draft.panelId = mine[0]!.id;
-    this.drafts.set(user.id, draft);
+    this.remember(user.id, draft);
     return say(user, `➕ **Add a ferry flight** for **${plainText(mine[0]!.airlineName)}**. It goes on the Ferry Flights tab as OPEN, and pilots who send \`ferry\` are offered it. What is the **departure airport**? Send its ICAO code, like \`EGLL\`. Say \`cancel\` to stop.`);
   }
 
@@ -247,25 +256,30 @@ export class FerryDesk {
     if (trustedFshubId(ctx.store, user.id) === null) return sayNoPilotId(ctx, user);
 
     const possible = ctx.store.listAllPanels().filter((p) => this.service.unavailable(p) === null);
+    // Each airline's booking access (a Discord round-trip) and sheet lookup (a Google round-trip) is independent of every
+    // other airline's, so every candidate panel is checked together rather than one at a time.
+    const accesses = await Promise.all(possible.map((p) => bookingAccess(this.client, p, user.id)));
+    const eligible = possible.flatMap((p, i) => {
+      const a = accesses[i]!;
+      return a.ok ? [{ panel: p, displayName: a.displayName }] : [];
+    });
+    const tabs = await Promise.allSettled(eligible.map((e) => this.service.ferryTab(e.panel)));
     const mine: Array<{ panel: Panel; displayName: string | null }> = [];
     let problem = false;
-    for (const panel of possible) {
-      const access = await bookingAccess(this.client, panel, user.id);
-      if (!access.ok) continue;
-      try {
-        if ((await this.service.ferryTab(panel)) !== null) mine.push({ panel, displayName: access.displayName });
-      } catch (e) {
+    eligible.forEach((e, i) => {
+      const t = tabs[i] as PromiseSettledResult<string | null>;
+      if (t.status === 'rejected') {
         problem = true;
-        ctx.log.warn(`Could not look for the Ferry Flights tab of ${panel.airlineName}`, e);
-      }
-    }
+        ctx.log.warn(`Could not look for the Ferry Flights tab of ${e.panel.airlineName}`, t.reason);
+      } else if (t.value !== null) mine.push(e);
+    });
     if (mine.length === 0) {
       return say(user, problem ? "I couldn't read your airline's sheet just now. Try `ferry` again in a minute." : "None of the airlines you can fly for takes ferry flights here. It needs a **Ferry Flights** tab in the airline's sheet, the bot writing to the sheet, and the panel linked to FsHub with its flights being read.");
     }
     const draft: Draft = { step: 'dep', panels: mine.map((m) => m.panel.id), displayName: mine[0]!.displayName, expiresAt: this.now() + DRAFT_MS, tries: 0 };
     if (mine.length > 1) {
       draft.step = 'panel';
-      this.drafts.set(user.id, draft);
+      this.remember(user.id, draft);
       return say(user, `Which airline is this ferry for? Reply with the number.\n${mine.map((m, i) => `**${i + 1}.** ${plainText(m.panel.airlineName)}`).join('\n')}\nSay \`cancel\` to stop.`);
     }
     return this.begin(ctx, user, draft, mine[0]!.panel);
@@ -283,7 +297,7 @@ export class FerryDesk {
     if (open && open.length > 0) {
       draft.step = 'open';
       draft.open = open.slice(0, MAX_OPEN_SHOWN);
-      this.drafts.set(user.id, draft);
+      this.remember(user.id, draft);
       const lines = draft.open.map(
         (f, i) =>
           `**${i + 1}.** ${f.dep} → ${f.arr}${f.aircraft || f.tail ? ` · ${plainText([f.aircraft, f.tail].filter(Boolean).join(' '))}` : ''}${f.nm === null ? '' : ` · ${Math.round(f.nm).toLocaleString('en-US')} nm`} · ${f.landBy === null ? `${FERRY_HOURS} hours from when you take it` : `land by <t:${Math.floor(f.landBy / 1000)}:F>`}`,
@@ -303,7 +317,7 @@ export class FerryDesk {
       );
     }
     draft.step = 'dep';
-    this.drafts.set(user.id, draft);
+    this.remember(user.id, draft);
     return say(user, `✈️ **Ferry flight** for **${name}**. ${REVENUE_FIRST}\nWhat is the **departure airport**? Send its ICAO code, like \`EGLL\`. Say \`cancel\` to stop.`);
   }
 
@@ -550,19 +564,25 @@ export class FerryDesk {
    * `awaiting` it asks for the answer to that ferry (its own buttons), and stays at least until the ferry is no longer waiting.
    */
   async toManagers(ctx: BotContext, panel: Panel, content: string, how: { acknowledge?: boolean; components?: ActionRowBuilder<ButtonBuilder>[]; awaiting?: number } = {}): Promise<Array<{ channelId: string; messageId: string }>> {
-    const sent: Array<{ channelId: string; messageId: string }> = [];
     const components = how.components ?? [];
-    for (const [channelId, roles] of this.channels(ctx, panel)) {
-      try {
+    // Each manager channel is its own request, independent of every other, so they are all posted to together.
+    const results = await Promise.allSettled(
+      [...this.channels(ctx, panel)].map(async ([channelId, roles]): Promise<{ channelId: string; messageId: string } | null> => {
         const channel = (await this.client.channels.fetch(channelId)) as { send(p: unknown): Promise<{ id: string }> } | null;
-        if (!channel) continue;
+        if (!channel) return null;
         const ping = roles.map((r) => `<@&${r}>`).join(' ');
         const words = ping ? `${ping}\n${content}` : content;
         const message = await channel.send({ ...(how.acknowledge ? actionNotice(words, 'ferry', panel.id) : { content: words, components }), allowedMentions: { parse: [], roles } });
-        sent.push({ channelId, messageId: message.id });
         if (!how.acknowledge) rememberNotice(ctx.store, channelId, message, this.now(), how.awaiting);
-      } catch (e) {
-        ctx.log.warn(`Could not post to the managers of ${panel.airlineName}`, e);
+        return { channelId, messageId: message.id };
+      }),
+    );
+    const sent: Array<{ channelId: string; messageId: string }> = [];
+    for (const r of results) {
+      if (r.status === 'fulfilled') {
+        if (r.value) sent.push(r.value);
+      } else {
+        ctx.log.warn(`Could not post to the managers of ${panel.airlineName}`, r.reason);
       }
     }
     if (sent.length > 0) return sent;
@@ -598,14 +618,17 @@ export class FerryDesk {
 
   /** Put the outcome on every message that asked, and take its buttons away. */
   async settle(ferry: Ferry, outcome: string): Promise<void> {
-    for (const m of ferry.messages) {
-      try {
-        const channel = (await this.client.channels.fetch(m.channelId)) as { messages?: { edit(id: string, p: unknown): Promise<unknown> } } | null;
-        await channel?.messages?.edit(m.messageId, { content: outcome, components: [], allowedMentions: noPings });
-      } catch {
-        /* the message is gone: nothing to settle */
-      }
-    }
+    // Each copy is its own channel and message, independent of the others, so they are all edited together.
+    await Promise.all(
+      ferry.messages.map(async (m) => {
+        try {
+          const channel = (await this.client.channels.fetch(m.channelId)) as { messages?: { edit(id: string, p: unknown): Promise<unknown> } } | null;
+          await channel?.messages?.edit(m.messageId, { content: outcome, components: [], allowedMentions: noPings });
+        } catch {
+          /* the message is gone: nothing to settle */
+        }
+      }),
+    );
   }
 
   /* ------------------------------------------------------------------ Approve and Deny */
@@ -624,8 +647,10 @@ export class FerryDesk {
     const asksWhen = action === 'approve' && interaction.isButton();
     if (!asksWhen) await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-    const who = await this.standing(panel, interaction.user.id);
-    if (!who || !mayDo(ctx.store, panel.guildId, who, 'ferry', panel.id)) return said("You can't approve ferry flights for this airline. It needs **Manage ferry flights** for one of your roles.");
+    // The interaction already carries its own presser's roles and permissions, so this needs no fetch at all: the Approve button has to answer
+    // within a few seconds, and a modal has to be its first answer, leaving no room for one here.
+    const who = standingOfInteraction(interaction);
+    if (!mayDo(ctx.store, panel.guildId, who, 'ferry', panel.id)) return said("You can't approve ferry flights for this airline. It needs **Manage ferry flights** for one of your roles.");
     if (ferry.discordId === interaction.user.id && !who.admin) return said("You can't approve your own ferry. Another manager has to.");
     const by = interaction.user.globalName ?? interaction.user.username;
     const already = () => said(`That ferry has already been dealt with (${ctx.store.getFerry(ferry.id)?.status ?? 'gone'}). Nothing was changed.`);
@@ -665,11 +690,13 @@ export class FerryDesk {
     return new ModalBuilder().setCustomId(`ferry:until:${ferry.id}`).setTitle(truncate(`Approve ${ferryRoute(ferry)}`, 45)).addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(input));
   }
 
-  /** What the person may do in the airline's server, wherever they pressed (a direct message among them). */
+  /** What the person may do in the airline's server, for the `add ferry` direct-message conversation, which carries no interaction to read it from. */
   private async standing(panel: Panel, userId: string): Promise<Standing | null> {
     try {
-      const guild = await this.client.guilds.fetch(panel.guildId);
-      const member = await guild.members.fetch(userId);
+      // The guild is near-certain to be cached already (from the gateway), so this only reaches Discord's API for the member, which a DM has no
+      // interaction to read without a fetch.
+      const guild = this.client.guilds.cache.get(panel.guildId) ?? (await this.client.guilds.fetch(panel.guildId));
+      const member = guild.members.cache?.get(userId) ?? (await guild.members.fetch(userId));
       return { admin: guild.ownerId === userId || member.permissions.has(PermissionFlagsBits.ManageGuild), hasRole: (roleId) => member.roles.cache.has(roleId) };
     } catch {
       return null;

@@ -292,7 +292,7 @@ describe('checking the backups that were never written in the sheet', () => {
     h.jobs.addBackup(job(K.other).id, USER_C);
     h.store.setPilotName(USER_B.discordId, 'Captain Bob', T0);
     const out = await check.run();
-    assert.deepEqual(out, { checked: 2, written: 2, left: 0, waiting: 0, noColumn: 0, idsWritten: 0 });
+    assert.deepEqual(out, { ran: true, checked: 2, written: 2, left: 0, waiting: 0, noColumn: 0, idsWritten: 0 });
     assert.deepEqual(names(), ['Captain Bob', '', USER_C.username], 'the name they chose, else the one Discord knows them by');
     assert.equal(h.store.getBackupSheetName(job(K.open).id)?.name, 'Captain Bob');
     const writes = g.writes.length;
@@ -371,7 +371,7 @@ describe('checking the backups that were never written in the sheet', () => {
 
   it('does nothing at all when the bot cannot write to sheets', async () => {
     h.jobs.addBackup(job(K.open).id, USER_B);
-    assert.deepEqual(await new BackupSheetCheck({ store: h.store, writeback: null }).run(true), { checked: 0, written: 0, left: 0, waiting: 0, noColumn: 0, idsWritten: 0 });
+    assert.deepEqual(await new BackupSheetCheck({ store: h.store, writeback: null }).run(true), { ran: false, checked: 0, written: 0, left: 0, waiting: 0, noColumn: 0, idsWritten: 0 });
   });
 
   it('looks at no more than forty in a pass, and does the rest soon after', async () => {

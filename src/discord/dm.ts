@@ -884,8 +884,13 @@ async function releaseSelected(ctx: BotContext, interaction: StringSelectMenuInt
       if (!ferry || ferry.panelId !== panelId || ferry.discordId !== interaction.user.id) continue;
       if (ferry.status !== 'pending' && ferry.status !== 'approved') finished.add(`the ferry ${ferryRoute(ferry)}`);
       else if (ctx.ferries) {
-        const outcome = await ctx.ferries.withdraw(ctx, ferry);
-        if (outcome) (outcome === 'reopened' ? reopenedFerries : droppedFerries).push(`the ferry ${ferryRoute(ferry)}`);
+        // Best effort, like every other item picked here: one ferry that could not be withdrawn must not stop the rest of the selection.
+        try {
+          const outcome = await ctx.ferries.withdraw(ctx, ferry);
+          if (outcome) (outcome === 'reopened' ? reopenedFerries : droppedFerries).push(`the ferry ${ferryRoute(ferry)}`);
+        } catch (e) {
+          ctx.log.warn(`Could not withdraw the ferry ${ferryRoute(ferry)}`, e);
+        }
       }
       continue;
     }
@@ -1454,6 +1459,11 @@ async function handleCode(ctx: BotContext, user: Message['author'], session: DmS
       if (views.length > 1) {
         await say(user, `**${plainText(asked)}** isn't flown on ${reply.day.label}, or not on a day that can be booked.`);
         if (await askWhichDay(ctx, user, { ...session, attempts }, panel, { typed: asked, views })) return;
+      } else if (views.length === 0) {
+        // Fewer than two days are left to choose between (the others are gone, taken, or past their deadline since the question was
+        // asked): say so plainly, rather than silently reading the date they typed as if it were a new flight ID.
+        await say(user, `**${plainText(asked)}** isn't flown on a day that can still be booked. Press ${startButton(session.purpose)} on the panel to start again.`);
+        return;
       }
     }
   }
@@ -1689,8 +1699,8 @@ async function startDirect(ctx: BotContext, message: Message, req: DirectRequest
   const toAsk = req.ids && named.length === 0 ? (req.explicit ? all : []) : named;
   if (toAsk.length === 0) return false;
 
-  const checked: Array<{ panel: Panel; access: BookingAccess }> = [];
-  for (const panel of toAsk) checked.push({ panel, access: await bookingAccess(message.client, panel, user.id) });
+  // Each panel's access is its own round-trip to Discord (a member fetch), independent of every other panel's, so they are checked together.
+  const checked = await Promise.all(toAsk.map(async (panel) => ({ panel, access: await bookingAccess(message.client, panel, user.id) })));
   const open = checked.flatMap((c) => (c.access.ok ? [{ panel: c.panel, displayName: c.access.displayName }] : []));
 
   if (open.length === 0) {

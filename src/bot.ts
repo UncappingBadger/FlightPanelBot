@@ -1,5 +1,5 @@
 import { dirname, join } from 'node:path';
-import { Client, Events, GatewayIntentBits, Partials, RESTEvents, Routes } from 'discord.js';
+import { ActivityType, Client, Events, GatewayIntentBits, Partials, RESTEvents, Routes } from 'discord.js';
 import { AeroDaqClient } from './aerodaq/client.js';
 import { MetarClient } from './metar/client.js';
 import type { Config } from './config.js';
@@ -38,6 +38,7 @@ import { FlightNumberFiller } from './services/flightNumberFill.js';
 import { AutoCompleter } from './services/autoComplete.js';
 import { DailyNote } from './services/dailyNote.js';
 import { Doris } from './services/doris.js';
+import { statusFor } from './services/botStatus.js';
 import { OperationsUpdate } from './services/operationsUpdate.js';
 import { FerryDesk } from './discord/ferryUi.js';
 import { FerryService } from './services/ferry.js';
@@ -405,7 +406,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     logger: log,
     health,
     ...(TEST_BUILD ? { tickMs: 2_000 } : {}),
-    ...(payroll ? { payroll: timed('daily pay list', { run: async () => void (await payrollDaily?.run()) }) } : {}),
+    ...(payroll ? { payroll: timed('daily pay list', { run: async () => (await payrollDaily?.run()) ?? false }) } : {}),
     reminders: timed('midnight list', reminders),
     cover: timed('flights given up', cover),
     markets: timed('market boards', market),
@@ -413,7 +414,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     hubs: timed('hubs boards', {
       run: async () => {
         await economy.run();
-        await hubBoards.run();
+        return hubBoards.run();
       },
     }),
     banking: timed('payment messages', banking),
@@ -422,23 +423,29 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     cleanup: timed('announcement cleanup', { run: () => panels.cleanReminders() }),
     notices: timed("managers' channel tidy-up", {
       run: async () => {
-        await noticeCleanup?.run();
+        const n = (await noticeCleanup?.run()) ?? 0;
         ackLog.prune(appNow());
+        return n;
       },
     }),
     live: timed('live tracking', live),
     etas: timed('landing times', etas),
     numbers: timed('Aeroconomy numbers', aeroNumbers),
     departures: timed('departure warnings', departures),
-    ...(writeback ? { backups: timed('backup pilots', new BackupSheetCheck({ store, writeback, logger: log })) } : {}),
+    ...(writeback
+      ? (() => {
+          const backupCheck = new BackupSheetCheck({ store, writeback, logger: log });
+          return { backups: timed('backup pilots', { run: async () => (await backupCheck.run()).ran }) };
+        })()
+      : {}),
     ...(sheetRetries ? { retries: timed('sheet retries', sheetRetries) } : {}),
     ...(fshubSync ? { ferries: timed('ferry flights', ferries) } : {}),
-    ...(config.fshubToken ? { service: timed('aircraft service', { run: async () => void (await serviceWatch?.run()) }) } : {}),
-    ...(config.fshubToken ? { fleetUpdate: timed('Fleet Update', { run: async () => void (await fleetUpdate?.run()) }) } : {}),
+    ...(config.fshubToken ? { service: timed('aircraft service', { run: async () => (await serviceWatch?.run()) ?? false }) } : {}),
+    ...(config.fshubToken ? { fleetUpdate: timed('Fleet Update', { run: async () => (await fleetUpdate?.run()) ?? false }) } : {}),
     ...(dailyNote ? { daily: timed('daily note', dailyNote) } : {}),
     ...(doris ? { doris: timed('Doris', doris) } : {}),
     // A daily report for each airline, in the channels chosen on the settings page (or the one built into the program).
-    operations: timed('Operations Update', { run: async () => operations?.kick() }),
+    operations: timed('Operations Update', { run: async () => operations?.kick() ?? false }),
     ...(fshubSync ? { fshub: timed('FsHub sync', fshubSync) } : {}),
     ...(autoComplete ? { autoComplete: timed('auto-complete', autoComplete) } : {}),
   });
@@ -595,6 +602,17 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   const ready = new Promise<void>((resolve) => {
     client.once(Events.ClientReady, (c) => {
       log.info(`Logged in as ${c.user.tag} in ${c.guilds.cache.size} server(s)`);
+      let shownStatus = statusFor(appNow());
+      c.user.setPresence({ status: 'online', activities: [{ name: 'Custom Status', type: ActivityType.Custom, state: shownStatus }] });
+      // The status is for one UTC day at a time; check now and then in case the bot is still up when the day turns over.
+      const statusTimer = setInterval(() => {
+        const due = statusFor(appNow());
+        if (due === shownStatus) return;
+        shownStatus = due;
+        c.user.setPresence({ status: 'online', activities: [{ name: 'Custom Status', type: ActivityType.Custom, state: due }] });
+      }, 15 * 60_000);
+      statusTimer.unref?.();
+      stopStatusTimer = () => clearInterval(statusTimer);
       if (DEBUG_BUILD) {
         // What this installation is set up as, so the log can be read without asking. No tokens, keys or sheet IDs.
         const all = store.listAllPanels();
@@ -668,9 +686,11 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
 
   const stopClockWatch = watchClock(client.rest, log);
   let stopTest: () => void = () => undefined;
+  let stopStatusTimer: () => void = () => undefined;
   const stop = async () => {
     stopClockWatch();
     stopTest();
+    stopStatusTimer();
     twitch?.stop();
     scheduler.stop();
     // Nothing new starts from here: no new reads or redraws, and the slow Aeroconomy read stops at its next step.

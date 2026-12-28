@@ -380,6 +380,13 @@ export class PanelService {
         const autoCompletes = this.fshubEnabled && panel.fshubAirlineId !== null && panel.fshubConfirm && panel.fshubAutoComplete;
         const grid = renderGridPanel(panel, flights, listing.now, { autoCompletes, later: listing.later, folded: this.foldsOf(panel.id), dates: panel.gridDates });
         this.gridParts.set(panel.id, grid.parts);
+        // A position folded earlier that the panel no longer has (the flight count having since shrunk) is forgotten now, so it cannot silently
+        // reapply to an unrelated message if the count later grows back to reach it again.
+        const f = this.folds.get(panel.id);
+        if (f) {
+          for (const part of f.parts) if (part >= grid.parts) f.parts.delete(part);
+          if (f.parts.size === 0) this.folds.delete(panel.id);
+        }
         open = grid.messages.map((m) => ({ embeds: m.embeds, components: m.components, allowedMentions: noPings }));
         done = panel.completedChannelId === null ? [] : this.render(panel, listing, new Map()).completed.map((embeds) => ({ embeds, components: [], allowedMentions: noPings }));
       } else {
@@ -408,7 +415,7 @@ export class PanelService {
       // With a channel of their own for the completed flights, they are a second set of messages there; otherwise they follow the open flights.
       const split = panel.completedChannelId !== null;
       const result = await this.place(channel, panel.messageIds, split ? open : [...open, ...done], (ids) => this.store.updatePanel(panel.id, { messageIds: ids }), stats);
-      if (split) await this.placeCompleted(panel, done);
+      if (split) await this.placeCompleted(panel, done, stats);
       this.changeAt.set(panel.id, listing.changeAt);
       return result;
     } catch (e) {
@@ -502,7 +509,7 @@ export class PanelService {
   }
 
   /** Draw the completed flights in their own channel. A problem there is logged and never undoes the panel itself. */
-  private async placeCompleted(panel: Panel, payloads: Payload[]): Promise<void> {
+  private async placeCompleted(panel: Panel, payloads: Payload[], stats: DrawStats): Promise<void> {
     if (!this.client || panel.completedChannelId === null) return;
     try {
       const channel = await this.client.channels.fetch(panel.completedChannelId).catch(() => null);
@@ -510,7 +517,7 @@ export class PanelService {
         this.log.warn(`The completed-flights channel ${panel.completedChannelId} for ${panel.airlineName} is missing or not writable`);
         return;
       }
-      await this.place(channel, panel.completedMessageIds, payloads, (ids) => this.store.updatePanel(panel.id, { completedMessageIds: ids }));
+      await this.place(channel, panel.completedMessageIds, payloads, (ids) => this.store.updatePanel(panel.id, { completedMessageIds: ids }), stats);
     } catch (e) {
       this.log.warn(`Could not draw the completed flights for ${panel.airlineName}`, e);
     }
@@ -553,16 +560,18 @@ export class PanelService {
   async cleanReminders(): Promise<number> {
     if (!this.client) return 0;
     const now = this.now();
+    const kept = this.store.listReminderMessagesBefore(startOfUtcDay(now + CLEANUP_BEFORE_MIDNIGHT_MS)).filter((m) => {
+      if (m.cleanup) return true;
+      this.store.deleteReminderMessage(m.messageId);
+      return false;
+    });
+    // Each announcement's channel and message is its own, independent of every other's, so they are all taken down together.
+    const gone = await Promise.all(kept.map((m) => this.removeMessage(m.channelId, m.messageId)));
     let done = 0;
-    for (const m of this.store.listReminderMessagesBefore(startOfUtcDay(now + CLEANUP_BEFORE_MIDNIGHT_MS))) {
-      if (!m.cleanup) {
-        this.store.deleteReminderMessage(m.messageId);
-        continue;
-      }
-      const gone = await this.removeMessage(m.channelId, m.messageId);
-      if (gone || now - m.postedAt > GIVE_UP_AFTER_MS) this.store.deleteReminderMessage(m.messageId);
-      if (gone) done++;
-    }
+    kept.forEach((m, i) => {
+      if (gone[i] || now - m.postedAt > GIVE_UP_AFTER_MS) this.store.deleteReminderMessage(m.messageId);
+      if (gone[i]) done++;
+    });
     return done;
   }
 
@@ -618,10 +627,9 @@ export class PanelService {
     if (!this.client || messageIds.length === 0) return;
     const channel = await this.client.channels.fetch(channelId).catch(() => null);
     if (!channel || !('messages' in channel)) return;
-    for (const id of messageIds) {
-      const m = await channel.messages.fetch({ message: id, force: true }).catch(() => null);
-      if (m && m.deletable) await m.delete().catch(() => undefined);
-    }
+    // One batched request for the channel's recent messages usually answers for all of them, rather than one request each.
+    const found = await lookUpMessages(channel.messages, messageIds);
+    await Promise.all(found.map((m) => (m && m.deletable ? m.delete().catch(() => undefined) : undefined)));
   }
 
   /* ------------------------------------------------------------------ lists kept in people's DMs */
@@ -705,12 +713,18 @@ export class PanelService {
     if (followers.length === 0) return;
     const listing = this.listing(panel);
     let common: Payload[] | null = null;
-    for (const f of followers) {
-      if (this.stopped) return; // shutting down: the rest are drawn again when the bot starts
-      // Everyone shares one list, except people who hid the flights that are no longer available to them: each has their own.
-      const payloads = this.store.getHideUnavailable(f.discordId) ? this.listPayloads(panel, listing, f.discordId) : (common ??= this.listPayloads(panel, listing));
-      await this.syncFollower(panel, f, payloads);
-    }
+    // Each follower's own DM is independent of every other's, so (as with avatarsFor) a small pool of workers does them
+    // together instead of one after another, which could take a while for a panel with many followers.
+    const queue = [...followers];
+    const worker = async () => {
+      for (let f = queue.shift(); f !== undefined; f = queue.shift()) {
+        if (this.stopped) return; // shutting down: the rest are drawn again when the bot starts
+        // Everyone shares one list, except people who hid the flights that are no longer available to them: each has their own.
+        const payloads = this.store.getHideUnavailable(f.discordId) ? this.listPayloads(panel, listing, f.discordId) : (common ??= this.listPayloads(panel, listing));
+        await this.syncFollower(panel, f, payloads);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, queue.length) }, worker));
   }
 
   private async syncFollower(panel: Panel, f: PanelFollower, payloads: Payload[]): Promise<void> {
@@ -898,7 +912,12 @@ export class PanelService {
   /** Take every list of a panel out of people's DMs (it is being removed). The caller deletes the panel record, which forgets them. */
   async deleteListMessages(panel: Panel): Promise<void> {
     await this.followChains.get(panel.id);
-    for (const f of this.store.listFollowers(panel.id)) await this.removeListMessages(f);
+    // Each follower's own DM is independent of every other's, so (as with updateFollowers) a small pool of workers does them together.
+    const queue = this.store.listFollowers(panel.id);
+    const worker = async () => {
+      for (let f = queue.shift(); f !== undefined; f = queue.shift()) await this.removeListMessages(f);
+    };
+    await Promise.all(Array.from({ length: Math.min(4, queue.length) }, worker));
   }
 
   private stopped = false;

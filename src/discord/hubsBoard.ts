@@ -9,6 +9,7 @@ import type { BotContext, ComponentHandler } from './context.js';
 import { isMissingAccess, isUnknownMessage, UserError } from './errors.js';
 import { isAdmin, memberHasRole, requireGuild } from './guard.js';
 import { addHubModal, airportEmbed, flagCards, removeHubModal, renderHubBoard, routeCard, routeGrid, searchHubModal, topGrid, type HubMessage } from './hubsUi.js';
+import { lookUpMessages } from './panel.js';
 import { mayDo } from './roleAccess.js';
 import { noPings } from './ui.js';
 
@@ -27,7 +28,7 @@ export class HubBoardService {
   private running = false;
   private readonly chains = new Map<string, Promise<unknown>>();
   private readonly shown = new Map<string, string>();
-  private current: Promise<void> = Promise.resolve();
+  private current: Promise<boolean> = Promise.resolve(false);
 
   constructor(
     private readonly store: Store,
@@ -76,17 +77,11 @@ export class HubBoardService {
         return 'no-access';
       }
       // Only a message that is gone counts as gone: one the bot may not look at just now, taken for deleted, would be posted a second time.
-      const lookup = (id: string) =>
-        'messages' in channel
-          ? channel.messages.fetch({ message: id, force: true }).catch((e: unknown) => {
-              if (isUnknownMessage(e)) return null;
-              throw e;
-            })
-          : Promise.resolve(null);
+      // One batched request for the channel's recent messages usually answers for all of them, rather than one request each.
+      const lookup = (ids: string[]) => ('messages' in channel ? lookUpMessages(channel.messages, ids, true) : Promise.resolve(ids.map(() => null)));
       let result: HubRefreshResult = 'posted';
       if ('messages' in channel && board.messageIds.length === payloads.length) {
-        const existing = [];
-        for (const id of board.messageIds) existing.push(await lookup(id));
+        const existing = await lookup(board.messageIds);
         if (existing.every((m) => m && m.editable)) {
           try {
             for (let i = 0; i < payloads.length; i++) {
@@ -102,8 +97,9 @@ export class HubBoardService {
         }
       }
       if (result !== 'updated') {
-        for (const id of board.messageIds) {
-          const m = await lookup(id);
+        const toDelete = await lookup(board.messageIds);
+        for (const [i, id] of board.messageIds.entries()) {
+          const m = toDelete[i];
           if (m && m.deletable) await m.delete().catch(() => undefined);
           this.shown.delete(id);
         }
@@ -132,20 +128,23 @@ export class HubBoardService {
     }
   }
 
-  /** Redraw every board that is due. Overlapping runs are skipped. */
-  run(): Promise<void> {
+  /** Redraw every board that is due. Overlapping runs are skipped. Returns whether any board was actually due. */
+  run(): Promise<boolean> {
     if (this.running) return this.current;
     this.running = true;
     this.current = (async () => {
+      let did = false;
       try {
-        for (const board of this.store.listHubBoards()) {
-          if (board.channelId === null) continue;
-          if (board.lastAttemptAt !== null && since(board.lastAttemptAt, this.now()) < HUBS_REDRAW_MS) continue;
-          await this.refresh(board.guildId).catch((e) => this.log.warn('Hubs board refresh failed', e));
-        }
+        const due = this.store
+          .listHubBoards()
+          .filter((board) => board.channelId !== null && (board.lastAttemptAt === null || since(board.lastAttemptAt, this.now()) >= HUBS_REDRAW_MS));
+        did = due.length > 0;
+        // One server's board is independent of every other's, so all that are due are redrawn together rather than one after another.
+        await Promise.all(due.map((board) => this.refresh(board.guildId).catch((e) => this.log.warn('Hubs board refresh failed', e))));
       } finally {
         this.running = false;
       }
+      return did;
     })();
     return this.current;
   }
@@ -155,8 +154,9 @@ export class HubBoardService {
     if (!this.client || board.channelId === null) return;
     const channel = await this.client.channels.fetch(board.channelId).catch(() => null);
     if (!channel || !('messages' in channel)) return;
-    for (const id of board.messageIds) {
-      const m = await channel.messages.fetch({ message: id, force: true }).catch(() => null);
+    const found = await lookUpMessages(channel.messages, board.messageIds);
+    for (const [i, id] of board.messageIds.entries()) {
+      const m = found[i];
       if (m && m.deletable) await m.delete().catch(() => undefined);
       this.shown.delete(id);
     }

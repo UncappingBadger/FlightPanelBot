@@ -278,19 +278,24 @@ export class FsHubSync {
   /* ------------------------------------------------------------------ the scheduler's pass */
 
   /** Read every linked panel's roster and flights that are due. Called by the scheduler. */
-  async run(): Promise<void> {
+  /** Whether this pass actually read a roster or a flight list from FsHub for at least one panel, as opposed to finding none due. */
+  async run(): Promise<boolean> {
+    let did = false;
     for (const listed of this.store.listFshubPanels()) {
       let panel: Panel = listed;
       const now = this.now;
       if (this.slot.due(panel.fshubSyncedAt, now) && now >= (this.rosterRetryAt.get(panel.id) ?? 0)) {
+        did = true;
         const roster = await this.syncPanel(panel);
         // A token that can't see the roster can't see the flights either: no point asking again this pass.
         if (!roster.ok) continue;
         panel = this.store.getPanel(panel.id) ?? panel;
       }
       if (panel.fshubConfirm && (panel.fshubFlightsAt === null || since(panel.fshubFlightsAt, this.now) >= FLIGHT_SYNC_MS)) {
+        did = true;
         await this.syncFlights(panel);
       }
     }
+    return did;
   }
 }

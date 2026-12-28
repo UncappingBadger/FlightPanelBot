@@ -100,6 +100,17 @@ describe('router', () => {
     assert.match(JSON.stringify(f.calls.replies[0].embeds[0].toJSON()), /Press \*\*Reserve\*\*/);
   });
 
+  it('says a command is out of date rather than leaving Discord to show its own failure, for a name no part of this version owns', async () => {
+    const client = makeRouter();
+    const f = fakeInteraction({ admin: false });
+    (f.i as any).commandName = 'gone';
+    client.emit('interactionCreate', f.i);
+    await settle();
+    assert.equal(f.calls.replies.length, 1);
+    assert.equal(f.calls.replies[0].content, 'That command is out of date. Nothing was done.');
+    assert.equal(f.calls.replies[0].flags, 64);
+  });
+
   it('turns an expected error into an ephemeral reply when nothing was sent yet', async () => {
     const client = makeRouter();
     // A button that refuses before it has answered anything.

@@ -65,6 +65,23 @@ export function pickReport(body: string, station: string): string | null {
   return null;
 }
 
+/**
+ * The same as calling `pickReport` once per station, but the body is split and cleaned only once: a batch answers for several
+ * airports together, and re-scanning the whole thing from scratch for each one would cost O(stations × lines) instead of O(lines).
+ */
+function pickReports(body: string, stations: string[]): Map<string, string | MetarError> {
+  const wanted = new Set(stations);
+  const out = new Map<string, string | MetarError>();
+  for (const raw of body.split(/\r?\n/)) {
+    const line = raw.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!line) continue;
+    const code = line.split(' ')[0]?.toUpperCase();
+    if (!code || !wanted.has(code) || out.has(code)) continue;
+    out.set(code, line.length > MAX_REPORT_CHARS ? new MetarError('bad-response', 'VATSIM sent a weather report I could not read.') : line);
+  }
+  return out;
+}
+
 /** What `Retry-After` asks for, in milliseconds (seconds, or a date), within sensible bounds; the default when it says nothing usable. */
 export function waitFromRetryAfter(header: string | null, now: number): number {
   if (header !== null) {
@@ -195,13 +212,7 @@ export class MetarClient {
     this.blockedUntil = 0;
     const body = await readTextCapped(res, MAX_BODY_BYTES).catch(() => '');
     if (body === null) throw new MetarError('bad-response', 'VATSIM sent far more than I expected.');
-    for (const s of stations) {
-      try {
-        this.remember(s, pickReport(body, s));
-      } catch (e) {
-        if (!(e instanceof MetarError)) throw e;
-        this.remember(s, e);
-      }
-    }
+    const picked = pickReports(body, stations);
+    for (const s of stations) this.remember(s, picked.get(s) ?? null);
   }
 }

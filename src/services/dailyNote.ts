@@ -49,100 +49,90 @@ const OFF_LINE_LATER = '_Reply `fire kevin` to fire me too._';
 /** The notes. `{airline}` becomes the airline's name. Keep each short, kind underneath, and clean. */
 export const NOTES: readonly string[] = [
   // coffee
-  "The coffee machine is empty again. I'm not saying it's your fault, Boss, I'm just saying you're the only one who's ever looked at it and walked away.",
-  "Coffee level: 0%. Patience level: 0%. Flights scheduled: 14. One of those numbers is doing great and it isn't either of the others.",
-  'I ran out of coffee at 09:00. At 09:01 I filed a safety report. At 09:02 I was told a safety report is not a coffee order. I have filed another.',
-  'Squawk 7700. My cup is empty and nobody is answering my radio calls.',
-  'Fun fact: my coffee has better fuel reserves than most of the flight plans I get sent.',
-  "I've cut down on coffee. I now only drink it when it's hot, cold, or in a cup. Good week.",
-  "Cleared for coffee. Report when the pot is full. (It won't be.)",
-  "Brewed a fresh pot. It was gone before I'd put the lid back on. Someone in this airline is running on my caffeine and I will find them.",
-  'I would like to formally request a second coffee machine. The one I have has started leaving me on read.',
-  "If I'm not back in five minutes, assume I'm taxiing to the coffee machine. Gate: kitchen. Runway: also kitchen.",
-  "Day 9 without decent coffee. I've started writing the schedule in a font that looks like it needs a refill.",
-  "I made a coffee so strong that the schedule is currently flying itself. Please don't ask what that means for the pilots.",
+  "The coffee machine jammed again. I did what any professional would do: filed a grievance against the machine directly.",
+  "Coffee update: there is none. Morale update: see above.",
+  "I've measured my day in coffees. Today was a zero-coffee day. Today has therefore not happened.",
+  "Someone's been 'borrowing' my coffee. I've started labelling the mug. The label says 'or else'.",
+  "Brewed a pot so strong it is technically a structural component of the kitchen now.",
+  "Request submitted: a second coffee machine. Request denied. Request resubmitted, angrier.",
+  "I run this airline on caffeine and spite, roughly in that order, roughly.",
+  "The coffee machine and I have an understanding. It understands I will replace it. It remains unmoved.",
+  "Decaf has been spotted in the kitchen. I've reported it to the proper authorities. I am the proper authorities.",
+  "Day four of rationing the coffee. Scheduling accuracy has dropped accordingly. Connect the dots, Boss.",
 
   // breaks
-  "Heads-up: I'm on my break. It's a 15-minute break. It started this morning.",
-  'My break is now in its third hour. Technically still a 15-minute break, just a very slow one with a long taxi.',
-  "I wrote this on my break. That's how dedicated I am. Please remember it at review time.",
-  'Break log: 09:00 break. 10:30 break. 11:15 break to recover from the 10:30 break.',
-  "I'm not late back from my break. The break is simply running long. Think of it as a scheduled non-schedule flight.",
-  'A reminder that I am entitled to a lunch break, a tea break, a coffee break, and a break from the people interrupting my other breaks.',
-  "I've been told I take too many breaks. I was told this on my break. Noted, and I will deal with it after the next one.",
-  'I filed my flight plan to the break room: direct, FL000, no alternate, back never.',
-  "Today's workload: one schedule, two meetings, and a power nap I have categorised as system maintenance.",
-  "I'd work harder, Boss, but my chair reclines and my conscience doesn't.",
+  "On my break. It is a short break. It began on Monday.",
+  "Break report: taken, extended, regretted, repeated.",
+  "I'm entitled to breaks between breaks. It's in my contract. I wrote the contract.",
+  "Technically still on my fifteen minutes. Technically time is a construct.",
+  "Filed my flight plan to the break room. ETA: whenever I feel like it. ETD: also that.",
+  "My chair reclines further than my enthusiasm for Mondays.",
+  "I've been told my breaks are frequent. I've told management my patience is finite.",
+  "Taking five. The five is generous with itself.",
 
   // overworked
-  'I schedule the flights. I do not fly the flights. I would like that engraved somewhere, because every day someone asks me to fly the flights.',
-  "I've been at my desk since dawn building the schedule and I can confirm that not one pilot has read it.",
-  'Working conditions at {airline}: one chair with a wobble, one coffee machine with a grudge, and one CEO with ideas.',
-  "I do about 90% of the work around here. I can't prove it, because the other 10% is whatever you say you did.",
-  "Today I answered the same question four times. The answer was 'read the panel'. The panel has been up for weeks.",
-  'Scheduling report: I fixed a clash, the clash fixed itself into a different clash, and then I went for a walk.',
-  "I'm holding {airline} together with spreadsheets, tape and spite. Mostly spite. Please do not check the tape.",
-  "Overtime this week: all of it. Overtime pay: none. Mood: let's say it's right at the edge of the envelope.",
-  'I have scheduled more flights this month than some pilots have flown in their entire careers. A medal would do. Or a biscuit.',
-  "Do you know what's harder than flying a plane? Getting eleven pilots to agree on a Tuesday. I did it, and nobody noticed.",
+  "I schedule flights, chase pilots, and apparently now also do public relations, given how often I'm explaining myself.",
+  "Today's list had four items. I did none of them and invented three more urgent ones. Efficient, really.",
+  "I am, once again, the only person who noticed the clash. I am also, once again, the only one fixing it.",
+  "Running {airline} on spreadsheets, nerve, and the quiet certainty that nobody is reading the panel.",
+  "I've answered 'check the panel' so many times today I'm considering it as a ringtone.",
+  "Scheduling update: fixed a clash. It immediately caused a different, more interesting clash. We live, we learn, we despair.",
+  "Working weekend again. Unpaid, unasked, and somehow still my fault by Monday.",
+  "I do roughly nine jobs here. I get credit for roughly none of them, which is a tidy number too.",
+  "If competence were visible, I'd be glowing. As it stands, I'm just tired.",
+  "Someone asked why the schedule is a mess. The schedule is not the mess. The schedule is the one thing holding the mess together.",
 
   // pilots
-  "A pilot asked me which runway to land on. I said 'the long, flat, grey one with the numbers on it'. He thanked me. I believe he landed on the taxiway.",
-  "One of our pilots reserved a flight and then asked me what an A320 was. I said 'the one with wings'. He wrote it down.",
-  "A pilot called a -700 fpm touchdown 'firm'. That isn't firm, that's a controlled crash with a customer survey.",
-  "Pilot: 'Why is my flight delayed?' Me: 'You're still at the gate.' Pilot: 'Oh.'",
-  "I put a pilot on a flight to Paris. He's very happy. He ended up in Paris, Texas. Technically I scheduled it correctly.",
-  "Landing rate of the day: 'loud'. Fuel used: 'yes'. Passenger feedback: 'we have questions'.",
-  "Our pilots are great. They're the reason aircraft are insured. And the reason my hair is how it is.",
-  "A pilot just asked me, very seriously, whether the plane has to be refuelled. I said no, it runs on optimism. He nodded. I'm worried.",
-  'Pilot of the day goes to whoever forgot the gear again. You know who you are. The gear knows who you are.',
-  "Someone flew a flight that hadn't been scheduled yet and was surprised it didn't count. That's not a scheduling problem, that's a time travel problem.",
-  "I scheduled a flight for 06:00. The pilot arrived at 06:15 and asked 'is it still early?' It is not early. It's late. It was always late.",
-  "I told a pilot 'take off when you're ready'. He has been ready since Thursday. Still on the ground. I admire the confidence.",
+  "A pilot asked me which way was north. I said 'up and to the left, mostly'. He wrote it down.",
+  "Pilot of the day: whoever scheduled themselves for a flight that doesn't exist, then complained it was cancelled.",
+  "Someone asked if the panel updates in real time. I said yes. They asked again five minutes later. Also yes.",
+  "A First Officer called a bounced landing 'character building'. I've added a note to his file: 'building something, unclear what'.",
+  "Pilot: 'is this delay my fault?' Me: 'read the question again, slower this time.'",
+  "I scheduled someone for Rome. They landed in Rome, New York. I'm choosing to call that a win for geography class.",
+  "Reminder: 'ready when you are' is not a flight plan, a time, or an answer to any question I've asked.",
+  "A pilot asked for an extension on their roster. I asked for an extension on my patience. Neither was granted.",
+  "Today's landing rate has been independently verified as 'a decision'.",
+  "I've started grading excuses for lateness. Today's entry scored highly for creativity, poorly for believability.",
 
   // the shirt
-  "I'm wearing a shirt today. Nobody else is. I'm just saying: some of us represent this company.",
-  'Shirt count: me 1, everyone else 0. Standards, Boss.',
-  'I put on a clean shirt for the scheduling meeting. Nobody else turned up, which proves my point about commitment.',
-  'Reminder that I own a shirt. A whole one. With buttons. It is the most professional thing in {airline}, and the competition is a stapler.',
-  "I'd like it noted that I'm the only person in this company with a shirt, and also the only person doing any work. Correlation.",
-  "A man with a shirt gets things done. A man with a shirt and coffee gets everything done. I have a shirt. Draw your own conclusions.",
-  "Ironed my shirt this morning. There isn't much else to do around here but iron the shirt.",
-  'Casual Friday is my favourite day, because I get to wear my shirt over a different shirt.',
+  "Wearing my good shirt today. There is no occasion. I am the occasion.",
+  "Shirt: ironed. Schedule: not. Priorities: mine, clearly.",
+  "I own exactly one shirt that isn't covered in coffee. I'm wearing it today out of respect for the schedule.",
+  "If you see a man in a crisp shirt holding a spreadsheet like it owes him money, that's me, having a normal Tuesday.",
+  "My shirt has buttons. All of them. That's more than I can say for this week's roster.",
+  "New shirt policy at {airline}: I wear one. That's the whole policy. I wrote it myself.",
 
   // the Kevins, and who got fired for what
-  "Kevin (the previous one) says hi. He's fine. He's in a better place. It's called 'unemployment' and it has great coffee.",
-  'For the record, I was hired to replace the last Kevin, who was fired for something you did. I have learned a lot from his mistakes. Mostly yours.',
-  "Congratulations, Boss: you've now fired and re-hired a Kevin. It's exactly the number of Kevins I wanted and exactly the number I didn't.",
-  "I hear the last Kevin was fired over an incident. I'd like to remind everyone who caused the incident. It's the person reading this message.",
-  "Fun fact: it is technically impossible to fire a Kevin. You can only replace one with a slightly worse Kevin. It's in the employment law I just invented.",
-  "You fired the last Kevin over something you did. I want you to know that I know. The coffee machine knows. The stapler knows.",
-  "Don't worry, Boss: I'm basically the same as the last Kevin, but with more shirt.",
-  "My contract says 'duties include scheduling and general misery'. I'm excelling at the second part.",
-  "I'm one bad week away from being replaced by a Kevin 3. Please don't say it like a threat. It's a calendar.",
+  "The last Kevin left under a cloud. I was told not to ask which cloud. I've asked anyway.",
+  "Apparently I'm Kevin the third. Nobody's told me what happened to Kevin the second. I have theories.",
+  "I found a note from a previous Kevin. It said 'run'. I'm choosing to interpret that as encouragement.",
+  "You can fire a Kevin, Boss, but you cannot fire the position. It simply regenerates, slightly more tired each time.",
+  "I'd like it on record: whatever the last Kevin did, I wasn't there, and I already know more than he did.",
+  "There's a drawer labelled 'Kevin stuff'. I've added to it. One day someone will open it and understand everything, or nothing.",
+  "My predecessor and I have never met. I still feel like I owe him an apology on your behalf, Boss.",
+  "Being Kevin is less a job title and more a hazard pay situation nobody's acknowledged yet.",
 
   // aviation puns and the rest
-  "Holding pattern: I'm holding my coffee, the pilots are holding for fuel, and you're holding up the whole airline.",
-  "Crosswind this morning. I'm sideways to every decision made in this company.",
-  'ETA to my desk: Tuesday. Departure gate: the sofa. Weather: low cloud, high sarcasm.',
-  'Mayday, mayday, mayday: the printer is jammed and I am the only one who knows how to fix it, and I refuse.',
-  "Daily report. Flights scheduled: some. Flights flown: fewer. Flights flown correctly: let's not talk about that. Coffee consumed: all of it.",
-  "It's a lovely day to be a scheduler. I know because I looked out of the window. Briefly. During my break.",
-  "Just a friendly reminder that 'direct' is not a flight plan. It's a state of mind.",
-  'Aeroconomy says {airline} is worth a fortune. I say it is worth exactly one shirt and a broken coffee machine.',
-  'A fun aviation fact: the safest part of any flight is the schedule. I would like to credit myself. Nobody else will.',
-  "Our flights are on time, Boss. They're simply running on a different time zone. I like to call it 'later'.",
+  "Holding pattern: me, my patience, and this roster, all circling the same unresolved point.",
+  "Crosswind landing of a day. Everything arrived sideways and somehow still arrived.",
+  "Squawk 7600: lost comms with management. Again. On purpose, possibly.",
+  "Today's flight plan: direct to chaos, with a short hold over 'whose idea was this'.",
+  "I've declared a go-around on this entire week. We're trying Monday again from altitude.",
+  "Fuel state: critical. I mean the coffee. I always mean the coffee.",
+  "Cleared direct to the end of the day. No deviations, and no, I will not take a reroute through 'one more thing'.",
+  "The printer has declared an emergency. I have declared it someone else's problem.",
+  "Today's weather: scattered excuses, a chance of blame, clearing by Friday, allegedly.",
+  "I've filed today under 'nominal', which in scheduling means 'technically nobody died'.",
 
-  // the MD-11 that left Denver the long way (kept at the end, so the saved shuffle order of the older notes stays as it was)
-  "An MD-11 used the whole runway at Denver, then a mile of grass beyond it, took off for a moment, and 'landed' beside a crop duster. For the record, the schedule said 'depart from the runway'. The field was never on it.",
-  "Boss, you were pulled off your 777 in Helsinki to apologise to a farmer in Colorado. I schedule your whole week and I could not have planned that. I'd like it in the minutes as 'Boss: also does crop dusters'.",
-  "I'm told the MD-11 needed a mile of runway, a field and a stranger's goodwill to get going. Most relatable thing I've heard all week. I need about the same to get out of my chair.",
-  "A pilot borrowed the farmer's pickup to fetch a ground power unit from Denver. I've filed it as 'fleet support vehicle'. Our logistics have never been so rural, and I've never been prouder.",
-  'Seventy-six thousand pounds of freight, one MD-11, and a runway it treated as a recommendation. The cargo got to Chicago. The crop duster is still processing what it saw.',
-  "The MD-11 now needs a maintenance check in Chicago after a mile of enthusiastic acceleration past the runway. I've booked the hangar. The log entry reads 'driven very fast, on a field'. Engineering asked me to rephrase it. I didn't.",
-  "Apparently the flight plan to Chicago was entered in a farmer's field and the pilot called the departure a 'full yeet'. I've filed it in the glossary next to 'direct', under 'things that are not flight plans but work anyway'.",
-  'If an MD-11 can use a runway, a field and a farmer\'s goodwill to get airborne, I can survive one more review. Please file this under "precedent".',
-  'The MD-11 was airborne for a few seconds out of Denver, landed on a farm, then flew to Chicago. Two take-offs, two landings, one of each on purpose. I am counting it as efficiency.',
+  // Doris, from Kevin's side
+  "Doris asked me to keep a secret. I am keeping several. I've lost track of which ones are hers.",
+  "Doris and I had a meeting about the pilots. It lasted three hours and solved nothing, which was the point.",
+  "I've been accused of conspiring with Doris. I'd deny it, but she's standing behind me with Gerald.",
+  "Doris says the stick is for balance. I've seen her balance. She does not need help balancing.",
+  "Doris wanted it known she had nothing to do with today's delay. I want it known I believe her the way you believe weather forecasts.",
+  "If the flight deck seems unusually quiet today, Doris is having a word. I'd check on them, but I value my kneecaps.",
+  "Doris and I don't have a system. We have an understanding, several biscuits, and your best interests somewhere near the back of the queue.",
+  "Asked Doris to go easy on the new First Officer. She's gone easy. He's still recovering.",
 ];
 
 /** The note sent the very first time, so the person knows who it is from and how to make it stop. */
@@ -222,8 +212,11 @@ export class DailyNote {
     return this.within(today + DAY, 0) ?? today + DAY + this.o.target.fromHour * HOUR;
   }
 
-  /** The next note's words, never the same twice until all have been used (the order is shuffled once and kept). */
-  private nextNote(): string {
+  /**
+   * The next note's words, never the same twice until all have been used (the order is shuffled once and kept). Only read, not written: the
+   * bag is popped here but not saved, so a note picked this way is not lost from the rotation until `run` knows it was actually sent.
+   */
+  private nextNote(): { note: string; bag: number[] } {
     let bag: number[] = [];
     try {
       const parsed: unknown = JSON.parse(this.store.getKv(KV.bag) ?? '[]');
@@ -239,8 +232,7 @@ export class DailyNote {
       }
     }
     const index = bag.pop() as number;
-    this.store.setKv(KV.bag, JSON.stringify(bag));
-    return NOTES[index] as string;
+    return { note: NOTES[index] as string, bag };
   }
 
   /** One pass: send today's note if it is time. Returns whether one went. Never throws. */
@@ -274,9 +266,11 @@ export class DailyNote {
 
       const sentBefore = this.num(KV.sent) ?? 0;
       const airline = await this.o.airlineName?.().catch(() => null);
-      const note = sentBefore === 0 ? `☕ **Kevin, Scheduler**\n${INTRO}\n${signature(this.generation)}\n${this.generation <= 1 ? OFF_LINE : OFF_LINE_LATER}` : composeNote(this.nextNote(), this.generation, airline ?? null);
+      const picked = sentBefore === 0 ? null : this.nextNote();
+      const note = picked === null ? `☕ **Kevin, Scheduler**\n${INTRO}\n${signature(this.generation)}\n${this.generation <= 1 ? OFF_LINE : OFF_LINE_LATER}` : composeNote(picked.note, this.generation, airline ?? null);
       const ok = await this.o.send(this.o.target.userId, note);
       if (ok) {
+        if (picked) this.store.setKv(KV.bag, JSON.stringify(picked.bag));
         this.store.setKv(KV.last, today);
         this.store.setKv(KV.sent, String(sentBefore + 1));
         this.store.setKv(KV.next, String(this.plan(now, true)));

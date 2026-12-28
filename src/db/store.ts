@@ -302,6 +302,8 @@ export interface FlightMonitor {
   lastSeenAt: number | null;
   /** How many looks in a row have not shown it since it was seen in the air. */
   misses: number;
+  /** How many looks in a row have shown it on the ground in a landed phase without it ever having been seen in the air first (see `look`'s use of it). */
+  groundSeen: number;
 }
 
 export type JobStatus = 'open' | 'expired' | 'removed';
@@ -715,6 +717,7 @@ const toFlightMonitor = (r: Row): FlightMonitor => ({
   arr: sn(r.arr),
   lastSeenAt: nn(r.last_seen_at),
   misses: n(r.misses),
+  groundSeen: n(r.ground_seen),
 });
 
 const toJob = (r: Row): Job => ({
@@ -1571,8 +1574,13 @@ export class Store {
   applyRosterLinks(links: RosterLink[], now: number): string[] {
     const changed: string[] = [];
     this.tx(() => {
+      // Every linked pilot's current row, in one query rather than one per pilot (the roster sync reads the whole roster each time).
+      const ids = [...new Set(links.map((l) => l.discordId))];
+      const known = new Map(
+        ids.length === 0 ? [] : this.all(`SELECT discord_id, fshub_id, fshub_name, source FROM pilot_ids WHERE discord_id IN (${ids.map(() => '?').join(',')})`, ...ids).map((r): [string, Row] => [s(r.discord_id), r]),
+      );
       for (const link of links) {
-        const cur = this.get('SELECT fshub_id, fshub_name, source FROM pilot_ids WHERE discord_id = ?', link.discordId);
+        const cur = known.get(link.discordId);
         if (!cur) {
           this.run(`INSERT INTO pilot_ids(discord_id, fshub_id, updated_at, fshub_name, source) VALUES (?,?,?,?, 'roster')`, link.discordId, link.fshubId, now, link.name);
           changed.push(link.discordId);
@@ -1801,8 +1809,13 @@ export class Store {
   upsertFshubFlights(panelId: number, flights: FlownFlight[]): number {
     let added = 0;
     this.tx(() => {
+      // Which of these were already kept, in one query rather than one per flight (the usual read, each sync: up to a page or more at a time).
+      const ids = [...new Set(flights.map((f) => f.flightId))];
+      const existing = new Set(
+        ids.length === 0 ? [] : this.all(`SELECT flight_id FROM fshub_flights WHERE panel_id = ? AND flight_id IN (${ids.map(() => '?').join(',')})`, panelId, ...ids).map((r) => n(r.flight_id)),
+      );
       for (const f of flights) {
-        const existed = this.get('SELECT 1 AS x FROM fshub_flights WHERE panel_id = ? AND flight_id = ?', panelId, f.flightId) !== undefined;
+        const existed = existing.has(f.flightId);
         this.run(
           `INSERT OR REPLACE INTO fshub_flights(panel_id, flight_id, pilot_id, pilot_name, dep, arr, departed_at, arrived_at, aircraft_icao, aircraft_name, schedule_status, landing_rate, callsign)
            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -1867,9 +1880,10 @@ export class Store {
 
   getAirportCoords(codes: string[]): Map<string, AirportCoord> {
     const out = new Map<string, AirportCoord>();
-    for (const code of new Set(codes.map((c) => c.toUpperCase()))) {
-      const r = this.get('SELECT code, lat, lon, name FROM airport_coords WHERE code = ?', code);
-      if (r) out.set(code, { lat: n(r.lat), lon: n(r.lon), name: sn(r.name) });
+    const wanted = [...new Set(codes.map((c) => c.toUpperCase()))];
+    if (wanted.length === 0) return out;
+    for (const r of this.all(`SELECT code, lat, lon, name FROM airport_coords WHERE code IN (${wanted.map(() => '?').join(',')})`, ...wanted)) {
+      out.set(String(r.code), { lat: n(r.lat), lon: n(r.lon), name: sn(r.name) });
     }
     return out;
   }
@@ -1945,8 +1959,10 @@ export class Store {
 
   /** Forget every kept flight of a panel and where the reading had got to (when it is switched off or unlinked). */
   clearFshubFlights(panelId: number): void {
-    this.run('DELETE FROM fshub_flights WHERE panel_id = ?', panelId);
-    this.run('UPDATE panels SET fshub_flight_cursor = 0, fshub_flights_at = NULL, fshub_flights_note = NULL WHERE id = ?', panelId);
+    this.tx(() => {
+      this.run('DELETE FROM fshub_flights WHERE panel_id = ?', panelId);
+      this.run('UPDATE panels SET fshub_flight_cursor = 0, fshub_flights_at = NULL, fshub_flights_note = NULL WHERE id = ?', panelId);
+    });
   }
 
   /** Every panel with a flight this person is down as the backup for. */
@@ -2235,18 +2251,20 @@ export class Store {
 
   /** Make or replace what a role may do. The posted menu message is remembered across the change (see `setRoleMessage`). */
   saveRoleAccess(a: { guildId: string; roleId: string | null; channelId: string | null; panelIds: readonly number[]; tasks: readonly TaskId[]; now: number }): RoleAccess {
-    const before = this.findRoleAccess(a.guildId, a.roleId);
-    const tasks = JSON.stringify(a.roleId === null ? [] : orderTasks(a.tasks));
-    let id: number;
-    if (before) {
-      id = before.id;
-      this.run('UPDATE role_access SET channel_id = ?, tasks = ?, updated_at = ? WHERE id = ?', a.channelId, tasks, a.now, id);
-    } else {
-      id = Number(this.run('INSERT INTO role_access (guild_id, role_id, channel_id, tasks, created_at, updated_at) VALUES (?,?,?,?,?,?)', a.guildId, a.roleId, a.channelId, tasks, a.now, a.now).lastId);
-    }
-    this.run('DELETE FROM role_airlines WHERE access_id = ?', id);
-    if (a.roleId !== null) for (const panelId of new Set(a.panelIds)) this.run('INSERT INTO role_airlines (access_id, panel_id) SELECT ?, id FROM panels WHERE id = ? AND guild_id = ?', id, panelId, a.guildId);
-    return this.getRoleAccess(id) as RoleAccess;
+    return this.tx(() => {
+      const before = this.findRoleAccess(a.guildId, a.roleId);
+      const tasks = JSON.stringify(a.roleId === null ? [] : orderTasks(a.tasks));
+      let id: number;
+      if (before) {
+        id = before.id;
+        this.run('UPDATE role_access SET channel_id = ?, tasks = ?, updated_at = ? WHERE id = ?', a.channelId, tasks, a.now, id);
+      } else {
+        id = Number(this.run('INSERT INTO role_access (guild_id, role_id, channel_id, tasks, created_at, updated_at) VALUES (?,?,?,?,?,?)', a.guildId, a.roleId, a.channelId, tasks, a.now, a.now).lastId);
+      }
+      this.run('DELETE FROM role_airlines WHERE access_id = ?', id);
+      if (a.roleId !== null) for (const panelId of new Set(a.panelIds)) this.run('INSERT INTO role_airlines (access_id, panel_id) SELECT ?, id FROM panels WHERE id = ? AND guild_id = ?', id, panelId, a.guildId);
+      return this.getRoleAccess(id) as RoleAccess;
+    });
   }
 
   setRoleMessage(id: number, messageId: string | null): void {
@@ -2403,9 +2421,15 @@ export class Store {
   dueAirports(before: number, retryBefore: number, first: string[], limit: number): string[] {
     const due = (checked: number | null, tried: number | null) => (checked === null || checked <= before) && (tried === null || tried <= retryBefore);
     const out: string[] = [];
-    for (const code of new Set(first.map((c) => c.toUpperCase()))) {
+    const wanted = [...new Set(first.map((c) => c.toUpperCase()))];
+    const known = new Map(
+      wanted.length === 0
+        ? []
+        : this.all(`SELECT icao, checked_at, tried_at FROM airport_economy WHERE icao IN (${wanted.map(() => '?').join(',')})`, ...wanted).map((r): [string, Row] => [s(r.icao), r]),
+    );
+    for (const code of wanted) {
       if (out.length >= limit) return out;
-      const r = this.get('SELECT checked_at, tried_at FROM airport_economy WHERE icao = ?', code);
+      const r = known.get(code);
       if (!r || due(nn(r.checked_at), nn(r.tried_at))) out.push(code);
     }
     const rows = this.all(
@@ -2440,9 +2464,10 @@ export class Store {
   /** The figures of these airports, those that have been read. */
   getAirportEconomy(codes: string[]): Map<string, StoredAirport> {
     const out = new Map<string, StoredAirport>();
-    for (const code of new Set(codes.map((c) => c.toUpperCase()))) {
-      const r = this.get('SELECT * FROM airport_economy WHERE icao = ? AND checked_at IS NOT NULL', code);
-      if (r) out.set(code, toStoredAirport(r));
+    const wanted = [...new Set(codes.map((c) => c.toUpperCase()))];
+    if (wanted.length === 0) return out;
+    for (const r of this.all(`SELECT * FROM airport_economy WHERE checked_at IS NOT NULL AND icao IN (${wanted.map(() => '?').join(',')})`, ...wanted)) {
+      out.set(s(r.icao), toStoredAirport(r));
     }
     return out;
   }
@@ -2527,7 +2552,7 @@ export class Store {
     return (discordId === undefined ? this.all('SELECT * FROM flight_monitors ORDER BY id') : this.all('SELECT * FROM flight_monitors WHERE discord_id = ? ORDER BY id', discordId)).map(toFlightMonitor);
   }
 
-  updateFlightMonitor(id: number, patch: Partial<Pick<FlightMonitor, 'state' | 'nearSent' | 'dep' | 'arr' | 'lastSeenAt' | 'misses' | 'expiresAt'>>): void {
+  updateFlightMonitor(id: number, patch: Partial<Pick<FlightMonitor, 'state' | 'nearSent' | 'dep' | 'arr' | 'lastSeenAt' | 'misses' | 'expiresAt' | 'groundSeen'>>): void {
     const sets: string[] = [];
     const params: SQLInputValue[] = [];
     if (patch.state !== undefined) (sets.push('state = ?'), params.push(patch.state));
@@ -2537,6 +2562,7 @@ export class Store {
     if (patch.lastSeenAt !== undefined) (sets.push('last_seen_at = ?'), params.push(patch.lastSeenAt));
     if (patch.misses !== undefined) (sets.push('misses = ?'), params.push(patch.misses));
     if (patch.expiresAt !== undefined) (sets.push('expires_at = ?'), params.push(patch.expiresAt));
+    if (patch.groundSeen !== undefined) (sets.push('ground_seen = ?'), params.push(patch.groundSeen));
     if (sets.length === 0) return;
     this.run(`UPDATE flight_monitors SET ${sets.join(', ')} WHERE id = ?`, ...params, id);
   }

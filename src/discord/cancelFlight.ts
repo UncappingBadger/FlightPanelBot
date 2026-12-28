@@ -74,6 +74,9 @@ export async function cancelFlightByManager(ctx: BotContext, panelIn: Panel, job
     }
   }
 
+  // Read again, right before the cancel itself (not the `view` from the top of this function): the sheet write just awaited can take a
+  // moment, and whether there is still a backup to tell can have changed in that time (its own pilot giving it up, say).
+  const backup = ctx.store.getJobView(jobId)?.backup ?? null;
   let told: string[];
   try {
     told = ctx.jobs.cancelByManager(panel, jobId, reason).map((n) => n.discordId);
@@ -92,7 +95,7 @@ export async function cancelFlightByManager(ctx: BotContext, panelIn: Panel, job
   return [
     `✅ **${code}** (${routeText(view.legs)}) is cancelled. Reason noted: ${plainText(reason)}.`,
     told.length > 0 ? `${told.map((t) => `<@${t}>`).join(', ')} ${told.length === 1 ? 'was' : 'were'} taken off it and told in a private message.` : 'Nobody had reserved it.',
-    view.backup ? `<@${view.backup.discordId}> was its backup and has been told.` : null,
+    backup ? `<@${backup.discordId}> was its backup and has been told.` : null,
     marked ? "The airline's sheet shows CANCELLED against it, with the Flight Completed box ticked." : 'The airline has no sheet, so only the panel changed.',
   ]
     .filter(Boolean)

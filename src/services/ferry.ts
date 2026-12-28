@@ -164,6 +164,9 @@ export class FerryService {
   private readonly books = new Map<number, { at: number; flights: Promise<FlownAboard | null> }>();
   /** One look for flown ferries at a time. */
   private turn: Promise<unknown> = Promise.resolve();
+  /** A pilot logging or taking a ferry, between the check for one already open and the sheet write landing: a second request of theirs in that
+   *  gap must not slip past the same check twice (sent twice in a moment, say) and end up with two ferries logged for one request. */
+  private readonly busy = new Set<string>();
 
   constructor(private readonly d: FerryDeps) {
     this.now = d.now ?? appNow;
@@ -342,28 +345,30 @@ export class FerryService {
    * so nobody is asked), until the time the row gives, or for 48 hours when it gives none. Refused when somebody else got there first.
    */
   async claim(panel: Panel, entry: { discordId: string; username: string; fshubId: number; pilotName: string; open: OpenFerry; aircraft: string; tail: string | null; serial: number | null }): Promise<Ferry> {
-    const { open } = entry;
-    const blocked = await this.blockedBy(panel, entry.discordId, open.dep, open.arr, entry.tail, entry.serial);
-    if (blocked) throw new FerryError(blocked);
-    const gid = await this.ferryTab(panel);
-    if (gid === null) throw new FerryError("Your airline's sheet has no **Ferry Flights** tab I can write to.");
-    const now = this.now();
-    const deadline = open.landBy ?? now + FERRY_WINDOW_MS;
-    if (deadline <= now) throw new FerryError("That ferry's time has already run out, so it can't be flown. Send `ferry` to see what is still open.");
-    const ferry = this.d.store.createFerry({ panelId: panel.id, discordId: entry.discordId, username: entry.username, fshubId: entry.fshubId, pilotName: entry.pilotName, dep: open.dep, arr: open.arr, aircraft: entry.aircraft, tail: entry.tail, serial: entry.serial, requestedAt: now });
-    let outcome: 'claimed' | 'taken' | 'gone';
-    try {
-      outcome = await this.d.writeback!.claimFerry(panel, gid, { row: open.row, route: `${open.dep}-${open.arr}`, pilot: ferry.pilotName, pilotId: ferry.fshubId });
-    } catch (e) {
-      this.d.store.deleteFerry(ferry.id);
-      throw new FerryError(`I couldn't write your name on the sheet (${e instanceof Error ? e.message : 'something went wrong'}), so nothing was changed. Please try again.`);
-    }
-    if (outcome !== 'claimed') {
-      this.d.store.deleteFerry(ferry.id);
-      throw new FerryError(outcome === 'taken' ? 'Somebody else has just taken that one. Send `ferry` to see what is still open.' : 'That ferry is no longer on the sheet. Send `ferry` to see what is open.');
-    }
-    this.d.store.updateFerry(ferry.id, { status: 'approved', decidedAt: now, decidedBy: FERRY_FROM_SHEET, deadline }, 'pending');
-    return this.d.store.getFerry(ferry.id) as Ferry;
+    return this.onePilotAtATime(entry.discordId, async () => {
+      const { open } = entry;
+      const blocked = await this.blockedBy(panel, entry.discordId, open.dep, open.arr, entry.tail, entry.serial);
+      if (blocked) throw new FerryError(blocked);
+      const gid = await this.ferryTab(panel);
+      if (gid === null) throw new FerryError("Your airline's sheet has no **Ferry Flights** tab I can write to.");
+      const now = this.now();
+      const deadline = open.landBy ?? now + FERRY_WINDOW_MS;
+      if (deadline <= now) throw new FerryError("That ferry's time has already run out, so it can't be flown. Send `ferry` to see what is still open.");
+      const ferry = this.d.store.createFerry({ panelId: panel.id, discordId: entry.discordId, username: entry.username, fshubId: entry.fshubId, pilotName: entry.pilotName, dep: open.dep, arr: open.arr, aircraft: entry.aircraft, tail: entry.tail, serial: entry.serial, requestedAt: now });
+      let outcome: 'claimed' | 'taken' | 'gone';
+      try {
+        outcome = await this.d.writeback!.claimFerry(panel, gid, { row: open.row, route: `${open.dep}-${open.arr}`, pilot: ferry.pilotName, pilotId: ferry.fshubId });
+      } catch (e) {
+        this.d.store.deleteFerry(ferry.id);
+        throw new FerryError(`I couldn't write your name on the sheet (${e instanceof Error ? e.message : 'something went wrong'}), so nothing was changed. Please try again.`);
+      }
+      if (outcome !== 'claimed') {
+        this.d.store.deleteFerry(ferry.id);
+        throw new FerryError(outcome === 'taken' ? 'Somebody else has just taken that one. Send `ferry` to see what is still open.' : 'That ferry is no longer on the sheet. Send `ferry` to see what is open.');
+      }
+      this.d.store.updateFerry(ferry.id, { status: 'approved', decidedAt: now, decidedBy: FERRY_FROM_SHEET, deadline }, 'pending');
+      return this.d.store.getFerry(ferry.id) as Ferry;
+    });
   }
 
   /**
@@ -401,20 +406,36 @@ export class FerryService {
 
   /** Log a ferry: on record and on the sheet, waiting for a manager. */
   async create(panel: Panel, entry: { discordId: string; username: string; fshubId: number; pilotName: string; dep: string; arr: string; aircraft: string; tail: string | null; serial: number | null }): Promise<Ferry> {
-    const blocked = await this.blockedBy(panel, entry.discordId, entry.dep, entry.arr, entry.tail, entry.serial);
-    if (blocked) throw new FerryError(blocked);
-    const gid = await this.ferryTab(panel);
-    if (gid === null) throw new FerryError("Your airline's sheet has no **Ferry Flights** tab I can write to.");
-    const nm = await this.distance(entry.dep, entry.arr).catch(() => null);
-    const ferry = this.d.store.createFerry({ ...entry, panelId: panel.id, requestedAt: this.now() });
+    return this.onePilotAtATime(entry.discordId, async () => {
+      const blocked = await this.blockedBy(panel, entry.discordId, entry.dep, entry.arr, entry.tail, entry.serial);
+      if (blocked) throw new FerryError(blocked);
+      const gid = await this.ferryTab(panel);
+      if (gid === null) throw new FerryError("Your airline's sheet has no **Ferry Flights** tab I can write to.");
+      const nm = await this.distance(entry.dep, entry.arr).catch(() => null);
+      const ferry = this.d.store.createFerry({ ...entry, panelId: panel.id, requestedAt: this.now() });
+      try {
+        // The day it was asked for and the straight-line distance go in at once; both are put right once it is flown.
+        await this.d.writeback!.addFerry(panel, gid, { pilot: ferry.pilotName, pilotId: ferry.fshubId, route: `${ferry.dep}-${ferry.arr}`, aircraft: ferry.aircraft, tail: ferry.tail, date: sheetDate(ferry.requestedAt), nm });
+      } catch (e) {
+        this.d.store.deleteFerry(ferry.id);
+        throw new FerryError(`I couldn't write your ferry into the sheet (${e instanceof Error ? e.message : 'something went wrong'}), so nothing was logged. Please try again.`);
+      }
+      return ferry;
+    });
+  }
+
+  /**
+   * Only one `create` or `claim` of this pilot's at a time: both check for a ferry already open (or an aircraft already taken) before writing
+   * one, and two requests sent in the same moment could both pass that check before either has written theirs, logging the same ferry twice.
+   */
+  private async onePilotAtATime<T>(discordId: string, fn: () => Promise<T>): Promise<T> {
+    if (this.busy.has(discordId)) throw new FerryError("I'm still working on your last ferry request. Please wait a moment and try again.");
+    this.busy.add(discordId);
     try {
-      // The day it was asked for and the straight-line distance go in at once; both are put right once it is flown.
-      await this.d.writeback!.addFerry(panel, gid, { pilot: ferry.pilotName, pilotId: ferry.fshubId, route: `${ferry.dep}-${ferry.arr}`, aircraft: ferry.aircraft, tail: ferry.tail, date: sheetDate(ferry.requestedAt), nm });
-    } catch (e) {
-      this.d.store.deleteFerry(ferry.id);
-      throw new FerryError(`I couldn't write your ferry into the sheet (${e instanceof Error ? e.message : 'something went wrong'}), so nothing was logged. Please try again.`);
+      return await fn();
+    } finally {
+      this.busy.delete(discordId);
     }
-    return ferry;
   }
 
   /**
@@ -530,18 +551,23 @@ export class FerryService {
     return out;
   }
 
-  /** One pass over every panel's approved ferries. Never throws. */
-  run(): Promise<void> {
+  /** One pass over every panel's approved ferries. Never throws. Resolves to whether any panel had an approved ferry to check. */
+  run(): Promise<boolean> {
     const mine = this.turn.then(async () => {
+      let did = false;
       for (const panel of this.d.store.listAllPanels()) {
         try {
-          await this.check(panel);
+          if (await this.check(panel)) did = true;
         } catch (e) {
           this.log.warn(`Checking the ferry flights of ${panel.airlineName} failed`, e);
         }
       }
+      return did;
     });
-    this.turn = mine.catch(() => undefined);
+    this.turn = mine.then(
+      () => undefined,
+      () => undefined,
+    );
     return mine;
   }
 
@@ -571,9 +597,10 @@ export class FerryService {
     await this.d.toManagers(panel, `⚠️ ${ferry.pilotName}'s ferry ${ferryRoute(ferry)} (${ferryAircraftText(ferry)}): ${text}`);
   }
 
-  private async check(panel: Panel): Promise<void> {
+  /** Whether this panel had at least one approved ferry to check, as opposed to none at all right now. */
+  private async check(panel: Panel): Promise<boolean> {
     const approved = this.d.store.listFerries(panel.id, ['approved']);
-    if (approved.length === 0) return;
+    if (approved.length === 0) return false;
     const now = this.now();
     const used = new Set<number>([...this.d.store.listFshubUsed(panel.id).keys(), ...this.d.store.ferryFlightIds(panel.id)]);
     for (const ferry of approved) {
@@ -616,6 +643,7 @@ export class FerryService {
         }
       }
     }
+    return true;
   }
 
   /** Fill in a flown ferry. False when it has to be tried again (FsHub or the sheet could not be reached). */
@@ -642,13 +670,21 @@ export class FerryService {
       this.log.warn(`Could not fill in a flown ferry of ${panel.airlineName}; it is tried again: ${e instanceof Error ? e.message : String(e)}`);
       return false;
     }
-    if (!this.d.store.updateFerry(ferry.id, { status: 'completed', flightId: f.flightId, completedAt: this.now(), flownAt: f.arrivedAt, flownType: f.aircraftIcao, landingRate, distanceNm: nm, serial: ferry.serial ?? entry.serial, tail: ferry.tail ?? entry.registration }, 'approved')) return true;
-    this.log.info(`Completed ferry ${ferry.id} of ${panel.airlineName} from FsHub flight ${f.flightId}`);
+    const completed = this.d.store.updateFerry(ferry.id, { status: 'completed', flightId: f.flightId, completedAt: this.now(), flownAt: f.arrivedAt, flownType: f.aircraftIcao, landingRate, distanceNm: nm, serial: ferry.serial ?? entry.serial, tail: ferry.tail ?? entry.registration }, 'approved');
     const distance = nm === null ? '' : `: ${Math.round(nm).toLocaleString('en-US')} nm`;
     const paid = pay === null ? 'Your managers will fill in the pay.' : `Pay: **${money(pay)}**${cut > 0 ? ' (cut for a hard landing)' : ''}.`;
-    await this.d.tell(ferry.discordId, `✅ Your ferry ${ferryRoute(ferry)} is logged as flown${distance}. ${paid}`).catch(() => false);
+    if (!completed) {
+      // It was cancelled (or denied) while this was being worked out: left as cancelled rather than overwritten, but the sheet write (or the lack of
+      // one) already happened and still needs a manager's eyes, which the usual branches below give it. The pilot is not told it is "logged as
+      // flown": by now the ferry itself says otherwise.
+      this.log.info(`Ferry ${ferry.id} of ${panel.airlineName} was flown (FsHub flight ${f.flightId}), but it was no longer approved by the time I got to it (cancelled or denied meanwhile); left as is`);
+    } else {
+      this.log.info(`Completed ferry ${ferry.id} of ${panel.airlineName} from FsHub flight ${f.flightId}`);
+      await this.d.tell(ferry.discordId, `✅ Your ferry ${ferryRoute(ferry)} is logged as flown${distance}. ${paid}`).catch(() => false);
+    }
     if (!written) await this.d.toManagers(panel, `⚠️ ${ferry.pilotName} flew the ferry ${ferryRoute(ferry)} (${ferryAircraftText(ferry)}), but its row is no longer on the **Ferry Flights** tab. Please add it by hand${pay === null ? '' : `: pay ${money(pay)}`}.`);
     else if (unpaid) await this.d.toManagers(panel, `⚠️ ${ferry.pilotName}'s ferry ${ferryRoute(ferry)} is ticked on the **Ferry Flights** tab, but I left the pay blank because ${unpaid}. Please fill it in.`);
+    else if (!completed) await this.d.toManagers(panel, `⚠️ ${ferry.pilotName} flew the ferry ${ferryRoute(ferry)} (${ferryAircraftText(ferry)}) and the **Ferry Flights** tab has been filled in${pay === null ? '' : ` (pay ${money(pay)})`}, but it was cancelled or denied here before I could mark it flown. Please check it against what actually happened.`);
     return true;
   }
 }

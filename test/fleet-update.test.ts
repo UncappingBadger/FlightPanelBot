@@ -113,6 +113,19 @@ describe('the Fleet Update checks', () => {
     assert.match(messageText(onChannel()[0]!), /until ~27 Dec/);
   });
 
+  it('takes the old message down rather than leaving it behind, when it is still there but cannot be edited', async () => {
+    saveFleetSettings(h.store, h.panel.id, { channelId: MGMT, shown: new Set(['maintenance']) });
+    await update.run();
+    const first = onChannel()[0]!;
+    first.editable = false; // still on the channel, but not a message of the bot's own (say)
+
+    fleet = [plane({ underMaintenance: true, maintenanceUntil: Date.parse('2026-12-27T00:00:00Z') })];
+    await later();
+    assert.equal(d.client.channel(MGMT).live.length, 1, 'the un-editable one was taken down, not left alongside a new one');
+    assert.notEqual(onChannel()[0]!.id, first.id);
+    assert.match(messageText(onChannel()[0]!), /until ~27 Dec/);
+  });
+
   it('takes the message down, and posts nothing more, once the fleet is all clear', async () => {
     saveFleetSettings(h.store, h.panel.id, { channelId: MGMT, shown: new Set(['maintenance']) });
     await update.run();

@@ -42,11 +42,14 @@ async function submitForm(ctx: BotContext, interaction: ModalSubmitInteraction, 
   const panel = allowedPanel(ctx, interaction, panelId);
   const user = interaction.user;
   const field = (id: keyof FormValues) => interaction.fields.getTextInputValue(id).trim();
+  // What the account box showed when this form was opened (pilotForm.ts's pilotFormModal saves it then): not what the sheet holds now, which may
+  // have moved on while the form sat open.
+  const shownWhenOpened = readDraft(ctx, panel.id, user.id)?.shown;
   const draft: Draft = {
     fshub: field('fshub'),
     name: str(field('name'), 40) ?? '',
     account: cleanAccount(field('account')),
-    shown: savedPilotInfo(ctx.store, panel.id, user.id)?.account ?? '',
+    shown: shownWhenOpened ?? savedPilotInfo(ctx.store, panel.id, user.id)?.account ?? '',
     fshubName: null,
     at: ctx.now(),
   };

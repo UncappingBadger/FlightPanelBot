@@ -232,8 +232,9 @@ export async function savePilotInfo(ctx: BotContext, panel: Panel, user: RecordP
 
 /**
  * After a name or FsHub ID is changed some other way than the My details form (`name …`, `fshub …`, a manager's correction): put it on the Pilot
- * Info tab of every panel that has a row of this pilot's from before, and of `also` (the panel a conversation is about). Accounts are not
- * touched. What came of it is said only where something went wrong.
+ * Info tab of every panel that has a row of this pilot's from before, and of `also` (the panel a conversation is about), but never `except` (a
+ * panel whose own row the caller is writing itself, so this is not to write it a second time). Accounts are not touched. What came of it is
+ * said only where something went wrong.
  */
 export async function syncPilotInfo(ctx: BotContext, user: RecordPerson, also: number | null = null, formerNames: string[] = [], except: number | null = null): Promise<string[]> {
   const ids = new Set(

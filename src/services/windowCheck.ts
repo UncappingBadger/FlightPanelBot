@@ -74,7 +74,18 @@ export function rowMismatches(jobs: SourceJob[], flights: AeroFlight[], now: num
   const out: RowMismatch[] = [];
   // Then the rest, those whose number Aeroconomy lists that day first. A flown row takes its flight too, and is not reported.
   const rest = rows.filter((r) => !agreed.has(r));
-  rest.sort((a, b) => Number(!sameDay(a).some((f) => named(a, f))) - Number(!sameDay(b).some((f) => named(b, f))));
+  // `claimed` does not change until the loop below starts, so for the sort alone (unlike the loop, which must see what that
+  // loop itself has since claimed) each row's day is worked out only once, not twice for every comparison it takes part in.
+  const sortDay = new Map<Row, AeroFlight[]>();
+  const dayForSort = (r: Row): AeroFlight[] => {
+    let day = sortDay.get(r);
+    if (day === undefined) {
+      day = sameDay(r);
+      sortDay.set(r, day);
+    }
+    return day;
+  };
+  rest.sort((a, b) => Number(!dayForSort(a).some((f) => named(a, f))) - Number(!dayForSort(b).some((f) => named(b, f))));
   for (const r of rest) {
     const day = sameDay(r);
     const byNumber = day.filter((f) => named(r, f));

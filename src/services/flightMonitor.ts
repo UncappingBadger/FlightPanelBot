@@ -21,6 +21,12 @@ export const WAIT_FOR_FLIGHT_MS = 24 * 3_600_000;
 const AIRBORNE_FOR_MS = 20 * 3_600_000;
 /** A flight seen in the air that the feed then does not show this many looks in a row is taken as gone. */
 const MISSES_TO_END = 2;
+/**
+ * A flight never seen in the air must show a landed phase this many looks in a row before it is trusted. A pilot re-filing for their next leg while
+ * the one just flown is still taxiing in can make the feed show the new flight number with the old one's landed phase for a look or two; that phase
+ * only tells the truth about a flight this watch has actually seen fly (see the `onGround` branch below, which needs no such run because of that).
+ */
+const GROUND_SEEN_TO_LAND = 2;
 /** After landing the feed shows these phases for a while. */
 const LANDED_PHASES = new Set(['landed', 'taxiing_to_gate', 'arrived']);
 
@@ -76,7 +82,7 @@ export class FlightMonitors {
   private readonly now: () => number;
   private readonly log: Logger;
   private running = false;
-  private current: Promise<void> = Promise.resolve();
+  private current: Promise<boolean> = Promise.resolve(false);
 
   constructor(private readonly d: FlightMonitorsDeps) {
     this.now = d.now ?? appNow;
@@ -117,23 +123,27 @@ export class FlightMonitors {
     return parsed ? this.d.store.deleteFlightMonitors(discordId, parsed.flightNo) : 0;
   }
 
-  /** Look at every flight being watched: one request for each airline. Overlapping runs are skipped. */
-  run(): Promise<void> {
+  /** Look at every flight being watched: one request for each airline. Overlapping runs are skipped. Returns whether there was
+   *  at least one flight being watched, as opposed to nobody having an active `/monitor`. */
+  run(): Promise<boolean> {
     if (this.running) return this.current;
     this.running = true;
     this.current = (async () => {
       try {
         const byAirline = new Map<string, FlightMonitor[]>();
         for (const m of this.d.store.listFlightMonitors()) byAirline.set(m.airline, [...(byAirline.get(m.airline) ?? []), m]);
-        for (const [airline, group] of byAirline) {
+        const airlines = [...byAirline];
+        // Each airline's feed is its own request, independent of every other's (the live feed has no gap-enforcing queue, only a
+        // per-minute budget it checks itself), so they are all read together rather than one after another.
+        const results = await Promise.allSettled(airlines.map(([airline]) => this.d.feed.airlineFlights(airline)));
+        for (const [i, [airline, group]] of airlines.entries()) {
+          const r = results[i]!;
           let flights: AirlineFlight[] | null = null;
-          try {
-            flights = await this.d.feed.airlineFlights(airline);
-          } catch (e) {
-            this.log.debug(`Live feed (${airline}): ${e instanceof Error ? e.message : e}`);
-          }
+          if (r.status === 'rejected') this.log.debug(`Live feed (${airline}): ${r.reason instanceof Error ? r.reason.message : r.reason}`);
+          else flights = r.value;
           for (const m of group) await this.look(m, flights).catch((e) => this.log.warn('Watching a flight failed', e));
         }
+        return byAirline.size > 0;
       } finally {
         this.running = false;
       }
@@ -142,7 +152,7 @@ export class FlightMonitors {
   }
 
   idle(): Promise<void> {
-    return this.current;
+    return this.current.then(() => undefined);
   }
 
   /** What the feed shows of one watched flight (null: the feed could not be asked, which tells nothing), and what is to be said about it. */
@@ -154,7 +164,7 @@ export class FlightMonitors {
       const live = liveOf(f);
       const here = { ...m, dep: f.dep ?? m.dep, arr: f.arr ?? m.arr };
       if (live.airborne) {
-        const patch = { state: 'airborne' as const, lastSeenAt: now, misses: 0, dep: here.dep, arr: here.arr, ...(m.state === 'airborne' ? {} : { expiresAt: Math.max(m.expiresAt, now + AIRBORNE_FOR_MS) }) };
+        const patch = { state: 'airborne' as const, lastSeenAt: now, misses: 0, groundSeen: 0, dep: here.dep, arr: here.arr, ...(m.state === 'airborne' ? {} : { expiresAt: Math.max(m.expiresAt, now + AIRBORNE_FOR_MS) }) };
         if (!m.nearSent && live.etaMinutes !== null && live.etaMinutes >= 0 && live.etaMinutes <= NEAR_MINUTES) {
           // Only once it has been told: a message that could not be delivered is tried again at the next look.
           if (await this.d.send(m.discordId, nearText(here, live.etaMinutes))) this.d.store.updateFlightMonitor(m.id, { ...patch, nearSent: true });
@@ -162,12 +172,26 @@ export class FlightMonitors {
         } else this.d.store.updateFlightMonitor(m.id, patch);
         return;
       }
-      // On the ground: landed if the feed says so, or if it was in the air and is now on the ground. (Before departure it is neither: it is waited for.)
-      if (LANDED_PHASES.has(f.phase ?? '') || (m.state === 'airborne' && f.onGround === true)) {
+      // On the ground: landed for certain if it was in the air and is now on the ground, since that is this watch's own look at it happening.
+      // (Before departure it is neither: it is waited for.) Landed by the feed's phase alone, with no such confirmed moment of its own, only once
+      // that phase has shown up this many looks running (see `GROUND_SEEN_TO_LAND`).
+      if (m.state === 'airborne' && f.onGround === true) {
         if (await this.d.send(m.discordId, landedText(here))) this.d.store.deleteFlightMonitor(m.id);
+        else this.d.store.updateFlightMonitor(m.id, { groundSeen: 0 });
         return;
       }
-      this.d.store.updateFlightMonitor(m.id, { lastSeenAt: now, dep: here.dep, arr: here.arr });
+      if (LANDED_PHASES.has(f.phase ?? '')) {
+        const groundSeen = m.groundSeen + 1;
+        if (groundSeen >= GROUND_SEEN_TO_LAND) {
+          if (await this.d.send(m.discordId, landedText(here))) {
+            this.d.store.deleteFlightMonitor(m.id);
+            return;
+          }
+        }
+        this.d.store.updateFlightMonitor(m.id, { groundSeen, lastSeenAt: now, dep: here.dep, arr: here.arr });
+        return;
+      }
+      this.d.store.updateFlightMonitor(m.id, { groundSeen: 0, lastSeenAt: now, dep: here.dep, arr: here.arr });
       return;
     }
 

@@ -885,6 +885,17 @@ describe('asking management which aircraft a cancelled flight was for', () => {
     assert.equal(post().edits.length, 2);
   });
 
+  it('still records the answer when the first post of two hiccups but a later one changes, not only the other way around', async () => {
+    saveOpsSettings(h.store, h.panel.id, { mainChannelId: null, managersChannelId: MGR, places: { ...DEFAULT_PLACES, ferries: 'both' } });
+    await service().run();
+    const theirs = (): FakeMessage => d.client.channel(MGR).sent[0]!;
+    // The main report hiccups (not "message is gone"): the managers' one, tried after it in the list, must still be reached.
+    Object.assign(post(), { edit: async () => { throw new Error('Discord is not answering'); } });
+    const calls = await choose(questions()[0]!, '3');
+    assert.match(String(calls.edits[0].content), /The Operations Update now says so\.$/, 'the managers\' report changing is enough to record it');
+    assert.equal(theirs().edits.length, 1, 'the managers\' report was still reached after the main one hiccupped');
+  });
+
   it('asks nothing when the aircraft of cancelled flights are not shown', async () => {
     saveOpsSettings(h.store, h.panel.id, { mainChannelId: null, managersChannelId: null, places: { ...DEFAULT_PLACES, ferries: 'off' } });
     await service().run();

@@ -80,7 +80,7 @@ export class BankingService {
   private readonly now: () => number;
   private readonly log: Logger;
   private running = false;
-  private current: Promise<void> = Promise.resolve();
+  private current: Promise<boolean> = Promise.resolve(false);
 
   constructor(private readonly d: BankingDeps) {
     this.now = d.now ?? appNow;
@@ -255,25 +255,29 @@ export class BankingService {
 
   /* ------------------------------------------------------------------ the watching */
 
-  /** Look at every pilot whose accounts are due. Overlapping runs are skipped. */
-  run(): Promise<void> {
+  /** Look at every pilot whose accounts are due. Overlapping runs are skipped. Returns whether any pilot was actually due. */
+  run(): Promise<boolean> {
     if (this.running) return this.current;
     this.running = true;
     this.current = (async () => {
+      let did = false;
       try {
         this.d.store.purgeBankingSetups(this.now());
-        for (const link of this.d.store.listDueBankingLinks(this.now())) {
+        const due = this.d.store.listDueBankingLinks(this.now());
+        did = due.length > 0;
+        for (const link of due) {
           await this.poll(link).catch((e) => this.log.warn('Looking at a pilot\'s bank accounts failed', e));
         }
       } finally {
         this.running = false;
       }
+      return did;
     })();
     return this.current;
   }
 
   idle(): Promise<void> {
-    return this.current;
+    return this.current.then(() => undefined);
   }
 
   /** End a pilot's link because something outside their control ended it, and say so (the token is gone either way). */

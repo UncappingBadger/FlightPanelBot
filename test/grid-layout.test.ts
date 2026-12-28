@@ -467,6 +467,18 @@ describe('a grid panel in Discord', () => {
       h.store.updatePanel(pid(), { layout: 'cards' });
       await assert.rejects(press(`panel:fold:${pid()}:1`), (e: unknown) => e instanceof UserError && /drawn as cards/.test(e.message));
     });
+
+    it('forgets a fold of a message the panel no longer has, so it cannot land on an unrelated one if the count grows back', async () => {
+      await press(`panel:fold:${pid()}:1`); // folds the second (and last) message
+      assert.deepEqual([...d.panels.foldsOf(pid())], [1]);
+      sync(5); // shrinks to a single message: position 1 no longer exists
+      await d.panels.refresh(pid());
+      assert.equal(channel().live.length, 1);
+      assert.deepEqual([...d.panels.foldsOf(pid())], [], 'the stale fold of the gone second message was forgotten');
+      sync(20); // grows back to two messages
+      await d.panels.refresh(pid());
+      assert.equal(flightLabels(channel().live[1]!).length, 5, 'the new second message is not folded by the old one\'s stale position');
+    });
   });
 
   describe('pressing a flight', () => {

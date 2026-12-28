@@ -5,7 +5,7 @@ import { MIGRATIONS } from '../src/db/db.js';
 import { componentHandlers } from '../src/discord/commands/index.js';
 import { setupCommand } from '../src/discord/commands/setup.js';
 import { safetyStatus } from '../src/discord/safetyUi.js';
-import { payAmount } from '../src/services/payroll.js';
+import { buildPayLines, payAmount, type LedgerView } from '../src/services/payroll.js';
 import { pilotPay } from '../src/services/pilotPay.js';
 import { checkLimits, fineFor, IMPLAUSIBLE_FPM, limitsFor, lossForTier, normalizeAircraft, readLanding, safetyNotice, safetyPolicyOf, shareForTier, type SafetyLimits, type SafetyPolicy } from '../src/services/safetyPay.js';
 import { HOUR, T0, USER_A, makeHarness, type Harness } from './helpers.js';
@@ -853,6 +853,33 @@ describe('paying from the sheet when pay is linked to safety', () => {
   it('still has no pay to give for a cell with nothing in it', () => {
     assert.equal(payAmount({ payRaw: '', profit: 54489 }, null, true), null);
     assert.equal(payAmount({ payRaw: '$0', profit: 54489 }, null, true), null);
+  });
+
+  describe('making the list itself, where the airline links pay to safety', () => {
+    const none: LedgerView = { isTaken: () => false, hasUniqueId: () => false, failedIdFor: () => null, lastAccount: () => null };
+    const row = (sourceKey: string, payRaw: string): ReturnType<typeof flightOf> => flightOf(sourceKey, payRaw);
+    function flightOf(sourceKey: string, payRaw: string) {
+      return { row: 2, route: 'EGLL → EGKK', sourceKey, flightNumber: null, day: 0, pilot: 'Alex Smith', completed: true, profit: 54489, profitRaw: '', payRaw };
+    }
+    const build = (flights: ReturnType<typeof flightOf>[], wrotePay: ReadonlySet<string>) =>
+      buildPayLines({ flights, info: [], startDay: null, ledger: none, identities: { idsForName: () => [], namesForId: () => [], knowsId: () => true }, flightRef: () => null, safetyPayOn: true, wrotePay });
+
+    it("raises a manager's own mistyped amount to the minimum, even though the airline links pay to safety", () => {
+      const lines = build([row('a', '$1,500')], new Set()).lines;
+      assert.equal(lines[0]!.cents, 200_000, "nobody has shown this cell was cut for a landing, so it is still a typo to be raised");
+    });
+
+    it('pays a cell the bot itself filled as it stands, cut or not, once the airline links pay to safety', () => {
+      const lines = build([row('a', '$1,500')], new Set(['a'])).lines;
+      assert.equal(lines[0]!.cents, 150_000, 'the cell is trusted because the bot is the one that wrote it');
+    });
+
+    it('tells two flights of the same list apart: one the bot wrote, one a manager typed afterwards', () => {
+      const lines = build([row('a', '$1,500'), row('b', '$1,500')], new Set(['a'])).lines;
+      const cents = (key: string) => lines.find((l) => l.sourceKey === key)!.cents;
+      assert.equal(cents('a'), 150_000, 'the bot wrote this one');
+      assert.equal(cents('b'), 200_000, 'this one was never written by the bot, so it is still raised');
+    });
   });
 });
 

@@ -297,6 +297,19 @@ describe('My details', () => {
     assert.match(calls.edits[0].content, new RegExp(`Pay account: \`${OTHER_ACCOUNT}\` \\(the tab already had this`));
   });
 
+  it('keeps an account a manager puts in the sheet while the form sits open, even though the form still shows the old one', async () => {
+    await fill(alice);
+    await confirm(alice);
+    // The form is opened (and so shows ACCOUNT, what the sheet held at that moment)...
+    await press(alice, `panel:details:${pid}`);
+    // ...then, before it is sent back, a manager changes the sheet directly.
+    sheet.info[2]![2] = OTHER_ACCOUNT;
+    // The pilot submits the form exactly as it was shown to them: still ACCOUNT, since they never touched that box.
+    const calls = await fill(alice);
+    assert.equal(sheet.info[2]![2], OTHER_ACCOUNT, "the manager's change is not reverted by a form that only looked unchanged to the pilot");
+    assert.match(calls.edits[0].content, new RegExp(`Pay account: \`${OTHER_ACCOUNT}\` \\(the tab already had this`));
+  });
+
   it('flags a row it matched by name alone to the people who pay', async () => {
     sheet.info.push(['Alex Smith', '', '']);
     await fill(alice);

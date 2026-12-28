@@ -129,13 +129,14 @@ export class ServiceWatch {
     this.now = d.now ?? appNow;
   }
 
-  /** Once an hour (in the hourly slot): look at every airline somebody is set up to be told about. */
-  async run(): Promise<void> {
-    if (!this.d.fleet || this.running) return;
+  /** Once an hour (in the hourly slot): look at every airline somebody is set up to be told about. Returns whether this pass was
+   *  actually the hourly one, as opposed to finding it not due yet. */
+  async run(): Promise<boolean> {
+    if (!this.d.fleet || this.running) return false;
     const now = this.now();
     const raw = this.store.getKv(LAST_RUN);
     const last = raw === null ? null : Number(raw);
-    if (!this.d.slot.due(last !== null && Number.isFinite(last) ? last : null, now)) return;
+    if (!this.d.slot.due(last !== null && Number.isFinite(last) ? last : null, now)) return false;
     this.running = true;
     // Written first: Aeroconomy being down is tried again in the next hour, not every minute.
     this.store.setKv(LAST_RUN, String(now));
@@ -151,6 +152,7 @@ export class ServiceWatch {
     } finally {
       this.running = false;
     }
+    return true;
   }
 
   private async lookAt(panel: Panel, fleet: NonNullable<ServiceWatchDeps['fleet']>): Promise<void> {

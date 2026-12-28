@@ -172,6 +172,11 @@ export class AirlineSettings {
     ] as const) {
       if (v !== undefined && !isPercent(v)) throw new SettingsError(`${label} must be a whole number of per cent, from 0 to 100.`);
     }
+    // Tier 2 is the harder landing, so it must never be paid a bigger share of the profit than Tier 1 (the airline is free to set how much of
+    // the minimum each tier loses: that side is its own policy choice, with no ordering of itself to keep).
+    const shareTier1 = patch.shareTier1 ?? panel.safetyShareTier1;
+    const shareTier2 = patch.shareTier2 ?? panel.safetyShareTier2;
+    if (shareTier2 > shareTier1) throw new SettingsError(`The Tier 2 share (${shareTier2}%) can't be more than the Tier 1 share (${shareTier1}%): Tier 2 is the harder landing, so it keeps no more of the profit.`);
     if (patch.payMinimum !== undefined && !(typeof patch.payMinimum === 'number' && Number.isInteger(patch.payMinimum) && patch.payMinimum >= 0 && patch.payMinimum <= PAY_MINIMUM_MOST)) {
       throw new SettingsError(`The minimum pay must be a whole number of dollars, from 0 to ${PAY_MINIMUM_MOST.toLocaleString('en-US')}.`);
     }

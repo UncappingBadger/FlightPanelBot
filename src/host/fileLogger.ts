@@ -27,6 +27,11 @@ export function createFileLogger(opts: FileLoggerOptions): FileLogger {
   const keep = opts.keep ?? 3;
   const recent: string[] = [];
   const recentMax = opts.recent ?? 500;
+  try {
+    mkdirSync(dirname(opts.file), { recursive: true });
+  } catch {
+    // A log that can't be written must not take the bot down with it: sink() below still keeps every line in memory for `tail`.
+  }
   let size = existsSync(opts.file) ? statSync(opts.file).size : 0;
 
   const roll = () => {
@@ -43,7 +48,6 @@ export function createFileLogger(opts: FileLoggerOptions): FileLogger {
     recent.push(line);
     if (recent.length > recentMax) recent.shift();
     try {
-      mkdirSync(dirname(opts.file), { recursive: true });
       if (size >= maxBytes) roll();
       const text = `${line}\n`;
       appendFileSync(opts.file, text, 'utf8');

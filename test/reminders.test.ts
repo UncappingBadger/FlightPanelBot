@@ -697,6 +697,12 @@ describe('/setup reminders', () => {
     assert.doesNotMatch(text(fine), /⚠️/);
   });
 
+  it('still warns when the role cannot be checked just now, rather than assuming it is mentionable', async () => {
+    const broken = { ...guildFake({ canPing: false }), roles: { fetch: async () => { throw new Error('Discord is not answering'); } } };
+    const calls = await run('reminders', { options: { role: { id: ROLE } } }, broken as unknown as ReturnType<typeof guildFake>);
+    assert.match(text(calls), /isn't mentionable/);
+  });
+
   it('shows the setting in /setup panels', async () => {
     assert.match(text(await run('panels')), /pilot reminders: @here/);
     await run('reminders', { options: { mode: 'off' } });

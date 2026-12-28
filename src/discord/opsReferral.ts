@@ -88,6 +88,7 @@ async function editPosts(client: Client, record: PostRecord): Promise<'ok' | 'go
   // A record from an older version is of its one post, which showed everything.
   const posts = record.posts ?? [{ channelId: record.channelId, messageId: record.messageId, view: 'main' as const, parts: OPS_SECTIONS.map((s) => s.id) }];
   let changed = false;
+  let hiccup = false;
   for (const p of posts) {
     try {
       const channel = (await client.channels.fetch(p.channelId)) as { messages?: { fetch(id: string): Promise<{ edit(m: unknown): Promise<unknown> }> } } | null;
@@ -96,10 +97,12 @@ async function editPosts(client: Client, record: PostRecord): Promise<'ok' | 'go
       await post.edit({ embeds: [embedOf(composeOperationsUpdate(record.report, new Set(p.parts), p.view))], allowedMentions: noPings });
       changed = true;
     } catch (e) {
-      if (!changed && !isUnknownMessage(e) && discordErrorCode(e) !== 10003) return 'failed';
+      // Kept, not returned at once: a hiccup on one post (a managers' copy, say) must not stop the rest of the list being tried too.
+      if (!isUnknownMessage(e) && discordErrorCode(e) !== 10003) hiccup = true;
     }
   }
-  return changed ? 'ok' : 'gone';
+  if (changed) return 'ok';
+  return hiccup ? 'failed' : 'gone';
 }
 
 /** Posts with an answer being recorded: one at a time, so two answers given at the same moment do not undo each other. */

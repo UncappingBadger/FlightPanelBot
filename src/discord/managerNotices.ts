@@ -54,31 +54,36 @@ export class ManagerNoticeCleanup {
 
   /** Delete every notice whose day is up, including those that came due while the bot was off. Returns how many were taken down. */
   async run(): Promise<number> {
-    let removed = 0;
-    for (const { key, value } of this.store.listKvStartingWith(PREFIX)) {
+    const now = this.now();
+    // (Not `since`: a PC clock that was put back must not take a notice down early.)
+    const due = this.store.listKvStartingWith(PREFIX).flatMap(({ key, value }) => {
       const notice = parseNotice(value);
       if (!notice) {
         this.store.deleteKv(key);
-        continue;
+        return [];
       }
-      const now = this.now();
-      // (Not `since`: a PC clock that was put back must not take a notice down early.)
-      if (now - notice.postedAt < NOTICE_KEPT_MS) continue;
-      if (notice.ferryId !== undefined && this.store.getFerry(notice.ferryId)?.status === 'pending') continue;
-      try {
-        await this.remove(notice.channelId, key.slice(PREFIX.length));
+      if (now - notice.postedAt < NOTICE_KEPT_MS) return [];
+      if (notice.ferryId !== undefined && this.store.getFerry(notice.ferryId)?.status === 'pending') return [];
+      return [{ key, notice }];
+    });
+    // Each notice's channel and message is its own, independent of every other's, so they are all taken down together.
+    const results = await Promise.allSettled(due.map((d) => this.remove(d.notice.channelId, d.key.slice(PREFIX.length))));
+    let removed = 0;
+    due.forEach(({ key, notice }, i) => {
+      const r = results[i]!;
+      if (r.status === 'fulfilled') {
         this.store.deleteKv(key);
         removed++;
-      } catch (e) {
-        if (notice.failedAt === undefined) {
-          this.log.warn(`Could not delete a day-old notice in channel ${notice.channelId}; I will keep trying`, e);
-          this.store.setKv(key, JSON.stringify({ ...notice, failedAt: now }));
-        } else if (now - notice.failedAt >= NOTICE_GIVE_UP_MS) {
-          this.log.warn(`Gave up deleting a notice in channel ${notice.channelId}: delete it by hand`, e);
-          this.store.deleteKv(key);
-        }
+        return;
       }
-    }
+      if (notice.failedAt === undefined) {
+        this.log.warn(`Could not delete a day-old notice in channel ${notice.channelId}; I will keep trying`, r.reason);
+        this.store.setKv(key, JSON.stringify({ ...notice, failedAt: now }));
+      } else if (now - notice.failedAt >= NOTICE_GIVE_UP_MS) {
+        this.log.warn(`Gave up deleting a notice in channel ${notice.channelId}: delete it by hand`, r.reason);
+        this.store.deleteKv(key);
+      }
+    });
     return removed;
   }
 

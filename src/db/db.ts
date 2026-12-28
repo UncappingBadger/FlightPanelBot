@@ -944,6 +944,12 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE jobs ADD COLUMN tail_number TEXT;
   `,
+  // v56: how many looks in a row a watched flight (services/flightMonitor.ts) has shown a landed phase without ever having been seen in the air first.
+  // A flight number FsHub's live feed has only just started showing can be the tail end of a different flight that gave the same number up moments
+  // before (a pilot re-filing for their next leg while the last one is still taxiing in): one such look is not trusted alone.
+  `
+  ALTER TABLE flight_monitors ADD COLUMN ground_seen INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 export function openDatabase(path: string): DatabaseSync {

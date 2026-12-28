@@ -871,8 +871,10 @@ export const setupCommand: Command = {
           const me = interaction.guild?.members.me ?? (await interaction.guild?.members.fetchMe().catch(() => null));
           const canPing = Boolean(me && channel?.permissionsFor(me)?.has(PermissionFlagsBits.MentionEveryone));
           const pinged = target.allowed.roles?.[0];
-          const pingedRole = pinged ? await interaction.guild?.roles?.fetch(pinged).catch(() => null) : null;
-          const mentionable = pingedRole ? pingedRole.mentionable : true;
+          // undefined (not fetched at all, or the fetch failed) is told apart from null (no role is pinged, so there is nothing to warn about):
+          // a role that could not be checked just now must not be waved through as mentionable.
+          const pingedRole = pinged ? await interaction.guild?.roles?.fetch(pinged).catch(() => undefined) : null;
+          const mentionable = pingedRole === null ? true : (pingedRole?.mentionable ?? false);
           if (!canPing && target.text === '@here') {
             warning = `⚠️ I don't have the **Mention Everyone** permission in <#${current.channelId}>, so an @here would appear without notifying anyone. Grant it, or pick a role.`;
           } else if (!canPing && !mentionable) {

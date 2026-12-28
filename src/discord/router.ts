@@ -38,6 +38,9 @@ export function registerInteractionRouter(client: Client, ctx: BotContext): void
       if (interaction.isChatInputCommand()) {
         const command = byName.get(interaction.commandName);
         if (command) await command.execute(ctx, interaction);
+        // A command no part of this version owns (Discord's guild cache still showing one an older version registered): say so, rather than leaving
+        // Discord to show "The application did not respond".
+        else await interaction.reply({ content: 'That command is out of date. Nothing was done.', flags: MessageFlags.Ephemeral, allowedMentions: noPings });
       } else if (interaction.isAutocomplete()) {
         const command = byName.get(interaction.commandName);
         if (command?.autocomplete) await command.autocomplete(ctx, interaction);

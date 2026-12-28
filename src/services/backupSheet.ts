@@ -38,6 +38,8 @@ const MAX_PER_PASS = 40;
 const KV_LAST = 'backup.sheetcheck';
 
 export interface BackupCheckResult {
+  /** Whether the hourly pass actually ran, as opposed to finding it not due yet. */
+  ran: boolean;
   /** Backups looked at, and what became of them. */
   checked: number;
   written: number;
@@ -93,12 +95,13 @@ export class BackupSheetCheck {
 
   /** The hourly pass: does nothing until an hour has passed since the last one. */
   async run(force = false): Promise<BackupCheckResult> {
-    const out: BackupCheckResult = { checked: 0, written: 0, left: 0, waiting: 0, noColumn: 0, idsWritten: 0 };
+    const out: BackupCheckResult = { ran: false, checked: 0, written: 0, left: 0, waiting: 0, noColumn: 0, idsWritten: 0 };
     const writeback = this.d.writeback;
     if (!writeback) return out;
     const now = this.now();
     const last = Number(this.d.store.getKv(KV_LAST));
     if (!force && Number.isFinite(last) && last > 0 && since(last, now) < BACKUP_CHECK_EVERY_MS) return out;
+    out.ran = true;
 
     let budget = MAX_PER_PASS;
     for (const panel of this.d.store.listAllPanels()) {

@@ -44,8 +44,10 @@ export interface PayAmount {
  * A cell that already holds more than the rule is paid as it stands. Null when the cell holds no amount (or $0, which is how an unfinished
  * row is kept): no pay is due yet.
  *
- * Where the airline links pay to landing safety (`trustCell`), the cell is the pay as it stands, whatever it holds: a flight that landed hard has
- * had its pay cut when the cell was filled, and raising it to the usual minimum or distance rule would undo the fine.
+ * Where the airline links pay to landing safety and this flight's cell is one the bot itself filled in (`trustCell`: see `BuildInput.wrotePay`),
+ * the cell is the pay as it stands, whatever it holds: a flight that landed hard has had its pay cut when the cell was filled, and raising it to
+ * the usual minimum or distance rule would undo the fine. A cell nobody has shown was filled that way is still raised like any other: it is a
+ * manager's own figure, not run through the fine, and a mistyped one is not mistaken for a fine that cut it on purpose.
  */
 export function payAmount(f: Pick<SheetFlight, 'payRaw' | 'profit'>, nm: number | null, trustCell = false, minimum = PAY_MINIMUM): PayAmount | null {
   const dollars = parseMoney(f.payRaw);
@@ -366,8 +368,14 @@ export interface BuildInput {
   flightRef(row: SheetFlight): string | null;
   /** The distance FsHub recorded for flights, in nautical miles, by the flight's key in the sheet: what a flight that lost money is paid by. */
   distances?: ReadonlyMap<string, number>;
-  /** The airline links pay to landing safety, so the Pilot Pay cell is paid as it stands (see `payAmount`). */
-  trustCell?: boolean;
+  /**
+   * The airline links pay to landing safety. Only a flight whose Pilot Pay cell the bot itself wrote (`wrotePay`) is paid as it stands then (see
+   * `payAmount`): that cell already has the minimum or the distance rule built in where no landing fined it, so there is nothing to raise. A
+   * flight nobody has filled in that way is a manager's own figure, typed or pasted, and is still raised to the minimum like any other.
+   */
+  safetyPayOn?: boolean;
+  /** The sheet keys of flights whose Pilot Pay cell the bot itself has written (see `safetyPayOn`). */
+  wrotePay?: ReadonlySet<string>;
   /** The least the airline pays its pilot, in whole dollars (2,000 when not said). */
   minimum?: number;
 }
@@ -408,7 +416,8 @@ export function buildPayLines(input: BuildInput): { lines: PayLine[]; waiting: n
   for (const f of input.flights) {
     if (!f.completed || f.pilot.trim() === '' || (input.startDay !== null && f.day < input.startDay)) continue;
     if (f.pilotPaid === true || ledger.isTaken(f.sourceKey, f.pilot)) continue;
-    const pay = payAmount(f, input.distances?.get(f.sourceKey) ?? null, input.trustCell === true, input.minimum);
+    const trustCell = input.safetyPayOn === true && (input.wrotePay?.has(f.sourceKey) ?? false);
+    const pay = payAmount(f, input.distances?.get(f.sourceKey) ?? null, trustCell, input.minimum);
     if (pay === null) {
       waiting++;
       continue;

@@ -111,7 +111,11 @@ function knownValues(ctx: BotContext, panel: Panel, interaction: Presser): FormV
 
 /** The form filled in. Nothing is looked up: a form has to answer a press at once. */
 export function pilotFormModal(ctx: BotContext, panel: Panel, interaction: Presser, origin: FormOrigin): ModalBuilder {
-  return formModal(panel.id, origin, knownValues(ctx, panel, interaction));
+  const values = knownValues(ctx, panel, interaction);
+  // What the account box shows is captured now, at the moment the form opens, so that submitting it back unchanged can be told apart from an
+  // explicit change even if the sheet's own account changes while the form sits open (see Draft.shown).
+  saveDraft(ctx, panel.id, interaction.user.id, { ...values, shown: savedPilotInfo(ctx.store, panel.id, interaction.user.id)?.account ?? '', fshubName: null, at: ctx.now() });
+  return formModal(panel.id, origin, values);
 }
 
 /**

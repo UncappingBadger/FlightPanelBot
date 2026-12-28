@@ -226,6 +226,16 @@ describe('a flight number that is flown on more than one day', () => {
       assert.match(alice.lastText, /^That's a few days I couldn't use, so I've closed this\. Press \*\*Reserve\*\* on the panel to start again\.$/);
       assert.equal(session(alice), null);
     });
+
+    it('says plainly that nothing is left to book, rather than reading the date as a new ID, when the other days are gone by the time it is answered', async () => {
+      await say(alice, 'SKY216');
+      // Two of the three days are taken off the sheet before the question is answered, leaving only one real choice (which
+      // datedChoices does not surface on its own, since a bare number with just one flight left is not an ambiguous one any more).
+      h.jobs.sync(pid, [THREE_DAYS()[0]!, THREE_DAYS()[3]!]);
+      await say(alice, '20 Nov');
+      assert.match(alice.lastText, /^\*\*SKY216\*\* isn't flown on a day that can still be booked\. Press \*\*Reserve\*\* on the panel to start again\.$/);
+      assert.deepEqual(holder('SKY216-11NOV'), [null], 'read as a date, not as an attempt to book SKY216-11NOV');
+    });
   });
 
   describe('days the panel does not list yet', () => {

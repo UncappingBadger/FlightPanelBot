@@ -191,12 +191,17 @@ export class EventSubClient {
     if (this.stopping) return;
     if (socket === this.pending) {
       this.pending = null;
+      // Nothing else is connecting any more: without this, a pending move that fails before its welcome arrives would leave the
+      // chat silently unread, with no retry ever scheduled.
+      if (this.active === null) this.scheduleRetry('the connection Twitch asked to move to closed');
       return;
     }
     if (socket !== this.active) return;
     this.log.debug(`The Twitch chat connection closed (${code ?? 'no code'})`);
     this.active = null;
-    this.scheduleRetry('the connection closed');
+    // A move Twitch asked for is already under way: let it finish (or fail on its own, handled above) rather than racing it with
+    // a second, independent reconnection that would end up subscribing twice.
+    if (this.pending === null) this.scheduleRetry('the connection closed');
   }
 
   private scheduleRetry(why: string): void {

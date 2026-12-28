@@ -150,8 +150,10 @@ export class FlightEtas {
     return [...(this.shown.get(panelId)?.values() ?? [])].map((e) => e.eta).sort((a, b) => a.liveEtaAt - b.liveEtaAt || a.code.localeCompare(b.code));
   }
 
-  /** One pass: ask the feed for each airline that is due, and match what it says to the panels' flights. */
-  async run(): Promise<void> {
+  /** One pass: ask the feed for each airline that is due, and match what it says to the panels' flights. Returns whether at least one
+   *  airline's feed was actually read this pass, as opposed to every one still being within its poll cooldown. */
+  async run(): Promise<boolean> {
+    let did = false;
     const now = this.now();
     const byAirline = new Map<string, Panel[]>();
     const active = new Set<number>();
@@ -168,23 +170,30 @@ export class FlightEtas {
       this.d.panels.schedule(panelId);
     }
 
-    for (const [abbr, panels] of byAirline) {
+    const due = [...byAirline].filter(([abbr]) => {
       const seen = this.lastRead.get(abbr);
-      if (seen && since(seen.at, now) < POLL_MS) continue;
-      let flights: AirlineFlight[];
-      try {
-        flights = await this.d.feed.airlineFlights(abbr);
-      } catch (e) {
+      return !seen || since(seen.at, now) >= POLL_MS;
+    });
+    if (due.length > 0) did = true;
+    // Each airline's feed is its own request, independent of every other's (the live feed has no gap-enforcing queue, only a
+    // per-minute budget it checks itself), so every one that is due is read together rather than one after another.
+    const results = await Promise.allSettled(due.map(([abbr]) => this.d.feed.airlineFlights(abbr)));
+    due.forEach(([abbr, panels], i) => {
+      const seen = this.lastRead.get(abbr);
+      const r = results[i]!;
+      if (r.status === 'rejected') {
+        const e = r.reason;
         this.log.debug(`Live feed (${abbr}): ${e instanceof Error ? e.message : e}`);
         this.lastRead.set(abbr, { at: now, ok: false, goodAt: seen?.goodAt ?? null });
         // What was read goes stale by itself: after a while without a good read the panels stop showing it.
         if (seen?.goodAt == null || now - seen.goodAt > STALE_MS) for (const p of panels) this.clear(p.id);
-        continue;
+        return;
       }
       this.lastRead.set(abbr, { at: now, ok: true, goodAt: now });
-      const own = flights.filter((f) => isOwnFlight(f, abbr));
+      const own = r.value.filter((f) => isOwnFlight(f, abbr));
       for (const panel of panels) this.apply(panel, own, now);
-    }
+    });
+    return did;
   }
 
   private clear(panelId: number): void {

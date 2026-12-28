@@ -147,7 +147,7 @@ async function fetchAndTranslate(ctx: BotContext, user: Person, arg: string): Pr
     const found = got.get(code) ?? null;
     if (found instanceof MetarError) {
       await say(user, found.message);
-      return;
+      continue;
     }
     const report = found;
     if (report === null) {

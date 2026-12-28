@@ -8,6 +8,7 @@ import { silentLogger, type Logger } from '../util/log.js';
 import type { BotContext, ComponentHandler } from './context.js';
 import { isMissingAccess, isUnknownMessage, UserError } from './errors.js';
 import { metarEmbed } from './metarUi.js';
+import { lookUpMessages } from './panel.js';
 import { noPings } from './ui.js';
 import { metarBlocks, renderWeather, searchModal, WEATHER_FOOTER, type GridAirport } from './weatherUi.js';
 import { appNow, since } from '../util/clock.js';
@@ -48,7 +49,7 @@ export class WeatherBoardService {
   private readonly shown = new Map<string, string>();
   /** The last report read for each airport, however old, for pressing an airport while VATSIM cannot be reached. */
   private readonly latest = new Map<string, { line: string; at: number }>();
-  private current: Promise<void> = Promise.resolve();
+  private current: Promise<boolean> = Promise.resolve(false);
 
   constructor(
     private readonly store: Store,
@@ -142,18 +143,12 @@ export class WeatherBoardService {
         return 'no-access';
       }
       // Only a message that is gone counts as gone: one the bot may not look at just now, taken for deleted, would be posted a second time.
-      const lookup = (id: string) =>
-        'messages' in channel
-          ? channel.messages.fetch({ message: id, force: true }).catch((e: unknown) => {
-              if (isUnknownMessage(e)) return null;
-              throw e;
-            })
-          : Promise.resolve(null);
+      // One batched request for the channel's recent messages usually answers for all of them, rather than one request each.
+      const lookup = (ids: string[]) => ('messages' in channel ? lookUpMessages(channel.messages, ids, true) : Promise.resolve(ids.map(() => null)));
       let result: WeatherRefreshResult = 'posted';
 
       if ('messages' in channel && board.messageIds.length === payloads.length) {
-        const existing = [];
-        for (const id of board.messageIds) existing.push(await lookup(id));
+        const existing = await lookup(board.messageIds);
         if (existing.every((m) => m && m.editable)) {
           try {
             for (let i = 0; i < payloads.length; i++) {
@@ -169,8 +164,9 @@ export class WeatherBoardService {
         }
       }
       if (result !== 'updated') {
-        for (const id of board.messageIds) {
-          const m = await lookup(id);
+        const toDelete = await lookup(board.messageIds);
+        for (const [i, id] of board.messageIds.entries()) {
+          const m = toDelete[i];
           if (m && m.deletable) await m.delete().catch(() => undefined);
           this.shown.delete(id);
         }
@@ -200,27 +196,28 @@ export class WeatherBoardService {
     }
   }
 
-  /** Redraw every board that is due. Overlapping runs are skipped. */
-  run(): Promise<void> {
+  /** Redraw every board that is due. Overlapping runs are skipped. Returns whether any board was actually due. */
+  run(): Promise<boolean> {
     if (this.running) return this.current;
     this.running = true;
     this.current = (async () => {
+      let did = false;
       try {
-        for (const board of this.store.listWeatherBoards()) {
-          const last = board.lastAttemptAt;
-          if (last !== null && since(last, this.now()) < WEATHER_REFRESH_MS) continue;
-          await this.refresh(board.guildId).catch((e) => this.log.warn('Weather board refresh failed', e));
-        }
+        const due = this.store.listWeatherBoards().filter((board) => board.lastAttemptAt === null || since(board.lastAttemptAt, this.now()) >= WEATHER_REFRESH_MS);
+        did = due.length > 0;
+        // One server's board is independent of every other's, so all that are due are redrawn together rather than one after another.
+        await Promise.all(due.map((board) => this.refresh(board.guildId).catch((e) => this.log.warn('Weather board refresh failed', e))));
       } finally {
         this.running = false;
       }
+      return did;
     })();
     return this.current;
   }
 
   /** Resolves once the redraw that is under way (if any) has finished. */
   idle(): Promise<void> {
-    return this.current;
+    return this.current.then(() => undefined);
   }
 
   /** Delete the board's messages (best effort). The caller removes the record. */
@@ -228,8 +225,9 @@ export class WeatherBoardService {
     if (!this.client) return;
     const channel = await this.client.channels.fetch(board.channelId).catch(() => null);
     if (!channel || !('messages' in channel)) return;
-    for (const id of board.messageIds) {
-      const m = await channel.messages.fetch({ message: id, force: true }).catch(() => null);
+    const found = await lookUpMessages(channel.messages, board.messageIds);
+    for (const [i, id] of board.messageIds.entries()) {
+      const m = found[i];
       if (m && m.deletable) await m.delete().catch(() => undefined);
       this.shown.delete(id);
     }

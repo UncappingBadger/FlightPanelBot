@@ -63,23 +63,26 @@ export const ackHandler: ComponentHandler = {
     const { message, user } = interaction;
     if (taken.has(message.id)) return;
     taken.add(message.id);
+    // Taken out again however this ends, so a notice dealt with (or one still open for a retry) never lingers in memory forever.
     try {
-      const what = await inWords(interaction.client, message.content, interaction.guild?.ownerId ?? null);
-      const shown = (interaction.member as { displayName?: string } | null)?.displayName ?? user.globalName ?? user.username;
-      ctx.ackLog?.add({ at: ctx.now(), by: `${shown} (@${user.username}, ${user.id})`, airline: panel?.airlineName ?? 'a panel since removed', postedAt: message.createdTimestamp ?? null, what });
-    } catch (e) {
+      try {
+        const what = await inWords(interaction.client, message.content, interaction.guild?.ownerId ?? null);
+        const shown = (interaction.member as { displayName?: string } | null)?.displayName ?? user.globalName ?? user.username;
+        ctx.ackLog?.add({ at: ctx.now(), by: `${shown} (@${user.username}, ${user.id})`, airline: panel?.airlineName ?? 'a panel since removed', postedAt: message.createdTimestamp ?? null, what });
+      } catch (e) {
+        ctx.log.warn('Could not write to the acknowledgement log, so the notice stays', e);
+        await interaction.followUp({ content: "⚠️ I couldn't write that down, so the message stays. Press **Acknowledge** again in a moment.", flags: MessageFlags.Ephemeral, allowedMentions: noPings });
+        return;
+      }
+      ctx.log.info(`A notice of ${panel?.airlineName ?? 'a removed panel'} was acknowledged by @${user.username} (${user.id}); the acknowledgements log has what it said`);
+      try {
+        await interaction.deleteReply();
+      } catch (e) {
+        if (isUnknownMessage(e)) return;
+        throw e;
+      }
+    } finally {
       taken.delete(message.id);
-      ctx.log.warn('Could not write to the acknowledgement log, so the notice stays', e);
-      await interaction.followUp({ content: "⚠️ I couldn't write that down, so the message stays. Press **Acknowledge** again in a moment.", flags: MessageFlags.Ephemeral, allowedMentions: noPings });
-      return;
-    }
-    ctx.log.info(`A notice of ${panel?.airlineName ?? 'a removed panel'} was acknowledged by @${user.username} (${user.id}); the acknowledgements log has what it said`);
-    try {
-      await interaction.deleteReply();
-    } catch (e) {
-      if (isUnknownMessage(e)) return;
-      taken.delete(message.id);
-      throw e;
     }
   },
 };

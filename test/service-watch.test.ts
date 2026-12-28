@@ -54,6 +54,15 @@ describe("reading an aircraft's service figures from Aeroconomy", () => {
     }
   });
 
+  it('leaves out a maintenance lift time that is implausibly far off, rather than let it stall watching this airline until then', async () => {
+    const soon = new Date(Date.now() + 5 * 24 * 3_600_000).toISOString();
+    const farOff = new Date(Date.now() + 365 * 24 * 3_600_000).toISOString();
+    const [a, b] = await clientFor({ data: [entry('00000151', { maintenance: farOff }), entry('00000152', { maintenance: soon })] }).ownedAircraft(BUSINESS);
+    assert.equal(a!.maintenanceUntil, undefined);
+    assert.equal(a!.underMaintenance, true);
+    assert.equal(b!.maintenanceUntil, Date.parse(soon));
+  });
+
   it('notes who an aircraft is leased out to', async () => {
     const list = await clientFor({
       data: [entry('00000151'), entry('00000152', { lessee: { type: 'airline', fshub_airline_id: 9999, code: 'OTH', name: 'Other Air' } }), entry('00000153', { lessee: { type: 'business', business_id: 5 } }), entry('00000154', { lessee: 'nobody' })],

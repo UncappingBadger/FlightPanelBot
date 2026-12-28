@@ -1504,6 +1504,14 @@ describe('/payroll and its buttons', () => {
       h.clock.advance(61 * 60_000);
       assert.match((await press(idStarting(second.components, 'payroll:am'))).text, /expired, was replaced/, 'a list shown only in the reply waits an hour');
     });
+
+    it('a button Discord has for a way the bot no longer knows is answered, not left to fail silently', async () => {
+      configure();
+      const r = await list();
+      const stale = idStarting(r.components, 'payroll:pay').replace(/^payroll:pay/, 'payroll:zzz');
+      const pressed = await press(stale);
+      assert.match(pressed.text, /out of date/);
+    });
   });
 
   describe('Pay', () => {

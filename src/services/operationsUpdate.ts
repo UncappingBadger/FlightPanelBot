@@ -457,12 +457,14 @@ export class OperationsUpdate {
   /**
    * Start a pass without waiting for it, unless one is under way. The scheduler uses this: a pass that has an update to make reads the airline's logbooks from
    * Aeroconomy, which can take minutes (a request every two and a half seconds), and the scheduler's lane has live tracking and the warnings behind it.
+   * Returns whether a new pass was actually started, as opposed to finding one already under way.
    */
-  kick(): void {
-    if (this.stopped || this.working) return;
+  kick(): boolean {
+    if (this.stopped || this.working) return false;
     this.working = this.run().finally(() => {
       this.working = null;
     });
+    return true;
   }
 
   /** Start nothing more: a pass under way ends at its next step (an update already posted is still written down). */
@@ -738,8 +740,9 @@ export class OperationsUpdate {
       }
     }
 
-    // The bot's own count, when the logbooks could not be read: the flights completed in the period.
-    const completed = landed ?? jobs.filter((j) => j.completedAt !== null && cancelRecord(this.store, panel.id, j.id) === null && j.completedAt > start && j.completedAt <= end + GRACE_MS).length;
+    // The bot's own count, when the logbooks could not be read: the flights completed in the period. `end`, not `end + GRACE_MS`, so that
+    // this never counts a flight twice: tomorrow's period starts at today's own `end`, not at `end + GRACE_MS`.
+    const completed = landed ?? jobs.filter((j) => j.completedAt !== null && cancelRecord(this.store, panel.id, j.id) === null && j.completedAt > start && j.completedAt <= end).length;
 
     const cancelledJobs = jobs
       .flatMap((j) => {

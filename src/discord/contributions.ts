@@ -109,20 +109,22 @@ export async function showContributions(ctx: BotContext, message: Message, reply
   }
   busy.add(user.id);
   try {
-    const panels: Panel[] = [];
-    for (const p of ctx.store.listAllPanels().filter((x) => x.sheetId).sort((a, b) => a.airlineName.localeCompare(b.airlineName))) {
-      if (panels.length < MAX_PANELS && (await inGuild(message, p.guildId))) panels.push(p);
-    }
+    // Whether the pilot is in each airline's server is its own round-trip to Discord, independent of every other airline's, so
+    // every sheet-linked panel bot-wide is checked together rather than one at a time until MAX_PANELS is reached.
+    const sorted = ctx.store.listAllPanels().filter((x) => x.sheetId).sort((a, b) => a.airlineName.localeCompare(b.airlineName));
+    const belongs = await Promise.all(sorted.map((p) => inGuild(message, p.guildId)));
+    const panels = sorted.filter((_, i) => belongs[i]).slice(0, MAX_PANELS);
     if (panels.length === 0) {
       await reply("I work this out from an airline's Google Sheet, and I don't know of one linked to a server you're in. Ask your airline's managers whether its sheet is linked (the **Google Sheet** tab of the bot's settings page).");
       return;
     }
 
     const names = sheetNamesFor(ctx.store, user);
+    // Each airline's sheet is its own download and parse, independent of every other airline's, so all of them are read together.
+    const results = await Promise.all(panels.map((p) => forPanel(ctx, p, names)));
     const answers: string[] = [];
     const kinds = new Set<string>();
-    for (const panel of panels) {
-      const r = await forPanel(ctx, panel, names);
+    for (const r of results) {
       kinds.add(r.kind);
       if (r.text) answers.push(r.text);
     }

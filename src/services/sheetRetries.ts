@@ -86,16 +86,18 @@ export class SheetRetries {
     }
   }
 
-  /** Try everything whose time has come. */
-  async run(): Promise<void> {
-    if (this.running || !this.d.writeback) return;
+  /** Try everything whose time has come. Returns whether there was anything to look at or retry this pass. */
+  async run(): Promise<boolean> {
+    if (this.running || !this.d.writeback) return false;
     this.running = true;
     try {
+      const did = this.toLook.size > 0;
       await this.askToLook();
       const failed = new Map<number, Array<{ retry: SheetRetry; why: string }>>();
       // A few at a time: after an outage everything is due at once, and asking Google for all of it in one go would meet its limit and fail
       // them all a second time. The rest are taken on the next pass, a minute later.
-      for (const retry of this.d.store.listDueSheetRetries(this.now()).slice(0, MAX_PER_PASS)) {
+      const due = this.d.store.listDueSheetRetries(this.now()).slice(0, MAX_PER_PASS);
+      for (const retry of due) {
         const panel = this.d.store.getPanel(retry.panelId);
         // Unlinked, or writing switched off since: the change is no longer wanted in the sheet.
         if (!panel || !this.d.writeback.enabledFor(panel)) {
@@ -117,6 +119,7 @@ export class SheetRetries {
         const told = await this.tellManagers(panel, managerText(panel, list));
         for (const { retry } of list) await this.tellPilot(retry, stillText(retry, told));
       }
+      return did || due.length > 0;
     } finally {
       this.running = false;
     }

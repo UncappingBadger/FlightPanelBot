@@ -176,6 +176,18 @@ describe('the airline settings', () => {
       assert.equal(JSON.stringify(panel()), before);
     });
 
+    it("refuses a Tier 2 share bigger than Tier 1's, whichever one the patch itself gives", () => {
+      const before = JSON.stringify(panel());
+      // Tier 2 is the harder landing: paying it a bigger share than Tier 1 would reward the worse landing.
+      refused(() => make().setSafety(pid(), { shareTier1: 5, shareTier2: 8 }), /Tier 2 share \(8%\) can't be more than the Tier 1 share \(5%\)/);
+      // The same, caught against whichever share the patch leaves alone: the default Tier 1 share is 8%, Tier 2 is 5%.
+      refused(() => make().setSafety(pid(), { shareTier2: 9 }), /Tier 2 share \(9%\) can't be more than the Tier 1 share \(8%\)/);
+      refused(() => make().setSafety(pid(), { shareTier1: 4 }), /Tier 2 share \(5%\) can't be more than the Tier 1 share \(4%\)/);
+      assert.equal(JSON.stringify(panel()), before);
+      // Equal shares, and Tier 1 lower than its default so Tier 2 is still no higher, are both fine.
+      assert.equal(make().setSafety(pid(), { shareTier1: 5, shareTier2: 5 }).shareTier2, 5);
+    });
+
     it('is a setting of each airline: another airline in the server is not touched', () => {
       const other = h.store.createPanel({ guildId: GUILD, name: 'Other Air', prefix: 'OTH', channelId: '9', now: T0 });
       make().setSafety(pid(), { shareTier1: 33, defaults: { warn: 450, tier1: 550, tier2: 650 } });

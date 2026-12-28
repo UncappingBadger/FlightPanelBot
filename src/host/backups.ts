@@ -93,14 +93,20 @@ export class DailyBackups {
     this.first = this.every = null;
   }
 
+  // Nothing else writes to this folder while the bot runs, so the list is read once and kept until `check()` actually changes it,
+  // rather than scanned again on every status poll from the settings page.
+  private cached: Array<{ name: string; at: number }> | null = null;
+
   private copies(): Array<{ name: string; at: number }> {
+    if (this.cached) return this.cached;
     try {
-      return readdirSync(this.o.folder)
+      this.cached = readdirSync(this.o.folder)
         .filter((n) => NAMED.test(n))
         .map((name) => ({ name, at: statSync(join(this.o.folder, name)).mtimeMs }));
     } catch {
-      return [];
+      this.cached = [];
     }
+    return this.cached;
   }
 
   private newest(): number | null {
@@ -116,6 +122,7 @@ export class DailyBackups {
     if (last !== null && since(last, now) < EVERY_MS) return false;
     try {
       const file = backUp(this.o.database, this.o.folder, now);
+      this.cached = null; // the folder's contents just changed: read it again next time, rather than go on with a stale list
       this.error = null;
       this.log.info(`Backed up the database to ${file}`);
       return true;

@@ -11,6 +11,9 @@ export const DETAILS_SHOWN_MS = 90_000;
 
 /** The card each person has open on each panel, so pressing another flight (or waiting) takes the old one away. */
 const showing = new Map<string, { interaction: ButtonInteraction; timer: NodeJS.Timeout }>();
+/** The most recent press for each person and panel, so that if an earlier press's card is still being put together when a later one for the
+ * same key lands, the earlier one knows to leave its own reply alone rather than show or register a card the later press has superseded. */
+const latestPress = new Map<string, number>();
 
 /** Take a person's open card away, if they have one. Never throws: it may have been dismissed already. */
 function closeDetails(key: string): void {
@@ -85,6 +88,11 @@ export async function handleGridAction(ctx: BotContext, interaction: ComponentIn
   const jobId = Number(extra);
   if (!Number.isInteger(jobId)) throw new UserError('That button is out of date.');
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  // Claimed as the latest press for this person and panel right away, before the slow part below: if another press for the same key gets
+  // here first, whichever of the two finishes last is the one that is shown, and the other leaves nothing open.
+  const key = `${interaction.user.id}:${panelId}`;
+  const press = (latestPress.get(key) ?? 0) + 1;
+  latestPress.set(key, press);
   const view = ctx.jobs.view(jobId);
   if (!view || view.job.panelId !== panelId || (view.job.status !== 'open' && view.job.completedAt === null)) {
     await interaction.editReply({ content: 'That flight is no longer on the panel. The panel will update in a moment.', allowedMentions: noPings });
@@ -92,7 +100,11 @@ export async function handleGridAction(ctx: BotContext, interaction: ComponentIn
     return;
   }
   const card = await flightCard(ctx, panel, view, interaction);
-  const key = `${interaction.user.id}:${panelId}`;
+  if (latestPress.get(key) !== press) {
+    // A later press for the same person and panel landed first: this one is stale, so its own reply is cleared rather than left open.
+    await interaction.deleteReply().catch(() => undefined);
+    return;
+  }
   closeDetails(key);
   await interaction.editReply(card);
   const timer = setTimeout(() => closeDetails(key), DETAILS_SHOWN_MS);

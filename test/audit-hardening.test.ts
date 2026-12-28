@@ -6,6 +6,7 @@ import { noteIfSlow, whileTyping } from '../src/discord/router.js';
 import { SheetsApi, SheetsError, type Cell, type SheetsPort } from '../src/google/sheetsApi.js';
 import { tokenProvider } from '../src/google/serviceAccount.js';
 import type { SheetRef } from '../src/jobs/sheet.js';
+import { HealthLog } from '../src/services/health.js';
 import { Scheduler } from '../src/services/scheduler.js';
 import { SheetWriteBack } from '../src/services/writeback.js';
 import type { Logger } from '../src/util/log.js';
@@ -375,6 +376,73 @@ describe('stopping the bot while it is working', () => {
     g.open();
     await pass;
     assert.deepEqual(calls, ['refresh'], 'it did not go on to expire, clean up or remind');
+  });
+});
+
+/* ------------------------------------------------------------------ the Status page's "last ran" */
+
+describe('what counts as a check having actually run, for the Status page', () => {
+  const steps = () => ({
+    jobs: { expireDue: () => [], cleanup: () => undefined } as any,
+    refresher: { refreshDue: async () => 0 } as any,
+  });
+
+  it('is not marked just because the pass reached it: a count or list of zero, or false, means nothing was due', async () => {
+    const { jobs, refresher } = steps();
+    const health = new HealthLog(() => 1_000);
+    const scheduler = new Scheduler(jobs, refresher, {
+      health,
+      reminders: { run: async () => 0 }, // a count
+      monitors: { run: async () => [] as unknown[] }, // a list (shaped like autoComplete's)
+      markets: { run: async () => false }, // a plain boolean
+    });
+    await scheduler.tick();
+    await scheduler.idle();
+    assert.deepEqual(health.get('reminders'), { at: null, ok: null, detail: null, offLabel: null });
+    assert.deepEqual(health.get('monitors'), { at: null, ok: null, detail: null, offLabel: null });
+    assert.deepEqual(health.get('markets'), { at: null, ok: null, detail: null, offLabel: null });
+  });
+
+  it('is marked once something real happened: a count or list above zero, or true', async () => {
+    const { jobs, refresher } = steps();
+    const health = new HealthLog(() => 1_000);
+    const scheduler = new Scheduler(jobs, refresher, {
+      health,
+      reminders: { run: async () => 2 },
+      monitors: { run: async () => [1] as unknown[] },
+      markets: { run: async () => true },
+    });
+    await scheduler.tick();
+    await scheduler.idle();
+    assert.equal(health.get('reminders').at, 1_000);
+    assert.equal(health.get('monitors').at, 1_000);
+    assert.equal(health.get('markets').at, 1_000);
+  });
+
+  it('is still marked when a check gives no signal at all, as before any check could say otherwise', async () => {
+    const { jobs, refresher } = steps();
+    const health = new HealthLog(() => 1_000);
+    const scheduler = new Scheduler(jobs, refresher, { health, cleanup: { run: async () => undefined } });
+    await scheduler.tick();
+    assert.equal(health.get('cleanup').at, 1_000);
+  });
+
+  it('a thrown error is always marked as a failure, even while the check was not due', async () => {
+    const { jobs, refresher } = steps();
+    const health = new HealthLog(() => 1_000);
+    const scheduler = new Scheduler(jobs, refresher, { health, reminders: { run: async () => Promise.reject(new Error('sheet down')) } });
+    await scheduler.tick();
+    assert.deepEqual(health.get('reminders'), { at: 1_000, ok: false, detail: 'sheet down', offLabel: null });
+  });
+
+  it('a check beside the main pass (weather, hubs, banking) follows the same rule', async () => {
+    const { jobs, refresher } = steps();
+    const health = new HealthLog(() => 1_000);
+    const scheduler = new Scheduler(jobs, refresher, { health, weather: { run: async () => false }, banking: { run: async () => true } });
+    await scheduler.tick();
+    await scheduler.idle();
+    assert.deepEqual(health.get('weather'), { at: null, ok: null, detail: null, offLabel: null });
+    assert.equal(health.get('banking').at, 1_000);
   });
 });
 

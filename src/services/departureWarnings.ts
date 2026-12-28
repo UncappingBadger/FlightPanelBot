@@ -87,9 +87,12 @@ export class DepartureWarnings {
     return { flying, grounded };
   }
 
-  /** Who may need warning about this flight, and from which leg each of them is flying on. */
-  private targets(panel: Panel, view: JobView, now: number): Target[] {
-    const done = confirmationsFor(this.store, panel, [view], now).get(view.job.id);
+  /**
+   * Who may need warning about this flight, and from which leg each of them is flying on. `done` is this flight's own entry of
+   * `confirmationsFor`'s result, when the caller already has it (computing it again for the same flight would repeat several
+   * queries for nothing): left out, it is worked out here instead.
+   */
+  private targets(panel: Panel, view: JobView, now: number, done = confirmationsFor(this.store, panel, [view], now).get(view.job.id)): Target[] {
     const remaining = view.legs.filter((l) => !done?.has(l.legNo)).sort((a, b) => a.legNo - b.legNo);
     if (remaining.length === 0) return [];
     const out = new Map<string, Target>();
@@ -106,12 +109,12 @@ export class DepartureWarnings {
 
   /**
    * The latest take-off for the flight from this leg on, or null when the flight has no end to its window or the time of a leg
-   * cannot be worked out.
+   * cannot be worked out. `done` is this flight's own entry of `confirmationsFor`'s result, when the caller already has it
+   * (computing it again for the same flight would repeat several queries for nothing): left out, it is worked out here instead.
    */
-  async plan(panel: Panel, view: JobView, fromLeg: number, now: number): Promise<DeparturePlan | null> {
+  async plan(panel: Panel, view: JobView, fromLeg: number, now: number, done = confirmationsFor(this.store, panel, [view], now).get(view.job.id)): Promise<DeparturePlan | null> {
     const deadline = view.job.deadline;
     if (deadline === null) return null;
-    const done = confirmationsFor(this.store, panel, [view], now).get(view.job.id);
     const legs: LegTime[] = [];
     for (const leg of [...view.legs].sort((a, b) => a.legNo - b.legNo)) {
       if (leg.legNo < fromLeg || done?.has(leg.legNo)) continue;
@@ -135,43 +138,54 @@ export class DepartureWarnings {
     for (const panel of this.store.listAllPanels()) {
       if (panel.departWarningMinutes <= 0) continue;
       const lead = panel.departWarningMinutes * MINUTE;
+      // Shared by every flight of this panel checked below, rather than read again for each one (neither depends on which flight
+      // it is). Worked out at most once, and only if a flight of this panel actually needs it.
+      let panelLookups: { ferryFlightIds: Set<number>; used: Map<number, number> } | undefined;
+      const lookups = () => (panelLookups ??= { ferryFlightIds: this.store.ferryFlightIds(panel.id), used: this.store.listFshubUsed(panel.id) });
       for (const view of this.jobs.open(panel.id)) {
         const job = view.job;
-        if (job.completedAt !== null || job.deadline === null || job.deadline <= now) continue;
-        if (job.deadline - now > MAX_FLIGHT_MS + lead) continue; // no flight takes this long, so the time to warn is a long way off
-        const pending = this.targets(panel, view, now).filter((t) => {
-          // Someone who has turned these warnings off is left alone, and not marked as warned: if they turn them back on before the
-          // latest take-off, they are still warned in time.
-          if (!this.store.wantsNotice(t.discordId, 'takeoff')) return false;
-          if (this.store.wasWarned(job.id, t.discordId)) return false;
-          const failed = this.failedAt.get(`${job.id}:${t.discordId}`);
-          return failed === undefined || since(failed, now) >= RETRY_AFTER_FAILURE_MS;
-        });
-        if (pending.length === 0) continue;
+        try {
+          if (job.completedAt !== null || job.deadline === null || job.deadline <= now) continue;
+          if (job.deadline - now > MAX_FLIGHT_MS + lead) continue; // no flight takes this long, so the time to warn is a long way off
+          // Worked out once for this flight and passed to both `targets` and `plan` below, rather than each working it out again for itself.
+          const done = confirmationsFor(this.store, panel, [view], now, panel.fshubConfirm && panel.fshubAirlineId !== null ? { panelLookups: lookups() } : undefined).get(job.id);
+          const pending = this.targets(panel, view, now, done).filter((t) => {
+            // Someone who has turned these warnings off is left alone, and not marked as warned: if they turn them back on before the
+            // latest take-off, they are still warned in time.
+            if (!this.store.wantsNotice(t.discordId, 'takeoff')) return false;
+            if (this.store.wasWarned(job.id, t.discordId)) return false;
+            const failed = this.failedAt.get(`${job.id}:${t.discordId}`);
+            return failed === undefined || since(failed, now) >= RETRY_AFTER_FAILURE_MS;
+          });
+          if (pending.length === 0) continue;
 
-        const plans = new Map<number, DeparturePlan | null>();
-        for (const target of pending) {
-          if (!plans.has(target.fromLeg)) plans.set(target.fromLeg, await this.plan(panel, view, target.fromLeg, now));
-          const plan = plans.get(target.fromLeg);
-          if (!plan || now >= plan.latest || now < plan.latest - lead) continue;
+          const plans = new Map<number, DeparturePlan | null>();
+          for (const target of pending) {
+            if (!plans.has(target.fromLeg)) plans.set(target.fromLeg, await this.plan(panel, view, target.fromLeg, now, done));
+            const plan = plans.get(target.fromLeg);
+            if (!plan || now >= plan.latest || now < plan.latest - lead) continue;
 
-          const seen = this.seen(target.kind === 'pilot' ? [target.discordId] : target.flownBy, plan);
-          if (seen.flying) continue; // already in the air on it: nothing to warn about
-          const content = target.kind === 'pilot' ? pilotWarning(panel, plan, seen.grounded) : backupWarning(panel, plan, target.flownBy, seen.grounded);
-          let ok = false;
-          try {
-            ok = await this.send(target.discordId, content);
-          } catch (e) {
-            this.log.debug(`Could not send a departure warning to ${target.discordId}`, e);
+            const seen = this.seen(target.kind === 'pilot' ? [target.discordId] : target.flownBy, plan);
+            if (seen.flying) continue; // already in the air on it: nothing to warn about
+            const content = target.kind === 'pilot' ? pilotWarning(panel, plan, seen.grounded) : backupWarning(panel, plan, target.flownBy, seen.grounded);
+            let ok = false;
+            try {
+              ok = await this.send(target.discordId, content);
+            } catch (e) {
+              this.log.debug(`Could not send a departure warning to ${target.discordId}`, e);
+            }
+            if (!ok) {
+              this.failedAt.set(`${job.id}:${target.discordId}`, now);
+              continue;
+            }
+            this.failedAt.delete(`${job.id}:${target.discordId}`);
+            this.store.markWarned(job.id, target.discordId, now);
+            this.log.info(`Warned a ${target.kind} that ${job.code} must take off by ${new Date(plan.latest).toISOString()}`);
+            sent++;
           }
-          if (!ok) {
-            this.failedAt.set(`${job.id}:${target.discordId}`, now);
-            continue;
-          }
-          this.failedAt.delete(`${job.id}:${target.discordId}`);
-          this.store.markWarned(job.id, target.discordId, now);
-          this.log.info(`Warned a ${target.kind} that ${job.code} must take off by ${new Date(plan.latest).toISOString()}`);
-          sent++;
+        } catch (e) {
+          // One flight's check must not stop every other flight, of this panel or any other, from being checked this pass.
+          this.log.warn(`Could not check ${job.code} of ${panel.airlineName} for a departure warning`, e);
         }
       }
     }

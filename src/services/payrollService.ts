@@ -148,7 +148,8 @@ export class Payroll {
       ledger: this.ledgerView(panel.id, sheet.flights, panel.payMinimum),
       identities: this.identities(panel.id),
       flightRef: (f) => this.d.store.getJobBySourceKey(panel.id, f.sourceKey)?.code ?? f.flightNumber,
-      trustCell: panel.safetyPaySince !== null,
+      safetyPayOn: panel.safetyPaySince !== null,
+      wrotePay: this.d.store.payWrittenKeys(panel.id),
       minimum: panel.payMinimum,
     };
     let built = buildPayLines(input);

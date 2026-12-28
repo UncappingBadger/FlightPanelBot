@@ -5,6 +5,18 @@ import type { SourceRefresher } from './refresh.js';
 import type { ReminderService } from './reminders.js';
 import type { CoverService } from './cover.js';
 
+/**
+ * Whether a check's own due-gate found this pass worth acting on, going by what `run()` resolved to: a count or a list means something
+ * happened only once it is not empty, a boolean says so directly, and anything else (no signal to give) is taken as yes, as it always was
+ * before a check could say otherwise. A thrown error is handled separately, by the caller, on its own terms.
+ */
+function didRealWork(out: unknown): boolean {
+  if (typeof out === 'boolean') return out;
+  if (typeof out === 'number') return out > 0;
+  if (Array.isArray(out)) return out.length > 0;
+  return true;
+}
+
 export interface SchedulerOptions {
   /** How often the loop wakes up (ms). */
   tickMs?: number;
@@ -16,19 +28,19 @@ export interface SchedulerOptions {
   /** Tells an airline's managers about the flights pilots gave up that still have nobody, when it is time. */
   cover?: Pick<CoverService, 'run'>;
   /** Redraws the servers' AeroDAQ market boards when they are due. */
-  markets?: { run(): Promise<void> };
+  markets?: { run(): Promise<unknown> };
   /**
    * Redraws the servers' weather boards when they are due (every ten minutes). It asks VATSIM for a report for each airport, which can be slow,
    * so it goes on beside the main pass, not inside it, and an overlapping run is skipped.
    */
-  weather?: { run(): Promise<void> };
+  weather?: { run(): Promise<unknown> };
   /**
    * Reads the airport figures that are due (a few a pass, so that each is read once a day) and redraws the servers' hubs boards. Beside the
    * main pass, like the weather boards.
    */
-  hubs?: { run(): Promise<void> };
+  hubs?: { run(): Promise<unknown> };
   /** Looks at the bank accounts pilots chose to be told about (`/banking`), when due (every five minutes). Beside the main pass, like the weather boards. */
-  banking?: { run(): Promise<void> };
+  banking?: { run(): Promise<unknown> };
   /** Looks at the flights people asked to be told about (`/monitor`) in FsHub's live feed. Runs in the same lane, after the expected landing times. */
   monitors?: { run(): Promise<unknown> };
   /** Deletes the "pilots needed" announcements from before today (the midnight tidy-up). */
@@ -206,12 +218,14 @@ export class Scheduler {
   }
 
   /** One step of a pass or lane. Once the bot is stopping, a step that has not started is not started (the database and Discord are about to be
-   *  closed), and one that was cut short by that is not reported as a failure. Its outcome is recorded under `id` for the Status page. */
+   *  closed), and one that was cut short by that is not reported as a failure. Its outcome is recorded under `id` for the Status page, but only
+   *  while it actually did its real scheduled work this pass, as opposed to finding its own due-check not due yet (see `didRealWork`): a check
+   *  due once an hour is not to be shown as having just run every minute. A thrown error is always recorded, whatever the timing. */
   private async step(work: { run(): Promise<unknown> } | undefined, id: string, what: string): Promise<void> {
     if (!work || this.stopped) return;
     try {
-      await work.run();
-      this.health?.mark(id, true);
+      const out = await work.run();
+      if (didRealWork(out)) this.health?.mark(id, true);
     } catch (e) {
       this.health?.mark(id, false, e instanceof Error ? e.message : String(e));
       if (!this.stopped) this.log.error(what, e);
@@ -219,10 +233,12 @@ export class Scheduler {
   }
 
   /** A step that runs beside the pass rather than inside it (weather, hubs and banking): the promise is still tracked by `idle()`, and its
-   *  outcome is still recorded for the Status page, but nothing here awaits it. */
+   *  outcome is still recorded for the Status page on the same terms as `step`, but nothing here awaits it. */
   private aside(run: () => Promise<unknown>, id: string, what: string): Promise<unknown> {
     return run()
-      .then(() => this.health?.mark(id, true))
+      .then((out) => {
+        if (didRealWork(out)) this.health?.mark(id, true);
+      })
       .catch((e) => {
         this.health?.mark(id, false, e instanceof Error ? e.message : String(e));
         if (!this.stopped) this.log.error(what, e);
@@ -242,8 +258,17 @@ export class Scheduler {
       // Pull fresh jobs first, then close anything past its deadline.
       await this.step({ run: () => this.refresher.refreshDue() }, 'sources', 'Source refresh failed');
       if (this.stopped) return;
-      this.jobs.expireDue();
-      this.jobs.cleanup();
+      await this.step(
+        {
+          run: async () => {
+            this.jobs.expireDue();
+            this.jobs.cleanup();
+          },
+        },
+        'jobs',
+        'Job cleanup failed',
+      );
+      if (this.stopped) return;
       // A flight may have come within the panel's period, or a completed one aged out, with nothing else changing.
       try {
         this.panels?.run();

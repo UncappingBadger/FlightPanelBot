@@ -143,6 +143,36 @@ describe('reading a Twitch chat over the EventSub WebSocket', () => {
     assert.equal(client.state, 'connected');
   });
 
+  it('does not race a move Twitch asked for with a second reconnection when the old connection dies first', async () => {
+    await connectAndWelcome();
+    const old = net.made[0]!;
+    old.emit(reconnectTo('wss://eventsub.wss.twitch.tv/ws?reconnect=1'));
+    assert.equal(net.made.length, 2, 'only the move Twitch asked for, nothing competing with it yet');
+    old.drop(); // the old connection dies before the new one has said hello
+    assert.equal(net.made.length, 2, 'no second, independent reconnection was started to race it');
+    net.made[1]!.emit(welcome('sess-2'));
+    await settle();
+    assert.equal(net.made.length, 2, 'the move Twitch asked for is what completed');
+    assert.equal(subscribed.length, 1, 'no second subscription either');
+    assert.equal(client.state, 'connected');
+    net.made[1]!.emit(chatMessage({ id: 'after', text: 'still working' }));
+    assert.equal(chats.length, 1);
+  });
+
+  it('still reconnects when the move Twitch asked for fails after the old connection has already died', async () => {
+    await connectAndWelcome();
+    const old = net.made[0]!;
+    old.emit(reconnectTo('wss://eventsub.wss.twitch.tv/ws?reconnect=1'));
+    old.drop();
+    net.made[1]!.drop(); // the move itself fails too, with nothing else connecting
+    assert.equal(client.state, 'reconnecting');
+    timers.advance(2_000);
+    assert.equal(net.made.length, 3, 'tried again, rather than going silent for good');
+    net.made[2]!.emit(welcome('sess-3'));
+    await settle();
+    assert.equal(client.state, 'connected');
+  });
+
   it('does not listen to a connection that has already closed', async () => {
     await connectAndWelcome();
     const old = net.made[0]!;

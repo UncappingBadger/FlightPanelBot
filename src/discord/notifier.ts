@@ -188,6 +188,9 @@ export class Notifier {
           await existing.edit({ embeds: [embedOf(message)], allowedMentions: noPings });
           return existing.id;
         }
+        // Still there, but could not be edited (not a message of the bot's own, say): taken down rather than left behind as an
+        // orphan once a fresh one is posted below. Best-effort: a channel the bot cannot manage messages in is no worse off than before.
+        if (existing) await existing.delete().catch(() => undefined);
       }
       const sent = (await channel.send({ embeds: [embedOf(message)], allowedMentions: noPings })) as { id?: unknown } | null | undefined;
       return typeof sent?.id === 'string' && sent.id ? sent.id : null;

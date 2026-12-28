@@ -197,6 +197,15 @@ describe('logging a ferry and having it approved', () => {
     assert.deepEqual(w.h.store.listFerries(w.h.panel.id, ['pending']), []);
   });
 
+  it('logs the same request only once, sent twice in the same moment', async () => {
+    const [a, b] = await Promise.allSettled([w.service.create(panelOf(w), request()), w.service.create(panelOf(w), request())]);
+    const outcomes = [a, b].map((r) => r.status);
+    assert.deepEqual(outcomes.filter((s) => s === 'fulfilled').length, 1, 'exactly one went through');
+    const refused = (a.status === 'rejected' ? a : b) as PromiseRejectedResult;
+    assert.match(refused.reason.message, /still working on your last ferry request/);
+    assert.equal(w.h.store.listFerriesOf(PILOT, ['pending', 'approved']).length, 1, 'only one was logged, not two');
+  });
+
   it('refuses a second one on the route, or for the same aircraft', async () => {
     await w.service.create(panelOf(w), request());
     await assert.rejects(w.service.create(panelOf(w), request({ serial: null, tail: null })), /already have a ferry open/);
@@ -505,6 +514,8 @@ const click = async (f: Fakes, who: string, action: string, ferry: number) => {
   const i: Record<string, unknown> = {
     customId: `ferry:${action}:${ferry}`,
     user: { id: who, username: 'sam', globalName: 'Sam' },
+    member: { roles: { cache: new Map(who === MANAGER || who === PILOT ? [[ROLE, {}]] : []) } },
+    memberPermissions: { has: () => false },
     deferred: false,
     replied: false,
     reply: async (m: { content: string }) => {
@@ -532,6 +543,8 @@ const answerForm = async (f: Fakes, who: string, ferry: number, text: string) =>
   const i: Record<string, unknown> = {
     customId: `ferry:until:${ferry}`,
     user: { id: who, username: 'sam', globalName: 'Sam' },
+    member: { roles: { cache: new Map(who === MANAGER || who === PILOT ? [[ROLE, {}]] : []) } },
+    memberPermissions: { has: () => false },
     deferred: false,
     replied: false,
     reply: async (m: { content: string }) => {
@@ -952,6 +965,20 @@ describe('ferry flights among the pilot\'s flights, and released from there', ()
     await w.service.deny(ferry.id, MANAGER);
     const over = await tap(pilot, `panel:release:${pid()}`, { values: [`f:${ferry.id}`], guildId: null });
     assert.match(over.edits[0].content, /the ferry EGLL → LSZH has already finished, so there is nothing to give back/);
+  });
+
+  it('drops the ferries it can when dropping one of several at once fails', async () => {
+    const bad = await w.service.create(panelOf(w), request());
+    const good = await w.service.create(panelOf(w), request({ dep: 'KJFK', arr: 'KBOS', tail: 'G-BBBB', serial: 12 }));
+    const original = w.service.cancel.bind(w.service);
+    w.service.cancel = (async (f, by) => {
+      if (f.id === bad.id) throw new Error('the sheet is down');
+      return original(f, by);
+    }) as typeof w.service.cancel;
+    const calls = await tap(pilot, `panel:release:${pid()}`, { values: [`f:${bad.id}`, `f:${good.id}`], guildId: null });
+    assert.match(calls.edits[0].content, /^Dropped the ferry KJFK → KBOS\. It is off the airline's sheet\./);
+    assert.equal(w.h.store.getFerry(good.id)!.status, 'cancelled');
+    assert.equal(w.h.store.getFerry(bad.id)!.status, 'pending', "the one that failed is left exactly as it was, so it can be tried again");
   });
 });
 

@@ -244,16 +244,32 @@ describe('watching a flight (/monitor)', () => {
       assert.equal(dms(), before + 1, 'nothing more');
     });
 
-    it('takes taxiing to the gate, and arrived, as landed too', async () => {
+    it('takes taxiing to the gate, and arrived, as landed too, once that has shown up twice running', async () => {
       for (const phase of ['taxiing_to_gate', 'arrived']) {
         await say(alice, '/monitor SKY330');
         fly(flight({ phase, onGround: true, etaMinutes: null }));
         const before = dms();
         await look();
+        assert.equal(dms(), before, 'not yet: never having been seen in the air, one look of it is not trusted alone');
+        await look();
         assert.match(last(alice), /has landed at \*\*KBOS\*\*/, phase);
         assert.equal(dms(), before + 1);
         assert.deepEqual(mine(), []);
       }
+    });
+
+    it('does not trust a landed phase from a flight never seen in the air until it has shown up twice running', async () => {
+      const before = dms();
+      // A pilot re-filing for their next leg under this number, while the one they just flew is still taxiing in, can show up this way for a look.
+      fly(flight({ phase: 'taxiing_to_gate', onGround: true, etaMinutes: null }));
+      await look();
+      assert.equal(dms(), before, 'one look of it is not trusted alone');
+      assert.equal(mine()[0]!.state, 'waiting');
+      // It was never really this flight landing: the real one now takes off.
+      fly(flight({ etaMinutes: 45 }));
+      await look();
+      assert.equal(dms(), before, 'still nothing said: the earlier phase was not this flight landing');
+      assert.equal(mine()[0]!.state, 'airborne');
     });
 
     it('takes a flight that was in the air and is now on the ground as landed, whatever phase it names', async () => {

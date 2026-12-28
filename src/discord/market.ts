@@ -122,19 +122,20 @@ export class MarketService {
     }
   }
 
-  /** Redraw every board that is due. Overlapping runs are skipped. */
-  async run(): Promise<void> {
-    if (this.running) return;
+  /** Redraw every board that is due. Overlapping runs are skipped. Returns whether any board was actually due. */
+  async run(): Promise<boolean> {
+    if (this.running) return false;
     this.running = true;
+    let did = false;
     try {
-      for (const board of this.store.listMarketBoards()) {
-        const last = board.lastAttemptAt;
-        if (last !== null && since(last, this.now()) < MARKET_REFRESH_MS) continue;
-        await this.refresh(board.guildId).catch((e) => this.log.warn('Market board refresh failed', e));
-      }
+      const due = this.store.listMarketBoards().filter((board) => board.lastAttemptAt === null || since(board.lastAttemptAt, this.now()) >= MARKET_REFRESH_MS);
+      did = due.length > 0;
+      // One server's board is independent of every other's, so all that are due are redrawn together rather than one after another.
+      await Promise.all(due.map((board) => this.refresh(board.guildId).catch((e) => this.log.warn('Market board refresh failed', e))));
     } finally {
       this.running = false;
     }
+    return did;
   }
 
   /** Delete the board's message (best effort). The caller removes the record. */
