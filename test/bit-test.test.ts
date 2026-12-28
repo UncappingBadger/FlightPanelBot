@@ -11,6 +11,7 @@ describe('the bot\u2019s own start-up test (the Status tab, right after launch)'
     liveFeed: { onlinePilotIds: async () => new Set() },
     googleToken: null,
     sheetsInUse: () => false,
+    wait: async () => undefined, // the self-test's own minimum floor, not part of what each test below means to check
   });
 
   it('marks the start-up test finished once every connection has been tried, and tries Aeroconomy and the live feed even with nothing else configured', async () => {
@@ -74,6 +75,20 @@ describe('the bot\u2019s own start-up test (the Status tab, right after launch)'
       fshub: { account: async () => { throw new Error('FsHub is down.'); } },
       liveFeed: { onlinePilotIds: async () => { throw new Error('The live feed is down.'); } },
     });
+    assert.equal(health.bitInProgress(), false);
+  });
+
+  it('stays "running" for its own minimum floor even once every connection already has an answer, but marks each the moment it is known', async () => {
+    const health = new HealthLog();
+    let openFloor!: () => void;
+    const floor = new Promise<void>((r) => (openFloor = r));
+    const run = runBit({ ...base(health), wait: () => floor });
+    await Promise.resolve(); // let the (already-resolved) connection checks settle
+    assert.equal(health.get('conn-aeroconomy').at, null, 'the real client marks this one itself, through onResult, not runBit');
+    assert.deepEqual(health.get('conn-fshub'), { at: health.get('conn-fshub').at, ok: null, detail: 'No FsHub token is saved.', offLabel: 'NOT CONFIGURED' }, 'off at once: never waits on the floor');
+    assert.equal(health.bitInProgress(), true, 'still "running": the floor has not opened yet');
+    openFloor();
+    await run;
     assert.equal(health.bitInProgress(), false);
   });
 });
