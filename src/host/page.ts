@@ -23,8 +23,11 @@ export function renderPage(version: string): string {
   .by { color:var(--gold); font-size:12px; font-weight:700; padding-top:3px; }
   .ver { background:var(--field); border:1px solid var(--edge); border-radius:4px; padding:0 6px; color:#aaaaaa; font-size:11px; font-weight:700; line-height:18px; }
   .content { padding:12px 16px 16px; }
-  h2 { font-size:15px; font-weight:700; color:#fff; margin:0 0 10px; }
-  h3 { font-size:14px; font-weight:700; color:#fff; margin:20px 0 4px; }
+  /* Section headers take the Status tab's own structural look (uppercase, letter-spaced, rule-underlined) so every
+     tab reads as one family with it, while staying bright and bold here - this page has no breadcrumb-level title
+     above h2 the way a Status sector's h4 sits under its big badge, so h2 keeps the page's own prominence. */
+  h2 { font-size:14px; font-weight:700; color:#fff; text-transform:uppercase; letter-spacing:.05em; margin:0 0 10px; padding-bottom:6px; border-bottom:1px solid var(--rule); }
+  h3 { font-size:11px; font-weight:700; color:var(--dim); text-transform:uppercase; letter-spacing:.07em; margin:18px 0 6px; }
   p { margin:0 0 10px; } .muted { color:var(--muted); }
   a { color:var(--gold); }
   .status { display:flex; gap:12px; align-items:center; background:var(--box); border:1px solid var(--edge); border-radius:6px; padding:10px 14px; margin:10px 0; }
@@ -83,6 +86,8 @@ export function renderPage(version: string): string {
   nav#nav button.on::before { background:var(--gold); }
   nav#nav button:focus-visible { outline-offset:-2px; }
   #panes { background:var(--panel); border-radius:8px; padding:2px 20px 20px; min-width:0; }
+  /* Every other tab gets the same small breadcrumb the Status tab shows above its own badge, so the two read as one page. */
+  #pane-crumb { padding-top:14px; margin-bottom:2px; }
   section { padding:16px 0 0; } #s-invite { border-top:1px solid var(--rule); margin-top:18px; }
   #pane-note, #panes > p[data-pane] { margin-top:16px; }
   @media (max-width: 800px) {
@@ -173,6 +178,7 @@ export function renderPage(version: string): string {
   <nav id="nav" aria-label="Settings"></nav>
   <div id="panes">
 
+  <div class="sp-crumb" id="pane-crumb"></div>
   <div class="scope" id="scope" style="display:none">
     <div class="field" id="scope-server"><label for="pick-server">Server</label><select id="pick-server"></select></div>
     <div class="field" id="scope-airline"><label for="pick-airline">Airline</label><select id="pick-airline"></select></div>
@@ -461,7 +467,19 @@ export function renderPage(version: string): string {
     return fetch(path, opts).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || 'Something went wrong.'); return j; }); });
   }
   function show(el, text, bad) { el.textContent = text; el.className = 'msg' + (bad ? ' bad' : ''); }
-  var CMD = { registered: 'ready', unchanged: 'ready', pending: 'setting up\\u2026', failed: 'couldn\\u2019t set up commands, will retry on restart', 'no-access': 'added without command access: remove the bot and add it again with the link above' };
+  /* A state line in the Status tab's own words: a small tag (its sp-tagtext class, e.g. "ok"/"off"/"bad") followed by the full sentence. */
+  function tagLine(el, tag, cls, text) {
+    el.textContent = '';
+    var t = add(el, 'span', tag, 'sp-tagtext ' + cls); t.style.marginRight = '8px';
+    el.appendChild(document.createTextNode(text));
+  }
+  /* Each server's command-registration state, as a Status-style tag: [label, sp-tagtext class, detail shown after it]. */
+  var CMD = {
+    registered: ['READY', 'ok', ''], unchanged: ['READY', 'ok', ''],
+    pending: ['SETTING UP', 'late', ''],
+    failed: ['FAILED', 'bad', 'will retry on restart'],
+    'no-access': ['NO ACCESS', 'bad', 'remove the bot and add it again with the link above'],
+  };
 
   function render(s) {
     setupSync(s.phase);
@@ -475,7 +493,11 @@ export function renderPage(version: string): string {
       t.className = ''; t.textContent = '';
       s.servers.forEach(function (v) {
         var tr = document.createElement('tr'), a = document.createElement('td'), b = document.createElement('td');
-        a.textContent = v.name; b.textContent = CMD[v.commands] || v.commands; tr.appendChild(a); tr.appendChild(b); t.appendChild(tr);
+        a.textContent = v.name;
+        var info = CMD[v.commands] || [String(v.commands).toUpperCase(), 'never', ''];
+        var tag = add(b, 'span', info[0], 'sp-tagtext ' + info[1]);
+        if (info[2]) { tag.style.marginRight = '8px'; b.appendChild(document.createTextNode(info[2])); }
+        tr.appendChild(a); tr.appendChild(b); t.appendChild(tr);
       });
     } else { t.className = 'hidden'; }
     renderUpdate(s.update);
@@ -531,7 +553,7 @@ export function renderPage(version: string): string {
     if (b.error) line = 'The last backup failed: ' + b.error + '. It is tried again by itself.';
     else if (b.last) line = 'Last backup ' + ago(b.last) + '. ' + b.kept + ' kept.';
     else line = b.on ? 'No backup yet. The first is made a minute after the app starts.' : 'No backup has been made.';
-    $('backup-state').textContent = (b.on ? '' : 'Daily backups are off. ') + line;
+    tagLine($('backup-state'), b.error ? 'FAILED' : (b.on ? 'ON' : 'OFF'), b.error ? 'bad' : (b.on ? 'ok' : 'off'), (b.on ? '' : 'Daily backups are off. ') + line);
     $('backup-auto').checked = !!b.on;
   }
   var twitchWait = null;
@@ -542,7 +564,7 @@ export function renderPage(version: string): string {
     // Connecting an account is not enough: the bot joins nothing until a channel is chosen and saved.
     if (t.connectedAs && !t.channel) parts.push('Next: type the channel to join below (for your own channel, that is ' + t.connectedAs + ') and press Save.');
     else if (st && t.connectedAs) parts.push('Bot: ' + st.detail);
-    $('twitch-state').textContent = parts.join(' ');
+    tagLine($('twitch-state'), t.connectedAs ? 'CONNECTED' : 'NOT CONNECTED', t.connectedAs ? 'ok' : 'off', parts.join(' '));
     $('twitch-disconnect').className = t.connectedAs ? 'secondary' : 'secondary hidden';
     $('twitch-connect').textContent = t.connectedAs ? 'Connect a different account' : 'Connect to Twitch';
     $('twitch-connect').disabled = !t.available && !$('twitch-client').value;
@@ -624,7 +646,7 @@ export function renderPage(version: string): string {
     }
     var c = d.channel, line = 'Her channel shows here while the bot is online.';
     if (c) line = c.canPost ? 'Her channel is #' + c.name + '.' : 'The bot cannot write in #' + c.name + '. Give it View Channel and Send Messages there, or she stays quiet.';
-    $('doris-state').textContent = (d.on ? '' : 'Doris is switched off. ') + line;
+    tagLine($('doris-state'), d.on ? 'ON DUTY' : 'OFF DUTY', d.on ? 'ok' : 'off', (d.on ? '' : 'Doris is switched off. ') + line);
     if (document.activeElement !== $('doris-on')) $('doris-on').checked = !!d.on;
   }
   function dorisPoll() { api('/api/doris').then(renderDoris).catch(function () {}); }
@@ -643,10 +665,21 @@ export function renderPage(version: string): string {
     var a = s.airlines.filter(function (x) { return String(x.id) === scope.panel; })[0];
     return a ? 'This applies to the airline ' + a.name + ' in the server ' + s.name + '.' : '';
   }
+  /* The crumb above every other tab, echoing the Status tab's own ("STATUS // Kevin \u00b7 Virtual Airline Scheduler"):
+     Status already shows one (with its sponsor line), so this one steps aside there rather than showing a second. */
+  function updateCrumb(id) {
+    var el = $('pane-crumb');
+    if (id === 'status') { el.className = 'sp-crumb hidden'; return; }
+    el.className = 'sp-crumb'; el.textContent = '';
+    var btn = document.querySelector('#nav button[data-tab="' + id + '"]');
+    el.appendChild(document.createTextNode((btn ? btn.textContent : '').toUpperCase() + ' '));
+    add(el, 'b', '// Kevin \u00b7 Virtual Airline Scheduler');
+  }
   function selectTab(id) {
     current = id;
     try { localStorage.setItem('fpb-tab', id); } catch (e) {}
     markNav();
+    updateCrumb(id);
     var def = tabById[id];
     [].forEach.call(document.querySelectorAll('[data-pane]'), function (p) {
       p.style.display = !def && p.getAttribute('data-pane') === id ? '' : 'none';
