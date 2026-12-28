@@ -218,18 +218,16 @@ export class Scheduler {
   }
 
   /** One step of a pass or lane. Once the bot is stopping, a step that has not started is not started (the database and Discord are about to be
-   *  closed), and one that was cut short by that is not reported as a failure. Its outcome is recorded under `id` for the Status page, but only
-   *  while it actually did its real scheduled work this pass, as opposed to finding its own due-check not due yet (see `didRealWork`): a check
-   *  due once an hour is not to be shown as having just run every minute. The one exception is the very first time `id` is ever looked at (the
-   *  bot's own built-in test, in effect, since the scheduler's first pass runs at once on `start()`): succeeding at all, even with nothing due
-   *  yet, is taken as "configured and answering", so the Status page need not wait up to a day for a once-daily check to show OK. A thrown
-   *  error is always recorded, whatever the timing. */
+   *  closed), and one that was cut short by that is not reported as a failure. A thrown error is always recorded, whatever the timing. A clean
+   *  pass that found nothing due only marks `health.seen(id)`, not `health.mark(id, true)`: that keeps "last ran" (`at`) honest, so a check due
+   *  once an hour is not shown as having just run every minute, while still proving to the Status page's "late" check that the scheduler is
+   *  still reaching this step every pass - which a once-a-day check, or one nobody has ever had reason to use, otherwise would not. */
   private async step(work: { run(): Promise<unknown> } | undefined, id: string, what: string): Promise<void> {
     if (!work || this.stopped) return;
-    const firstLook = this.health?.get(id).at === null;
     try {
       const out = await work.run();
-      if (didRealWork(out) || firstLook) this.health?.mark(id, true);
+      if (didRealWork(out)) this.health?.mark(id, true);
+      else this.health?.seen(id);
     } catch (e) {
       this.health?.mark(id, false, e instanceof Error ? e.message : String(e));
       if (!this.stopped) this.log.error(what, e);
@@ -239,10 +237,10 @@ export class Scheduler {
   /** A step that runs beside the pass rather than inside it (weather, hubs and banking): the promise is still tracked by `idle()`, and its
    *  outcome is still recorded for the Status page on the same terms as `step`, but nothing here awaits it. */
   private aside(run: () => Promise<unknown>, id: string, what: string): Promise<unknown> {
-    const firstLook = this.health?.get(id).at === null;
     return run()
       .then((out) => {
-        if (didRealWork(out) || firstLook) this.health?.mark(id, true);
+        if (didRealWork(out)) this.health?.mark(id, true);
+        else this.health?.seen(id);
       })
       .catch((e) => {
         this.health?.mark(id, false, e instanceof Error ? e.message : String(e));

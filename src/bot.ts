@@ -627,9 +627,10 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
       // Bring every panel up to date after a restart, then start background work.
       for (const p of store.listAllPanels()) panels.schedule(p.id);
       void menus.restore().catch((e) => log.warn('Could not check the task menus', e));
-      // scheduler.start() runs its first pass at once, and every configured check is credited as OK the moment it
-      // first answers without error, whatever it had due (see services/scheduler.ts's `firstLook`): together with
-      // the connection test below, that is the bot's whole built-in test. Neither waits for its own normal interval.
+      // scheduler.start() runs its first pass at once, so every configured check is reached (and the Status page's
+      // "late" detection satisfied) the moment the bot is up, whatever it had due that pass (see services/scheduler.ts's
+      // `step`/`aside`, and HealthLog's `seen`): together with the connection test below, that is the bot's whole
+      // built-in test. Neither waits for its own normal interval.
       scheduler.start();
       // The bot's own built-in test of every outside connection, run the same way: tried at once, so the Status page
       // has a real answer for each the moment the host opens it, rather than "not tried yet" for however long it
@@ -735,6 +736,19 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     dmFile: (id, content, file) => notifier?.dmFile(id, content, file) ?? Promise.resolve(false),
     now: appNow,
   });
+
+  // Doris's channel, and the daily note's person, can be built into this very build (branding/sponsor, baked in at build time):
+  // right for whichever server that build was made for, but meaningless for any other, where the bot simply cannot see either
+  // one. Only knowable once Discord's own cache is up, so checked here rather than with the "not configured" checks above; a
+  // scheduled pass that finds either unreachable marks neither off, only idle (services/scheduler.ts), since from there alone
+  // it cannot tell "wrong server" apart from "nobody has had reason to post there yet".
+  if (dorisTarget && !notifier?.channelState(dorisTarget.channelId)) health.off('doris', 'NOT AVAILABLE', "Doris's built-in channel is not one this bot is in.");
+  if (config.dailyNote) {
+    const userId = config.dailyNote.userId;
+    void notifier?.sharesServerWith(userId).then((there) => {
+      if (!there) health.off('daily', 'NOT AVAILABLE', 'The person built in for the daily note is not in a server this bot is in.');
+    });
+  }
 
   return {
     userTag: client.user!.tag,

@@ -1124,7 +1124,9 @@ export function renderPage(version: string): string {
   function logs() { api('/api/logs?n=150').then(function (j) { var p = $('logs'); var atEnd = p.scrollTop + p.clientHeight >= p.scrollHeight - 20; p.textContent = j.lines.join('\\n') || 'Nothing yet.'; if (atEnd) p.scrollTop = p.scrollHeight; }); }
 
   /* ---- The Status tab: every scheduled check, grouped, and every outside connection, with how long ago each last ran or was tried. ---- */
-  /* A check that has not run again within this long (the lane and the main pass both run about once a minute) is shown as running late. */
+  /* "Late" is judged by when a check was last reached at all (seenAt), not by when it last had real work to do (at): the lane and the main
+     pass both reach every check about once a minute regardless of whether anything is due, so one the scheduler has not reached again
+     within this long is stuck - unlike one that is merely due only once a day, or that nobody has had reason to use yet. */
   var LATE_MS = 5 * 60000;
   var CHECK_GROUPS = [
     { name: 'Flights & rosters', items: [
@@ -1152,10 +1154,11 @@ export function renderPage(version: string): string {
     ['conn-sheets', 'Google Sheets write-back'],
   ];
   function checkState(entry, now) {
-    if (!entry || entry.at === null) return 'never';
-    if (entry.ok === null) return 'off';
+    if (!entry) return 'never';
+    if (entry.offLabel !== null) return 'off';
     if (entry.ok === false) return 'bad';
-    return now - entry.at > LATE_MS ? 'late' : 'ok';
+    if (entry.seenAt === null) return 'never';
+    return now - entry.seenAt > LATE_MS ? 'late' : 'ok';
   }
   function connState(entry) {
     if (!entry || entry.at === null) return 'never';
@@ -1165,7 +1168,7 @@ export function renderPage(version: string): string {
   function tagWord(state) { return state === 'ok' ? '[ OK ]' : state === 'bad' ? '[ FAIL ]' : state === 'late' ? '[ LATE ]' : state === 'off' ? '[ OFF ]' : '[ \\u2014 ]'; }
   function tagTitle(entry, state) {
     if (state === 'bad') return (entry && entry.detail) || 'Failed.';
-    if (state === 'late') return entry && entry.at !== null ? 'Last ran ' + ago(entry.at) + '; expected every few minutes.' : '';
+    if (state === 'late') return entry && entry.seenAt !== null ? 'Last checked ' + ago(entry.seenAt) + '; expected every minute or so.' : '';
     if (state === 'off') return (entry && entry.detail) || 'Not set up for this install.';
     return '';
   }

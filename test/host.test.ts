@@ -914,8 +914,8 @@ describe('the local setup page', () => {
       try {
         const res = (await (await fetch(at('/api/status'))).json()) as { entries: Record<string, unknown>; bitInProgress: boolean };
         assert.equal(res.bitInProgress, true, 'a fresh health log has not been told the start-up test finished');
-        assert.deepEqual(res.entries['conn-aeroconomy'], { at: (res.entries['conn-aeroconomy'] as { at: unknown }).at, ok: true, detail: null, offLabel: null });
-        assert.deepEqual(res.entries['conn-fshub'], { at: (res.entries['conn-fshub'] as { at: unknown }).at, ok: null, detail: 'No FsHub token is saved.', offLabel: 'NOT CONFIGURED' });
+        assert.deepEqual(res.entries['conn-aeroconomy'], { at: (res.entries['conn-aeroconomy'] as { at: unknown }).at, ok: true, detail: null, offLabel: null, seenAt: (res.entries['conn-aeroconomy'] as { seenAt: unknown }).seenAt });
+        assert.deepEqual(res.entries['conn-fshub'], { at: (res.entries['conn-fshub'] as { at: unknown }).at, ok: null, detail: 'No FsHub token is saved.', offLabel: 'NOT CONFIGURED', seenAt: (res.entries['conn-fshub'] as { seenAt: unknown }).seenAt });
         bot.health.bitFinished();
         const after = (await (await fetch(at('/api/status'))).json()) as { bitInProgress: boolean };
         assert.equal(after.bitInProgress, false);
