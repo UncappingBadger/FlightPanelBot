@@ -387,7 +387,7 @@ describe('what counts as a check having actually run, for the Status page', () =
     refresher: { refreshDue: async () => 0 } as any,
   });
 
-  it('is not marked just because the pass reached it: a count or list of zero, or false, means nothing was due', async () => {
+  it('the very first look at a check marks it OK even with nothing due yet, so a once-a-day check need not sit at "never" until it is', async () => {
     const { jobs, refresher } = steps();
     const health = new HealthLog(() => 1_000);
     const scheduler = new Scheduler(jobs, refresher, {
@@ -398,9 +398,21 @@ describe('what counts as a check having actually run, for the Status page', () =
     });
     await scheduler.tick();
     await scheduler.idle();
-    assert.deepEqual(health.get('reminders'), { at: null, ok: null, detail: null, offLabel: null });
-    assert.deepEqual(health.get('monitors'), { at: null, ok: null, detail: null, offLabel: null });
-    assert.deepEqual(health.get('markets'), { at: null, ok: null, detail: null, offLabel: null });
+    assert.deepEqual(health.get('reminders'), { at: 1_000, ok: true, detail: null, offLabel: null });
+    assert.deepEqual(health.get('monitors'), { at: 1_000, ok: true, detail: null, offLabel: null });
+    assert.deepEqual(health.get('markets'), { at: 1_000, ok: true, detail: null, offLabel: null });
+  });
+
+  it('is not marked again just because a later pass reached it: once the first look is in, a count or list of zero, or false, leaves it as it was', async () => {
+    const { jobs, refresher } = steps();
+    let now = 1_000;
+    const health = new HealthLog(() => now);
+    const scheduler = new Scheduler(jobs, refresher, { health, reminders: { run: async () => 0 } });
+    await scheduler.tick(); // the first look: nothing due, but marked OK anyway
+    assert.equal(health.get('reminders').at, 1_000);
+    now = 2_000;
+    await scheduler.tick(); // nothing due again
+    assert.equal(health.get('reminders').at, 1_000, 'not reset to "just now" by a pass that again found nothing due');
   });
 
   it('is marked once something real happened: a count or list above zero, or true', async () => {
@@ -435,14 +447,19 @@ describe('what counts as a check having actually run, for the Status page', () =
     assert.deepEqual(health.get('reminders'), { at: 1_000, ok: false, detail: 'sheet down', offLabel: null });
   });
 
-  it('a check beside the main pass (weather, hubs, banking) follows the same rule', async () => {
+  it('a check beside the main pass (weather, hubs, banking) follows the same rule, first look included', async () => {
     const { jobs, refresher } = steps();
-    const health = new HealthLog(() => 1_000);
+    let now = 1_000;
+    const health = new HealthLog(() => now);
     const scheduler = new Scheduler(jobs, refresher, { health, weather: { run: async () => false }, banking: { run: async () => true } });
     await scheduler.tick();
     await scheduler.idle();
-    assert.deepEqual(health.get('weather'), { at: null, ok: null, detail: null, offLabel: null });
+    assert.deepEqual(health.get('weather'), { at: 1_000, ok: true, detail: null, offLabel: null }, 'marked OK on the first look, even with nothing due yet');
     assert.equal(health.get('banking').at, 1_000);
+    now = 2_000;
+    await scheduler.tick();
+    await scheduler.idle();
+    assert.equal(health.get('weather').at, 1_000, 'a later pass that again finds nothing due does not reset it');
   });
 });
 

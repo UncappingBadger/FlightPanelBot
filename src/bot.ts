@@ -627,9 +627,13 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
       // Bring every panel up to date after a restart, then start background work.
       for (const p of store.listAllPanels()) panels.schedule(p.id);
       void menus.restore().catch((e) => log.warn('Could not check the task menus', e));
+      // scheduler.start() runs its first pass at once, and every configured check is credited as OK the moment it
+      // first answers without error, whatever it had due (see services/scheduler.ts's `firstLook`): together with
+      // the connection test below, that is the bot's whole built-in test. Neither waits for its own normal interval.
       scheduler.start();
-      // The bot's own built-in test: tries every outside connection at once, so the Status page has a real answer
-      // for each the moment the host opens it, rather than "not tried yet" until the first scheduled job gets to it.
+      // The bot's own built-in test of every outside connection, run the same way: tried at once, so the Status page
+      // has a real answer for each the moment the host opens it, rather than "not tried yet" for however long it
+      // takes.
       void runBit({
         health,
         aeroconomy: aeroPublic,
