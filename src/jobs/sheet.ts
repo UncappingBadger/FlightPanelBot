@@ -310,7 +310,9 @@ function parseScheduleRows(rows: string[][], header: { index: number; names: str
   const iBackup = at((n) => n === 'backuppilot');
   const iAircraft = at((n) => n === 'aircraft' || n === 'aircrafttype');
   // Optional: the exact aircraft for the flight (a registration, e.g. "G-WOLF"), when the sheet has a Tail Number column. Not every airline has one yet.
-  const iTail = at((n) => n === 'tailnumber' || n === 'tail' || n === 'tailno' || n === 'registration' || n === 'reg' || n === 'regno' || n === 'regnumber');
+  // endsWith, not ===, so a header like "Aircraft Registration" or "Plane Tail Number" still matches (canon strips the space, leaving one compound word).
+  const TAIL_SUFFIXES = ['tailnumber', 'tail', 'tailno', 'registration', 'reg', 'regno', 'regnumber'];
+  const iTail = at((n) => TAIL_SUFFIXES.some((s) => n.endsWith(s)));
   const iDone = at((n) => n.startsWith('flightcompleted') || n === 'completed');
   const iProfit = at((n) => PROFIT_COLUMNS.includes(n));
   const iPay = at((n) => PAY_COLUMNS.includes(n));
