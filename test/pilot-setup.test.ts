@@ -180,7 +180,7 @@ describe('My details', () => {
     await handlerFor(customId).handle(d.ctx, f.i);
     return f.calls;
   };
-  const fill = (user: FakeUser, fields: Partial<Record<'fshub' | 'name' | 'account', string>> = {}) =>
+  const fill = (user: FakeUser, fields: Partial<Record<'fshub' | 'name' | 'account' | 'simbrief', string>> = {}) =>
     send(user, `pilot:form:${pid}:me`, { fshub: '4821', name: 'Alex Smith', account: ACCOUNT, ...fields });
   const confirm = (user: FakeUser) => press(user, `pilot:formyes:${pid}:me`);
   const ids = (payload: any): string[] => (payload.components ?? []).flatMap((r: any) => r.toJSON().components.map((c: any) => c.custom_id));
@@ -193,7 +193,7 @@ describe('My details', () => {
     assert.equal(modal.toJSON().custom_id, `pilot:form:${pid}:me`);
     assert.equal(modal.toJSON().title, 'Your pilot details');
     assert.equal(calls.defers.length, 0, 'a form has to be the first answer to a press');
-    assert.deepEqual(values(modal), { fshub: '', name: USER_A.username, account: '' });
+    assert.deepEqual(values(modal), { fshub: '', name: USER_A.username, account: '', simbrief: '' });
   });
 
   it('looks the ID up and asks whether it is theirs, saving nothing until they say yes', async () => {
@@ -228,7 +228,7 @@ describe('My details', () => {
   it('on "No, fix it" opens the form again as it was filled in, and saves nothing', async () => {
     await fill(alice, { fshub: '4821' });
     const calls = await press(alice, `pilot:formno:${pid}:me`);
-    assert.deepEqual(values(calls.modals[0]), { fshub: '4821', name: 'Alex Smith', account: ACCOUNT });
+    assert.deepEqual(values(calls.modals[0]), { fshub: '4821', name: 'Alex Smith', account: ACCOUNT, simbrief: '' });
     assert.equal(h.store.getPilotId(alice.id), null);
   });
 
@@ -265,11 +265,42 @@ describe('My details', () => {
     assert.equal(sheet.info.length, 2);
   });
 
+  it('saves an optional SimBrief pilot ID alongside the FsHub one, and shows it on the card', async () => {
+    await fill(alice, { simbrief: '123456' });
+    const done = await confirm(alice);
+    assert.equal(h.store.getSimbriefId(alice.id), 123456);
+    assert.match(done.edits[0].content as string, /SimBrief ID: 123456/);
+  });
+
+  it('leaves the SimBrief ID off the card, and unset, when the box is left empty', async () => {
+    await fill(alice);
+    const done = await confirm(alice);
+    assert.equal(h.store.getSimbriefId(alice.id), null);
+    assert.doesNotMatch(done.edits[0].content as string, /SimBrief ID/);
+  });
+
+  it('refuses a SimBrief ID it cannot read, same as a bad FsHub one', async () => {
+    const calls = await fill(alice, { simbrief: 'not a number' });
+    assert.match(calls.edits[0].content, /couldn't read that as a SimBrief pilot ID/);
+    assert.match(calls.edits[0].content, /Nothing has been saved\./);
+    assert.equal(h.store.getSimbriefId(alice.id), null);
+  });
+
+  it('offers the SimBrief ID already on file the next time the form opens, and clears it when sent back empty', async () => {
+    await fill(alice, { simbrief: '123456' });
+    await confirm(alice);
+    const edit = await press(alice, `pilot:edit:${pid}`);
+    assert.equal(values(edit.modals[0]).simbrief, '123456');
+
+    await fill(alice, { simbrief: '' });
+    assert.equal(h.store.getSimbriefId(alice.id), null);
+  });
+
   it('does not ask about the ID again when it has not changed, and shows the account on file in the form', async () => {
     await fill(alice);
     await confirm(alice);
     const edit = await press(alice, `pilot:edit:${pid}`);
-    assert.deepEqual(values(edit.modals[0]), { fshub: '4821', name: 'Alex Smith', account: ACCOUNT });
+    assert.deepEqual(values(edit.modals[0]), { fshub: '4821', name: 'Alex Smith', account: ACCOUNT, simbrief: '' });
     const looked = d.fshub!.pilotCalls.length;
     const again = await fill(alice, { name: 'Alex J Smith' });
     assert.match(again.edits[0].content, /Saved to the Pilot Info tab/);
@@ -457,7 +488,7 @@ describe('My details', () => {
       const refused = await firstReserveForm({ account: '123' });
       assert.match(refused.edits[0].content, /isn't an account number/);
       const again = await reserve();
-      assert.deepEqual(values(again.modals[0]), { fshub: '4821', name: 'Alex Smith', account: '123' }, 'only the wrong box needs changing');
+      assert.deepEqual(values(again.modals[0]), { fshub: '4821', name: 'Alex Smith', account: '123', simbrief: '' }, 'only the wrong box needs changing');
       const details = await press(alice, `panel:details:${pid}`);
       assert.equal(values(details.modals[0]).fshub, '4821');
     });

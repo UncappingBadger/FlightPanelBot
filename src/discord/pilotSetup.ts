@@ -2,7 +2,7 @@ import { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, ModalBuilde
 import type { Panel } from '../db/store.js';
 import { str } from '../jobs/import.js';
 import { cleanAccount } from '../services/payroll.js';
-import { parsePilotId } from '../services/pilotId.js';
+import { parsePilotId, parseSimbriefId } from '../services/pilotId.js';
 import { RETRY_PROMISE } from '../services/sheetRetries.js';
 import { plainText, truncate } from '../util/format.js';
 import { BANKING_FORM_INTRO, tokenFromForm } from './banking.js';
@@ -49,6 +49,7 @@ async function submitForm(ctx: BotContext, interaction: ModalSubmitInteraction, 
     fshub: field('fshub'),
     name: str(field('name'), 40) ?? '',
     account: cleanAccount(field('account')),
+    simbrief: field('simbrief'),
     shown: shownWhenOpened ?? savedPilotInfo(ctx.store, panel.id, user.id)?.account ?? '',
     fshubName: null,
     at: ctx.now(),
@@ -105,6 +106,7 @@ async function finish(ctx: BotContext, interaction: ButtonInteraction | ModalSub
   const idChanged = ctx.store.getPilotId(user.id) !== id;
   if (idChanged) rememberPilotId(ctx, user.id, id, draft.fshubName);
   clearAsk(ctx, user.id);
+  ctx.store.setSimbriefId(user.id, draft.simbrief ? (parseSimbriefId(draft.simbrief) as number) : null, ctx.now());
   // Flights they already hold show the new ID in the sheet's ID columns too.
   if (idChanged) await applyPilotId(ctx, user.id);
 
@@ -145,6 +147,7 @@ async function finish(ctx: BotContext, interaction: ButtonInteraction | ModalSub
 /** What is now on file, said to the pilot. */
 function cardText(ctx: BotContext, panel: Panel, discordId: string, draft: Draft, outcome: PilotInfoOutcome, payments: boolean): string {
   const link = ctx.store.getPilotLink(discordId);
+  const simbriefId = ctx.store.getSimbriefId(discordId);
   const account =
     outcome.status === 'saved'
       ? outcome.account
@@ -162,6 +165,7 @@ function cardText(ctx: BotContext, panel: Panel, discordId: string, draft: Draft
   return [
     `**Your pilot details** · ${plainText(truncate(panel.airlineName, 60))}`,
     ...(link ? [`FsHub ID: ${pilotLabel(link.fshubId, link.name)}`] : []),
+    ...(simbriefId !== null ? [`SimBrief ID: ${simbriefId}`] : []),
     `Name: **${plainText(draft.name)}**`,
     ...(outcome.status === 'saved' && outcome.account && draft.account && outcome.account !== draft.account
       ? [`Pay account: ${account} (the tab already had this; to replace it, change the account and send again)`]

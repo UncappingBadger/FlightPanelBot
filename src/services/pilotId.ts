@@ -17,3 +17,12 @@ export function parsePilotId(input: string): number | null {
   }
   return id !== null && id > 0 ? id : null;
 }
+
+/**
+ * A SimBrief pilot ID, optional and unconfirmed (SimBrief has no lookup to check it against, unlike FsHub's). Accepts a bare
+ * number of the 1-7 digits SimBrief's own account page says its IDs run to; nothing else is recognisable as one.
+ */
+export function parseSimbriefId(input: string): number | null {
+  const text = input.trim().replace('#', '');
+  return /^\d{1,7}$/.test(text) && Number(text) > 0 ? Number(text) : null;
+}

@@ -1573,6 +1573,18 @@ export class Store {
     );
   }
 
+  /** The SimBrief pilot ID a person has given, if they have (optional, unlike the FsHub one). */
+  getSimbriefId(discordId: string): number | null {
+    const r = this.get('SELECT simbrief_id FROM pilot_ids WHERE discord_id = ?', discordId);
+    return r ? nn(r.simbrief_id) : null;
+  }
+
+  /** Save or clear (null) the SimBrief pilot ID a person gave. Only ever called alongside `setPilotId`/`rememberPilotId` on the
+   *  same form submission, so the row this updates already exists. */
+  setSimbriefId(discordId: string, simbriefId: number | null, now: number): void {
+    this.run('UPDATE pilot_ids SET simbrief_id = ?, updated_at = ? WHERE discord_id = ?', simbriefId, now, discordId);
+  }
+
   /**
    * Take what an airline's FsHub roster says about who is who. Someone with no saved ID gets the
    * roster's; one whose ID came from a roster before is brought up to date. An ID a pilot typed

@@ -3,7 +3,7 @@ import type { Panel } from '../db/store.js';
 import { str } from '../jobs/import.js';
 import { OPEN_MARK } from '../services/ferrySheet.js';
 import { isAccount } from '../services/payroll.js';
-import { parsePilotId } from '../services/pilotId.js';
+import { parsePilotId, parseSimbriefId } from '../services/pilotId.js';
 import { sheetNameOf, usableSheetName } from '../services/pilotNames.js';
 import { plainText, truncate } from '../util/format.js';
 import type { BotContext } from './context.js';
@@ -27,6 +27,8 @@ export interface FormValues {
   fshub: string;
   name: string;
   account: string;
+  /** Optional: a SimBrief pilot ID, for a future feature that would read a pilot's own filed flight plan. Nothing reads it yet. */
+  simbrief: string;
 }
 
 export function formModal(panelId: number, origin: FormOrigin, values: FormValues): ModalBuilder {
@@ -43,6 +45,7 @@ export function formModal(panelId: number, origin: FormOrigin, values: FormValue
       input('fshub', 'FsHub pilot ID or profile link', '1234, or the link to your FsHub profile', true, 120),
       input('name', 'Your name, as the schedule should show it', 'Alex Smith', true, 40),
       input('account', 'Pay account (empty keeps the one on file)', '9954-0000123', false, 40),
+      input('simbrief', 'SimBrief pilot ID (optional, not used yet)', 'From SimBrief Account Settings', false, 20),
     );
 }
 
@@ -83,6 +86,9 @@ export function problemWith(values: FormValues): string | null {
     return `I can't use that name: a sheet reads a name starting "cancel" as a cancelled flight, and ${OPEN_MARK} as a flight nobody has. Give the name the schedule should show.`;
   }
   if (values.account && !isAccount(values.account)) return "That isn't an account number. It looks like `9954-0000123`. Leave the box empty to keep the account on file.";
+  if (values.simbrief && parseSimbriefId(values.simbrief) === null) {
+    return "I couldn't read that as a SimBrief pilot ID. It's the number under **Your SimBrief Data** on SimBrief's Account Settings page. Leave the box empty if you don't use SimBrief.";
+  }
   return null;
 }
 
@@ -95,17 +101,19 @@ function knownValues(ctx: BotContext, panel: Panel, interaction: Presser): FormV
   const user = interaction.user;
   const member = interaction.member;
   const nickname = member && 'displayName' in member ? (member.displayName as string) : null;
+  const simbriefId = ctx.store.getSimbriefId(user.id);
   const saved: FormValues = {
     fshub: '',
     name: ctx.store.getPilotName(user.id) ?? sheetNameOf(str(nickname, 40), str(user.globalName, 40), user.username),
     account: savedPilotInfo(ctx.store, panel.id, user.id)?.account ?? '',
+    simbrief: simbriefId !== null ? String(simbriefId) : '',
   };
   const id = ctx.store.getPilotId(user.id);
   if (id !== null) return { ...saved, fshub: String(id) };
   // No ID saved yet: whatever they typed before is there again.
   const typed = readDraft(ctx, panel.id, user.id);
   const asked = pendingAsk(ctx, user.id);
-  const values = typed ? { fshub: typed.fshub, name: typed.name, account: typed.account } : saved;
+  const values = typed ? { fshub: typed.fshub, name: typed.name, account: typed.account, simbrief: typed.simbrief } : saved;
   return asked ? { ...values, fshub: String(asked.id) } : values;
 }
 
