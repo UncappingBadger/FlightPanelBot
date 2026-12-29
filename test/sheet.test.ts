@@ -211,6 +211,17 @@ describe('reading a schedule tab', () => {
     assert.equal(byRoute(r.jobs, 'EGLL-EGPH')!.tailNumber, null);
   });
 
+  it('reads the tail number from a compound header too, such as "Aircraft Registration"', () => {
+    // Real WolfAir sheet column: "Aircraft Registration" canonicalizes to one word, "aircraftregistration", which must still be told apart from the plain "Aircraft" column right next to it.
+    const csv = [
+      'Flight No,Route,Pilot,Date,Landing Window UTC,Aircraft Registration,Aircraft',
+      'WLF1,EGLL-EGKK,Sam,11/12/2026,0800-1000z,G-WOLF,B738',
+    ].join('\n');
+    const r = parseSheetCsv(csv, T0);
+    assert.equal(r.jobs.length, 1);
+    assert.deepEqual([r.jobs[0]!.tailNumber, r.jobs[0]!.aircraft], ['G-WOLF', 'B738']);
+  });
+
   it('finds the header even when a title sits above it, and keeps row numbers true', () => {
     const csv = ['Our schedule,,,', '', HEADER, 'ABC,11/13/2026,0600-2359z,,,,A320,FALSE,FALSE,,,,'].join('\n');
     const r = parseSheetCsv(csv, T0);
