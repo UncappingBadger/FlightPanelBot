@@ -415,14 +415,15 @@ export interface JobView {
 }
 
 /**
- * The private messages a person can turn off: 'completed' (the bot completed a flight of theirs from FsHub) and 'takeoff' (the
- * late-departure warning, to a pilot or to a backup). Anything about what they reserved, released or stand by for is not one of
- * these; it always goes out.
+ * The private messages a person can turn off: 'completed' (the bot completed a flight of theirs from FsHub), 'takeoff' (the
+ * late-departure warning, to a pilot or to a backup) and 'advisory' (1.0's flight-plan advisory, services/flightAdvisor.ts:
+ * their live ETA is trending meaningfully outside their flight's window). Anything about what they reserved, released or stand
+ * by for is not one of these; it always goes out.
  */
-export type NoticeKind = 'completed' | 'takeoff' | 'landing';
-export const NOTICE_KINDS: readonly NoticeKind[] = ['completed', 'takeoff', 'landing'];
+export type NoticeKind = 'completed' | 'takeoff' | 'landing' | 'advisory';
+export const NOTICE_KINDS: readonly NoticeKind[] = ['completed', 'takeoff', 'landing', 'advisory'];
 /** The column of `user_prefs` for each (a fixed list, so no text from outside is ever put in a query). */
-const NOTICE_COLUMN: Record<NoticeKind, string> = { completed: 'notify_completed', takeoff: 'notify_takeoff', landing: 'notify_landing' };
+const NOTICE_COLUMN: Record<NoticeKind, string> = { completed: 'notify_completed', takeoff: 'notify_takeoff', landing: 'notify_landing', advisory: 'notify_advisory' };
 
 export type SessionStep ='await_pilot' | 'await_code' | 'await_mode' | 'await_legs' | 'await_confirm';
 
@@ -1903,6 +1904,20 @@ export class Store {
     this.run('INSERT OR IGNORE INTO departure_warnings(job_id, discord_id, sent_at) VALUES (?,?,?)', jobId, discordId, now);
   }
 
+  /** Whether this person has already been told about this flight's current episode of running early or late (services/flightAdvisor.ts). */
+  wasAdvised(jobId: number, discordId: string): boolean {
+    return this.get('SELECT 1 AS x FROM flight_advisories WHERE job_id = ? AND discord_id = ?', jobId, discordId) !== undefined;
+  }
+
+  markAdvised(jobId: number, discordId: string, now: number): void {
+    this.run('INSERT OR IGNORE INTO flight_advisories(job_id, discord_id, sent_at) VALUES (?,?,?)', jobId, discordId, now);
+  }
+
+  /** The flight is back within grace: anyone told about its last episode can be told again if it drifts out a second time. */
+  clearAdvised(jobId: number): void {
+    this.run('DELETE FROM flight_advisories WHERE job_id = ?', jobId);
+  }
+
   /** The FsHub pilots who flew the airline's flights most recently (each once), newest first. */
   recentFshubPilotIds(panelId: number, limit: number): number[] {
     return this.all('SELECT pilot_id FROM fshub_flights WHERE panel_id = ? GROUP BY pilot_id ORDER BY MAX(arrived_at) DESC LIMIT ?', panelId, limit).map((r) => n(r.pilot_id));
@@ -2163,7 +2178,7 @@ export class Store {
 
   /** Which optional private messages this person wants. */
   getNotices(discordId: string): Record<NoticeKind, boolean> {
-    return { completed: this.wantsNotice(discordId, 'completed'), takeoff: this.wantsNotice(discordId, 'takeoff'), landing: this.wantsNotice(discordId, 'landing') };
+    return Object.fromEntries(NOTICE_KINDS.map((k) => [k, this.wantsNotice(discordId, k)])) as Record<NoticeKind, boolean>;
   }
 
   setNotice(discordId: string, kind: NoticeKind, on: boolean, now: number): void {

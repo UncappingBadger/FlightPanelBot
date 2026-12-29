@@ -72,6 +72,7 @@ import { HealthLog } from './services/health.js';
 import { runBit } from './services/bitTest.js';
 import { HourlySlot } from './services/hourlySlot.js';
 import { FlightEtas } from './services/flightEtas.js';
+import { FlightAdvisor } from './services/flightAdvisor.js';
 import { LiveTracker } from './services/liveTracker.js';
 import { DEBUG_SHEET_INTERVAL_MS, SourceRefresher } from './services/refresh.js';
 import { ReminderService } from './services/reminders.js';
@@ -314,6 +315,8 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   let twitch: TwitchBridge | null = null;
   panels.etas = etas;
   const departures = new DepartureWarnings(store, jobs, new FlightTimes(store, airports), async (discordId, content) => (await notifier?.dm(discordId, content)) === true, { logger: log, live });
+  // 1.0's flight-plan advisory, still being checked against real flights: see services/flightAdvisor.ts.
+  const advisor = new FlightAdvisor({ store, feed: liveFeed, send: sendDm, logger: log });
   // A short note once a day to one person, when a host has named them (nothing is sent otherwise).
   let airlineSeen: { at: number; name: string | null } | null = null;
   const airlineOf = async (userId: string): Promise<string | null> => {
@@ -432,6 +435,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     etas: timed('landing times', etas),
     numbers: timed('Aeroconomy numbers', aeroNumbers),
     departures: timed('departure warnings', departures),
+    advisor: timed('flight-plan advisory', advisor),
     ...(writeback
       ? (() => {
           const backupCheck = new BackupSheetCheck({ store, writeback, logger: log });

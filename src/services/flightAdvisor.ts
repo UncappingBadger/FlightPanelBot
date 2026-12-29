@@ -1,22 +1,23 @@
 /**
  * 1.0's flight-plan safety net: while a flight is in the air, compares FsHub's live feed against the panel's own landing window
  * and, when the trajectory would land meaningfully too early or too late, works out whether a speed change alone (within what the
- * aircraft can actually do) would fix it.
- *
- * Deliberately NOT wired to send anything to a pilot yet: `FlightAdvisor.run()` only computes and logs advisories (see the module
- * doc on `Advisory` for exactly what it does and does not know, and the altitude caveat in particular). DM wording, how early to
- * warn, and whether a server owner can turn it off belong to a later pass once the numbers themselves have been checked against
- * real flights.
+ * aircraft can actually do) would fix it, and DMs whoever holds that leg once per such episode (see `Advisory` for exactly what
+ * it does and does not know, and the altitude caveat in particular; see `adviceText` for exactly what the DM says).
  */
 import type { JobView, Panel, Store } from '../db/store.js';
+import { plainText, routeText, truncate, ts } from '../util/format.js';
 import { envelopeFor, type AircraftEnvelope } from './aircraftPerformance.js';
+import type { SendDm } from './departureWarnings.js';
 import { callsignCode, isOwnFlight, matchFlight } from './flightEtas.js';
 import type { AirlineFlight, LiveFeed } from '../fshub/liveFeed.js';
+import { NOTICE_HINT } from './notices.js';
 import { appNow, since } from '../util/clock.js';
 import { silentLogger, type Logger } from '../util/log.js';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
+/** After an advisory DM could not be delivered (closed DMs), try again after this long, same as the departure warning's own retry. */
+const RETRY_AFTER_FAILURE_MS = 10 * 60_000;
 
 /** How far inside the window a corrected landing should aim for, rather than straight at the edge: an estimate that drifts a
  *  little after the suggestion is followed should still land inside the window, not just outside it the other way. */
@@ -48,6 +49,8 @@ export interface Advisory {
   legNo: number;
   callsign: string;
   aircraftIcao: string | null;
+  dep: string;
+  arr: string;
   /** How the live trajectory compares with the window: negative means projected early, positive means projected late, in minutes. */
   deviationMinutes: number;
   early: boolean;
@@ -104,7 +107,7 @@ export interface CorrectionInputs {
  * (minus the four fields the caller fills in, which only it knows): even with no distance or TAS yet, the deviation itself is
  * still worth reporting, just with every figure after it null, because the bot does not guess at those.
  */
-export function correctionFor(i: CorrectionInputs): Omit<Advisory, 'jobId' | 'code' | 'legNo' | 'callsign' | 'aircraftIcao'> | null {
+export function correctionFor(i: CorrectionInputs): Omit<Advisory, 'jobId' | 'code' | 'legNo' | 'callsign' | 'aircraftIcao' | 'dep' | 'arr'> | null {
   const early = i.liveEtaAt < i.windowFrom - i.graceMs;
   const late = i.liveEtaAt > i.windowTo + i.graceMs;
   if (!early && !late) return null;
@@ -149,9 +152,40 @@ interface MatchedFlight {
   legNo: number;
 }
 
+/** What the DM says. Always hedges: this is FsHub's live feed turned into an estimate, never a measurement, and the pilot's own
+ *  judgement and fuel state always come first. */
+export function adviceText(panel: Pick<Panel, 'airlineName'>, advisory: Advisory): string {
+  const airline = plainText(truncate(panel.airlineName, 60));
+  const route = routeText([{ dep: advisory.dep, arr: advisory.arr }]);
+  const flownAs = advisory.callsign !== advisory.code ? ` (flying as ${advisory.callsign})` : '';
+  const windowLine = `Its window is ${ts(advisory.windowFrom, 't')} to ${ts(advisory.windowTo, 't')}; right now it looks like landing ${ts(advisory.liveEtaAt, 't')} (${ts(advisory.liveEtaAt, 'R')}).`;
+  const lines = [
+    `✈️ **${airline}**: **${advisory.code}** (${route})${flownAs} is trending **${advisory.early ? 'EARLY' : 'LATE'}** by about ${Math.abs(advisory.deviationMinutes)} min against its window.`,
+    windowLine,
+  ];
+  if (advisory.currentTasKt !== null && advisory.impliedGroundspeedKt !== null) {
+    const wind = advisory.windComponentKt === null ? null : advisory.windComponentKt >= 0 ? `a ${Math.round(advisory.windComponentKt)} kt tailwind component` : `a ${Math.round(-advisory.windComponentKt)} kt headwind component`;
+    lines.push(`Flying at ${Math.round(advisory.currentTasKt)} kt TAS${advisory.aircraftIcao ? ` (${advisory.aircraftIcao})` : ''}, implying a groundspeed of about ${Math.round(advisory.impliedGroundspeedKt)} kt${wind ? ` - ${wind} on this track` : ''}.`);
+  }
+  if (advisory.suggestedTasKt !== null) {
+    const verb = advisory.early ? 'Slowing to' : 'Speeding up to';
+    lines.push(`${verb} about **${advisory.suggestedTasKt} kt TAS** would be expected to land it a little inside the window instead of right on the edge.`);
+    if (!advisory.reachableBySpeedAlone) {
+      lines.push("That's about as far as this aircraft's normal cruise speed goes either way - a different altitude or route might help more than speed alone, but this doesn't have the data to work that out for you.");
+    }
+  } else {
+    lines.push("There isn't yet enough of a read on your speed or distance to suggest a figure.");
+  }
+  lines.push("This is only an estimate from FsHub's live feed, not a measurement - it knows nothing of your fuel state, so always fly what's safe over what closes the gap.");
+  lines.push(NOTICE_HINT);
+  return lines.join('\n');
+}
+
 export interface FlightAdvisorDeps {
   store: Store;
   feed: Pick<LiveFeed, 'airlineFlights'>;
+  /** DMs the pilot holding the leg. Left out, nothing is ever sent: advisories are only computed and logged (how `run()` behaved before this was wired up). */
+  send?: SendDm;
   logger?: Logger;
   now?: () => number;
   /** How far outside the window counts as worth an advisory, in ms; `ADVISORY_GRACE_DEFAULT_MS` when left out. */
@@ -170,6 +204,7 @@ export class FlightAdvisor {
   private lastPollAt: number | null = null;
   /** The advisories from the most recent pass, by job ID (one leg flown at a time, so one advisory per job is enough). */
   private current = new Map<number, Advisory>();
+  private readonly failedAt = new Map<string, number>();
 
   constructor(private readonly d: FlightAdvisorDeps) {
     this.now = d.now ?? appNow;
@@ -204,23 +239,23 @@ export class FlightAdvisor {
     const next = new Map<number, Advisory>();
     const codes = [...byAirline.keys()];
     const results = await Promise.allSettled(codes.map((abbr) => this.d.feed.airlineFlights(abbr)));
-    codes.forEach((abbr, i) => {
+    for (const [i, abbr] of codes.entries()) {
       const panels = byAirline.get(abbr) as Panel[];
       const r = results[i]!;
       if (r.status === 'rejected') {
         this.log.debug(`[flightAdvisor] live feed (${abbr}): ${r.reason instanceof Error ? r.reason.message : r.reason}`);
-        return;
+        continue;
       }
       const own = r.value.filter((f) => isOwnFlight(f, abbr));
       this.log.debug(`[flightAdvisor] ${abbr}: ${own.length} of ${r.value.length} live flight(s) are this airline's own`);
-      for (const panel of panels) this.checkPanel(panel, own, now, next);
-    });
+      for (const panel of panels) await this.checkPanel(panel, own, now, next);
+    }
 
     this.current = next;
     return next.size;
   }
 
-  private checkPanel(panel: Panel, own: AirlineFlight[], now: number, next: Map<number, Advisory>): void {
+  private async checkPanel(panel: Panel, own: AirlineFlight[], now: number, next: Map<number, Advisory>): Promise<void> {
     const views = this.d.store.listOpenJobViews(panel.id);
     const matched: MatchedFlight[] = [];
     for (const flight of own) {
@@ -246,9 +281,12 @@ export class FlightAdvisor {
       });
       if (!result) {
         this.log.debug(`[flightAdvisor] ${panel.airlineName} ${code}: ETA ${new Date(liveEtaAt).toISOString()} is within grace of the window ${new Date(windowFrom).toISOString()}-${new Date(windowTo).toISOString()}`);
+        // Back inside grace: this episode is over, so being told about it again counts as a new one.
+        this.d.store.clearAdvised(jobId);
         continue;
       }
-      const advisory: Advisory = { ...result, jobId, code, legNo, callsign: flight.callsign ?? code, aircraftIcao: flight.aircraftIcao ?? null };
+      const leg = view.legs.find((l) => l.legNo === legNo)!;
+      const advisory: Advisory = { ...result, jobId, code, legNo, callsign: flight.callsign ?? code, aircraftIcao: flight.aircraftIcao ?? null, dep: leg.dep, arr: leg.arr };
       next.set(jobId, advisory);
       this.log.debug(
         `[flightAdvisor] ${panel.airlineName} ${code} (${flight.aircraftIcao ?? 'unknown type'}): projected ${advisory.early ? 'EARLY' : 'LATE'} by ${Math.abs(advisory.deviationMinutes)} min` +
@@ -257,6 +295,36 @@ export class FlightAdvisor {
             ? ' -- no speed/distance yet, cannot suggest a figure'
             : ` -- suggest ${advisory.suggestedTasKt} kt TAS${advisory.reachableBySpeedAlone ? '' : ' (outside the normal cruise band: speed alone may not be enough)'}`),
       );
+      await this.tellPilot(panel, view, legNo, jobId, now, advisory);
     }
+  }
+
+  /** DMs whoever holds this leg, unless they have opted out, already been told about this episode, this advisory has no
+   *  `send` wired up (log-only), or a recent attempt to reach them already failed. */
+  private async tellPilot(panel: Panel, view: JobView, legNo: number, jobId: number, now: number, advisory: Advisory): Promise<void> {
+    if (!this.d.send) return;
+    const discordId = view.legs.find((l) => l.legNo === legNo)?.holder?.discordId;
+    if (!discordId) {
+      this.log.debug(`[flightAdvisor] ${panel.airlineName} ${advisory.code}: nobody holds this leg, nothing to DM`);
+      return;
+    }
+    if (!this.d.store.wantsNotice(discordId, 'advisory')) return;
+    if (this.d.store.wasAdvised(jobId, discordId)) return;
+    const failed = this.failedAt.get(`${jobId}:${discordId}`);
+    if (failed !== undefined && since(failed, now) < RETRY_AFTER_FAILURE_MS) return;
+
+    let ok = false;
+    try {
+      ok = await this.d.send(discordId, adviceText(panel, advisory));
+    } catch (e) {
+      this.log.debug(`[flightAdvisor] Could not send an advisory to ${discordId}`, e);
+    }
+    if (!ok) {
+      this.failedAt.set(`${jobId}:${discordId}`, now);
+      return;
+    }
+    this.failedAt.delete(`${jobId}:${discordId}`);
+    this.d.store.markAdvised(jobId, discordId, now);
+    this.log.info(`[flightAdvisor] Told ${discordId} that ${advisory.code} is trending ${advisory.early ? 'early' : 'late'} by ${Math.abs(advisory.deviationMinutes)} min`);
   }
 }

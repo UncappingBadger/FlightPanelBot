@@ -950,6 +950,20 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE flight_monitors ADD COLUMN ground_seen INTEGER NOT NULL DEFAULT 0;
   `,
+  // v57: 1.0's flight-plan advisory (services/flightAdvisor.ts), DMing a pilot when their live ETA is trending meaningfully outside their
+  // flight's window. 'flight_advisories' is who has already been told about the flight's current episode of running early or late, so
+  // they are not told again every poll; it is cleared once the trajectory is back within grace, so a later episode on the same flight
+  // can tell them again. 'notify_advisory' is the person's own switch, on until they say otherwise, like the other optional messages.
+  `
+  CREATE TABLE flight_advisories (
+    job_id     INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    discord_id TEXT NOT NULL,
+    sent_at    INTEGER NOT NULL,
+    PRIMARY KEY (job_id, discord_id)
+  );
+
+  ALTER TABLE user_prefs ADD COLUMN notify_advisory INTEGER NOT NULL DEFAULT 1;
+  `,
 ];
 
 export function openDatabase(path: string): DatabaseSync {

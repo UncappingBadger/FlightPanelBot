@@ -75,6 +75,9 @@ export interface SchedulerOptions {
   payroll?: { run(): Promise<unknown> };
   /** Warns pilots (and their backups) shortly before the latest take-off that still makes a flight's window. Runs in the same lane, after the FsHub reads. */
   departures?: { run(): Promise<unknown> };
+  /** 1.0's flight-plan advisory (services/flightAdvisor.ts): tells a pilot in the air when their live ETA is trending meaningfully outside their flight's
+   *  window. Runs in the same lane, right after the departure warnings, for the same reason (the live feed is current by then). */
+  advisor?: { run(): Promise<unknown> };
   /** Puts backup pilots that are not in the airline's sheet yet there (once an hour). Runs in the same lane, after the reads and completions. */
   backups?: { run(): Promise<unknown> };
   /** Tries again the changes to the sheets that did not take. Runs in the same lane, before the backup pilots. */
@@ -106,6 +109,7 @@ export class Scheduler {
   private readonly fshub: SchedulerOptions['fshub'];
   private readonly autoComplete: SchedulerOptions['autoComplete'];
   private readonly departures: SchedulerOptions['departures'];
+  private readonly advisor: SchedulerOptions['advisor'];
   private readonly live: SchedulerOptions['live'];
   private readonly etas: SchedulerOptions['etas'];
   private readonly numbers: SchedulerOptions['numbers'];
@@ -144,6 +148,7 @@ export class Scheduler {
     this.fshub = opts.fshub;
     this.autoComplete = opts.autoComplete;
     this.departures = opts.departures;
+    this.advisor = opts.advisor;
     this.live = opts.live;
     this.etas = opts.etas;
     this.numbers = opts.numbers;
@@ -179,7 +184,7 @@ export class Scheduler {
    * overlapping lane is skipped just as an overlapping pass is.
    */
   private startLane(): Promise<void> {
-    if (this.stopped || this.laneRunning || (!this.fshub && !this.autoComplete && !this.live && !this.etas && !this.monitors && !this.numbers && !this.departures && !this.daily && !this.doris && !this.operations && !this.ferries && !this.service && !this.fleetUpdate && !this.payroll && !this.backups && !this.retries)) return this.lane;
+    if (this.stopped || this.laneRunning || (!this.fshub && !this.autoComplete && !this.live && !this.etas && !this.monitors && !this.numbers && !this.departures && !this.advisor && !this.daily && !this.doris && !this.operations && !this.ferries && !this.service && !this.fleetUpdate && !this.payroll && !this.backups && !this.retries)) return this.lane;
     this.laneRunning = true;
     this.lane = (async () => {
       try {
@@ -202,6 +207,8 @@ export class Scheduler {
         // After the FsHub reads, so a leg FsHub has just shown flown is not warned about; and here, not in the main pass, because the
         // first look at an airport can mean a large download.
         await this.step(this.departures, 'departures', 'Departure warnings failed');
+        // Same reason as the departure warnings: the live feed is current by now.
+        await this.step(this.advisor, 'advisor', 'Flight-plan advisory failed');
         // Changes to the sheets that did not take a few minutes ago.
         await this.step(this.retries, 'retries', 'Trying sheet changes again failed');
         // Backup pilots put down before they were written in the sheet, or while it could not be reached.

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { LiveFeedError, type AirlineFlight } from '../src/fshub/liveFeed.js';
 import { envelopeFor } from '../src/services/aircraftPerformance.js';
-import { ADVISORY_GRACE_DEFAULT_MS, correctionFor, FlightAdvisor, impliedGroundspeed, TARGET_BUFFER_MS, type Advisory } from '../src/services/flightAdvisor.js';
-import { HOUR, T0, makeHarness, sj, type Harness } from './helpers.js';
+import { ADVISORY_GRACE_DEFAULT_MS, adviceText, correctionFor, FlightAdvisor, impliedGroundspeed, TARGET_BUFFER_MS, type Advisory } from '../src/services/flightAdvisor.js';
+import { HOUR, T0, USER_A, USER_B, makeHarness, sj, type Harness } from './helpers.js';
 
 const MIN = 60_000;
 const NOW = T0 + 6 * HOUR;
@@ -179,5 +179,112 @@ describe('FlightAdvisor: following the panels that follow flights live', () => {
     feed.failing = true;
     await assert.doesNotReject(() => advisor.run());
     assert.deepEqual(advisor.all(), []);
+  });
+});
+
+/* ------------------------------------------------------------------ DMing the pilot */
+
+describe('FlightAdvisor: telling the pilot', () => {
+  let h: Harness;
+  let feed: FakeFeed;
+  let advisor: FlightAdvisor;
+  let sent: Array<{ to: string; content: string }>;
+  let deliverable: boolean;
+  const pid = () => h.panel.id;
+  const idOf = (key: string) => h.store.listOpenJobViews(pid()).find((v) => v.job.sourceKey === key)!.job.id;
+  const minute = async (n = 1) => {
+    h.clock.advance(n * MIN);
+    await advisor.run();
+  };
+
+  beforeEach(async () => {
+    h = await makeHarness();
+    h.clock.now = NOW;
+    feed = new FakeFeed();
+    sent = [];
+    deliverable = true;
+    advisor = new FlightAdvisor({
+      store: h.store,
+      feed,
+      now: () => h.clock.now,
+      send: async (discordId, content) => {
+        sent.push({ to: discordId, content });
+        return deliverable;
+      },
+    });
+    h.jobs.sync(pid(), [sj('a', 'EGLL-EGKK', { availableFrom: NOW, deadline: NOW + 2 * HOUR })]);
+    h.jobs.reserve(idOf('a'), [1], USER_A);
+  });
+  afterEach(async () => {
+    await h.close();
+  });
+
+  it('DMs whoever holds the leg once it is trending well outside its window, with the hedges and the opt-out hint', async () => {
+    feed.flights = [flight({ etaMinutes: 400 })];
+    await advisor.run();
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0]!.to, USER_A.discordId);
+    const text = sent[0]!.content;
+    assert.match(text, /is trending \*\*LATE\*\*/);
+    assert.match(text, /not a measurement/);
+    assert.match(text, /notifications` to switch them off/);
+    assert.equal(text, adviceText(h.panel, advisor.forJob(idOf('a'))!), 'the DM is exactly adviceText\'s own rendering of the live advisory');
+  });
+
+  it('does not DM twice for the same episode, even across many polls', async () => {
+    feed.flights = [flight({ etaMinutes: 400 })];
+    await advisor.run();
+    await minute(2);
+    await minute(2);
+    assert.equal(sent.length, 1);
+    assert.equal(h.store.wasAdvised(idOf('a'), USER_A.discordId), true);
+  });
+
+  it('DMs again once the episode clears and a new one starts', async () => {
+    feed.flights = [flight({ etaMinutes: 400 })];
+    await advisor.run();
+    assert.equal(sent.length, 1);
+    feed.flights = [flight({ etaMinutes: 60 })]; // back inside the window: the episode is over
+    await minute(2);
+    assert.equal(h.store.wasAdvised(idOf('a'), USER_A.discordId), false, 'cleared');
+    feed.flights = [flight({ etaMinutes: 400 })]; // drifts out again: a new episode
+    await minute(2);
+    assert.equal(sent.length, 2);
+  });
+
+  it('does not DM someone who has switched advisories off, but still computes the advisory', async () => {
+    h.store.setNotice(USER_A.discordId, 'advisory', false, NOW);
+    feed.flights = [flight({ etaMinutes: 400 })];
+    await advisor.run();
+    assert.equal(sent.length, 0);
+    assert.ok(advisor.forJob(idOf('a')), 'still tracked internally');
+  });
+
+  it('does not mark it sent when delivery fails, and tries again after the retry window, not before', async () => {
+    deliverable = false;
+    feed.flights = [flight({ etaMinutes: 400 })];
+    await advisor.run();
+    assert.equal(sent.length, 1);
+    assert.equal(h.store.wasAdvised(idOf('a'), USER_A.discordId), false, 'a failed send is not marked as told');
+    deliverable = true;
+    await minute(2); // well inside the 10-minute retry window
+    assert.equal(sent.length, 1, 'not retried yet');
+    await minute(9); // past it
+    assert.equal(sent.length, 2, 'retried once the window has passed');
+    assert.equal(h.store.wasAdvised(idOf('a'), USER_A.discordId), true);
+  });
+
+  it('sends nothing at all, and marks nothing, for a job with no advisory', async () => {
+    feed.flights = [flight({ etaMinutes: 60 })]; // inside the window
+    await advisor.run();
+    assert.equal(sent.length, 0);
+  });
+
+  it('is only computed and logged, never sent, when no `send` is wired up', async () => {
+    const logOnly = new FlightAdvisor({ store: h.store, feed, now: () => h.clock.now });
+    feed.flights = [flight({ etaMinutes: 400 })];
+    await logOnly.run();
+    assert.ok(logOnly.forJob(idOf('a')), 'the advisory itself is still there');
+    assert.equal(h.store.wasAdvised(idOf('a'), USER_A.discordId), false);
   });
 });

@@ -14,11 +14,11 @@ export function noticesText(prefs: Record<NoticeKind, boolean>, note = ''): stri
   return [
     ...(note ? [note, ''] : []),
     '🔔 **Your notifications**',
-    'I send three kinds of message that you can switch off:',
+    'I send a few kinds of message that you can switch off:',
     ...NOTICE_KINDS.map((k) => `• **${NOTICE_INFO[k].name}**: ${state(prefs[k])}. ${NOTICE_INFO[k].what}`),
     '',
     'What I tell you about your reservations always stays on: a flight of yours being released or removed, a backup spot ending, and a manager changing your FsHub pilot ID. So does every answer to something you did yourself.',
-    'Press a button to switch one, or send me `notifications completed off`, `notifications takeoff on`, `notifications off` (all three) or `notifications on`.',
+    'Press a button to switch one, or send me `notifications completed off`, `notifications takeoff on`, `notifications off` (all of them) or `notifications on`.',
   ].join('\n');
 }
 

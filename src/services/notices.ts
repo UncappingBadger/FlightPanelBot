@@ -18,6 +18,10 @@ export const NOTICE_INFO: Record<NoticeKind, { name: string; what: string }> = {
     name: 'Hard-landing remarks',
     what: 'When FsHub shows you landed very hard, a light-hearted message about it. A normal landing never gets one. (An airline that links pay to landing safety also sends a safety notice first, and that is not optional: it is about your pay. This message, if you keep it on, follows it.)',
   },
+  advisory: {
+    name: 'In-flight timing advisories',
+    what: "While you're in the air, a heads-up if your live ETA is trending meaningfully early or late for your flight's window, with a rough idea of a speed that might put it back inside. It's only an estimate from FsHub's live feed, never a measurement, and never outweighs your own judgement or fuel state.",
+  },
 };
 
 /** The line at the bottom of an optional message, so the person knows they can switch it off. */
@@ -35,6 +39,7 @@ const CATEGORY: Record<NoticeKind, RegExp> = {
   completed: /complet|\bdone\b|fshub/i,
   takeoff: /take[\s-]?off|depart|warn|\blate\b|heads/i,
   landing: /\bland(?:ing|ings|ed)?\b|touchdown|\bhard\b|thump|bounce|remark|joke|funny|banter|kevin/i,
+  advisory: /advis|\beta\b|timing|trend|speed|early/i,
 };
 
 /**
