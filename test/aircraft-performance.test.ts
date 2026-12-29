@@ -33,13 +33,20 @@ describe('aircraft performance envelopes', () => {
   });
 
   it('falls back to the broad class (aircraftSpeeds.ts) for a type the precise table has no figures for, known but wider', () => {
-    // MD11 is a widebody in aircraftSpeeds.ts but has no entry of its own in the precise table.
-    const cls = speedFor('MD11');
-    const e = envelopeFor('MD11');
+    // DC10 is a widebody in aircraftSpeeds.ts but has no entry of its own in the precise table.
+    const cls = speedFor('DC10');
+    const e = envelopeFor('DC10');
     assert.equal(e.known, false);
     assert.equal(e.typicalCruiseKt, cls.kt);
     assert.ok(e.cruiseMinKt < cls.kt && e.cruiseMaxKt > cls.kt, 'the fallback band straddles the class speed');
     assert.equal(e.ceilingFt, 37_000, 'a safe, ordinary cruise altitude when there is no ceiling figure of its own');
+  });
+
+  it('gives the MD-11 its own ceiling and cruise band, not the widebody fallback', () => {
+    const e = envelopeFor('MD11');
+    assert.equal(e.known, true);
+    assert.equal(e.ceilingFt, 43_000);
+    assert.deepEqual([e.cruiseMinKt, e.cruiseMaxKt], [465, 510]);
   });
 
   it('still returns a usable envelope for a type nobody has heard of, as "a typical airliner"', () => {
