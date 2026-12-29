@@ -2,7 +2,8 @@
  * 1.0's airframe/manifest safety net: while a pilot is on one of the airline's own flights (from taxi-out onward), checks that FsHub's
  * live feed actually sees them in one of the airline's registered Aeroconomy aircraft, and that Aeroconomy's own manifest for that leg
  * right now is assigned to that same aircraft - so a pilot never flies a leg that will not count towards the airline's economy without
- * being told while there is still time to fix it. DMs whoever holds the leg once per such episode, the same way flightAdvisor.ts does.
+ * being told while there is still time to fix it. DMs whoever holds the leg once per such episode, the same way flightAdvisor.ts does -
+ * mandatorily, since this exists to catch the very case an opt-out could itself cause.
  *
  * Aeroconomy's contracts/manifests API is deliberately slow (a request every couple of seconds, so reading every one of an airline's
  * active contracts takes minutes), so the full flight-number -> manifest map is rebuilt in the background every `CACHE_REFRESH_MS`
@@ -16,7 +17,6 @@ import type { SendDm } from './departureWarnings.js';
 import { callsignCode, matchFlight, namesOf } from './flightEtas.js';
 import type { AirlineFlight, LiveFeed } from '../fshub/liveFeed.js';
 import type { AeroconomyClient, AeroFlight } from '../aeroconomy/client.js';
-import { NOTICE_HINT } from './notices.js';
 import { appNow, since } from '../util/clock.js';
 import { silentLogger, type Logger } from '../util/log.js';
 
@@ -96,7 +96,7 @@ export function warningText(panel: Pick<Panel, 'airlineName'>, code: string, cal
             ? "Aeroconomy's manifest for this leg has not been assigned to an aircraft yet, so flying it will not count towards the airline's economy as it stands."
             : `Aeroconomy's manifest for this leg is assigned to a different aircraft (serial ${problem.manifestSerial}), not the one FsHub sees you in, so flying it will not count towards the airline's economy as it stands.`),
     "This comes from FsHub's live feed and Aeroconomy's own manifest for the leg, not a measurement of anything in your sim - if it looks wrong, give it a minute, since either can lag a little right after a change.",
-    NOTICE_HINT,
+    'This is a mandatory safety check and cannot be switched off.',
   ];
   return lines.join('\n');
 }
@@ -199,13 +199,12 @@ export class AirframeMonitor {
     }
   }
 
-  /** DMs whoever holds this leg, unless they have opted out, already been told about this episode, or a recent attempt to reach them already failed. */
+  /** DMs whoever holds this leg, mandatorily: unless they have already been told about this episode, or a recent attempt to reach them already failed. */
   private async tellPilot(panel: Panel, view: JobView, legNo: number, jobId: number, now: number, flight: AirlineFlight, problem: AirframeProblem): Promise<void> {
     if (!this.d.send) return;
     const leg = view.legs.find((l) => l.legNo === legNo);
     const discordId = leg?.holder?.discordId;
     if (!discordId || !leg) return;
-    if (!this.d.store.wantsNotice(discordId, 'airframe')) return;
     if (this.d.store.wasAirframeWarned(jobId, discordId)) return;
     const failed = this.failedAt.get(`${jobId}:${discordId}`);
     if (failed !== undefined && since(failed, now) < RETRY_AFTER_FAILURE_MS) return;

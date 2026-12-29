@@ -968,7 +968,7 @@ export const MIGRATIONS: string[] = [
   // simulator's aircraft against the airline's Aeroconomy fleet, and whether Aeroconomy's own manifest for that leg right now is assigned
   // to that same aircraft, DMing whoever holds the leg when either is not so (nobody flies a leg that will not count towards the airline's
   // economy without being told). 'flight_airframe_warnings' is who has already been told about the flight's current episode of this, same
-  // shape and the same reason as 'flight_advisories'; 'notify_airframe' is the person's own switch, on until they say otherwise.
+  // shape and the same reason as 'flight_advisories'. Mandatory, like the radar-contact check (v59): no 'notify_*' switch to miss.
   `
   CREATE TABLE flight_airframe_warnings (
     job_id     INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
@@ -976,8 +976,6 @@ export const MIGRATIONS: string[] = [
     sent_at    INTEGER NOT NULL,
     PRIMARY KEY (job_id, discord_id)
   );
-
-  ALTER TABLE user_prefs ADD COLUMN notify_airframe INTEGER NOT NULL DEFAULT 1;
   `,
   // v59: 1.0's radar-contact check (services/departureWarnings.ts), at the same moment and against the same flight a departure
   // warning is worked out for: whether FsHub's live feed has the pilot in contact at all, telling them either way (a confirmation

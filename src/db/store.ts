@@ -416,20 +416,20 @@ export interface JobView {
 
 /**
  * The private messages a person can turn off: 'completed' (the bot completed a flight of theirs from FsHub), 'takeoff' (the
- * late-departure warning, to a pilot or to a backup), 'advisory' (1.0's flight-plan advisory, services/flightAdvisor.ts:
- * their live ETA is trending meaningfully outside their flight's window) and 'airframe' (1.0's airframe/manifest safety net,
- * services/airframeMonitor.ts: FsHub does not see them in one of the airline's own aircraft, or Aeroconomy's manifest for the
- * leg is not assigned to it). Anything about what they reserved, released or stand by for is not one of these; it always goes out.
+ * late-departure warning, to a pilot or to a backup) and 'advisory' (1.0's flight-plan advisory, services/flightAdvisor.ts:
+ * their live ETA is trending meaningfully outside their flight's window). Anything about what they reserved, released or stand
+ * by for is not one of these; it always goes out. Nor is 1.0's airframe/manifest safety net (services/airframeMonitor.ts) or its
+ * radar-contact check (services/departureWarnings.ts): both are mandatory, since each exists to catch the case where nothing
+ * is tracking the flight at all, which an opt-out could itself cause.
  */
-export type NoticeKind = 'completed' | 'takeoff' | 'landing' | 'advisory' | 'airframe';
-export const NOTICE_KINDS: readonly NoticeKind[] = ['completed', 'takeoff', 'landing', 'advisory', 'airframe'];
+export type NoticeKind = 'completed' | 'takeoff' | 'landing' | 'advisory';
+export const NOTICE_KINDS: readonly NoticeKind[] = ['completed', 'takeoff', 'landing', 'advisory'];
 /** The column of `user_prefs` for each (a fixed list, so no text from outside is ever put in a query). */
 const NOTICE_COLUMN: Record<NoticeKind, string> = {
   completed: 'notify_completed',
   takeoff: 'notify_takeoff',
   landing: 'notify_landing',
   advisory: 'notify_advisory',
-  airframe: 'notify_airframe',
 };
 
 export type SessionStep ='await_pilot' | 'await_code' | 'await_mode' | 'await_legs' | 'await_confirm';

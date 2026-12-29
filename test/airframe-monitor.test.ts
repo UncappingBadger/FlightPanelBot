@@ -107,7 +107,7 @@ describe('what the warning DM says', () => {
     it(`says so for ${problem.kind}`, () => {
       const text = warningText(panel, 'WLF480', 'WLF480', 'KORD', 'KLAX', problem);
       assert.match(text, re);
-      assert.match(text, /notifications` to switch them off/);
+      assert.match(text, /mandatory safety check and cannot be switched off/);
     });
   }
 
@@ -370,17 +370,6 @@ describe('AirframeMonitor: telling the pilot', () => {
     await mon.idle();
     await minute(2);
     assert.equal(sent.length, 2);
-  });
-
-  it('does not DM someone who has switched airframe warnings off, but still computes the problem', async () => {
-    h.store.setNotice(USER_A.discordId, 'airframe', false, NOW);
-    aero.contracts = [];
-    feed.flights = [flight()];
-    await mon.run();
-    await mon.idle();
-    await minute(2);
-    assert.equal(sent.length, 0);
-    assert.ok(mon.forJob(idOf('a')), 'still tracked internally');
   });
 
   it('does not mark it warned when delivery fails, and tries again after the retry window, not before', async () => {
