@@ -133,9 +133,6 @@ export class RoleConsole {
       if (saved.tasks.includes('pay') && !guild.roles.cache.get(req.roleId as string)?.mentionable && !(await this.canMentionAnyone(guild, channel))) {
         warnings.push(`The daily pay notice may not ping ${roleName}. In Discord, make the role mentionable, or give me "Mention Everyone" in #${channel.name}.`);
       }
-      if (saved.tasks.includes('cover') && !guild.roles.cache.get(req.roleId as string)?.mentionable && !(await this.canMentionAnyone(guild, channel))) {
-        warnings.push(`The notice that a pilot gave up a flight may not ping ${roleName}. In Discord, make the role mentionable, or give me "Mention Everyone" in #${channel.name}.`);
-      }
       if (saved.tasks.includes('service') && !guild.roles.cache.get(req.roleId as string)?.mentionable && !(await this.canMentionAnyone(guild, channel))) {
         warnings.push(`The notice that an aircraft needs servicing may not ping ${roleName}. In Discord, make the role mentionable, or give me "Mention Everyone" in #${channel.name}.`);
       }

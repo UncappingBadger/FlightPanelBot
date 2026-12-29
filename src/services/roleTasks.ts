@@ -60,7 +60,7 @@ export const TASKS: readonly TaskDef[] = [
   task('release', 'Flights', 'Remove a pilot from a flight', 'The pilot is told, and the flight opens again; also removes a ferry flight'),
   task('cancel-flight', 'Flights', 'Cancel flight', "Cancel a flight: its pilot is taken off and told, and the sheet is marked CANCELLED and ticked"),
   task('divert', 'Flights', 'Complete a flight that diverted', "Mark a pilot's flight completed when it diverted and FsHub did not show it whole; the pilot is told"),
-  task('cover', 'Flights', 'Be told when a pilot gives up a flight', 'Posted in their channel once its window is open, so someone can be found to fly it', 'airline', false),
+  task('cover', 'Flights', 'Acknowledge a flight a pilot gave up', "Posted alongside Doris's daily lines once its window is open, pinging the pilot who gave it up and any backup, so someone can be found to fly it", 'airline', false),
   task('service', 'Flights', 'Be told when an aircraft needs servicing', 'Posted in their channel, by tail number: 10, 5 and 1 hours before its 100-hour check is due, and when its internal or external wear and tear reaches 75% and 90%', 'airline', false),
   task('ferry', 'Flights', 'Manage ferry flights', 'Asked in their channel to approve or deny each ferry; add one by direct message (add ferry); change a route, give one to a pilot or remove one'),
   task('import', 'Flights', 'Upload a flight list', 'Load a file of flights, or get an example file'),

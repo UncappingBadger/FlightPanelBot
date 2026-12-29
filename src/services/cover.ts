@@ -19,8 +19,8 @@ const GIVE_UP_AFTER_MS = 10 * 60_000;
 export const windowIsOpen = (job: Pick<Job, 'status' | 'completedAt' | 'availableFrom' | 'deadline'>, now: number): boolean =>
   job.status === 'open' && job.completedAt === null && (job.availableFrom === null || job.availableFrom <= now) && (job.deadline === null || job.deadline > now);
 
-/** Say something to the managers of an airline (where they asked to be told); true if somebody was told. */
-export type TellManagers = (panel: Panel, text: string) => Promise<boolean>;
+/** Say something to the managers of an airline, pinging the given pilots (the one who gave the flight up, and its backup if it had one); true if somebody was told. */
+export type TellManagers = (panel: Panel, text: string, pingIds: readonly string[]) => Promise<boolean>;
 
 const same = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
 
@@ -137,7 +137,7 @@ export class CoverService {
     }
     let told = false;
     try {
-      told = await this.d.tell(panel, coverMessage(panel, view, w, free));
+      told = await this.d.tell(panel, coverMessage(panel, view, w, free), w.backupId === null ? [w.discordId] : [w.discordId, w.backupId]);
     } catch (e) {
       this.log.warn(`Could not tell the managers of ${panel.airlineName} that ${view.job.code} needs a pilot`, e);
     }

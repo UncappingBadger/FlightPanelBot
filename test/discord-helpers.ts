@@ -174,7 +174,10 @@ export class FakeChannel {
       this.server.delete(id);
     },
   };
-  constructor(readonly id: string) {}
+  constructor(
+    readonly id: string,
+    readonly guildId: string = GUILD,
+  ) {}
   /** Members who can't see this channel (for tests of a person losing access). */
   hiddenFrom = new Set<string>();
   /** The bot may not attach files here (an older invite did not ask for it). */
@@ -263,10 +266,10 @@ export class FakeClient {
       return u;
     },
   };
-  channel(id: string): FakeChannel {
+  channel(id: string, guildId?: string): FakeChannel {
     let c = this.channels_.get(id);
     if (!c) {
-      c = new FakeChannel(id);
+      c = new FakeChannel(id, guildId);
       this.channels_.set(id, c);
     }
     return c;

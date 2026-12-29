@@ -214,7 +214,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   // A flight with no pilot a day before it starts is announced in the panel's channel.
   const reminders = new ReminderService(store, jobs, async (panel, due) => (await panels.remind(panel, due)) === 'sent', { logger: log });
   // A pilot who takes their name off a flight that is open to be flown: the airline's managers are told, at once, or when its backup pilot has had half an hour.
-  const cover = new CoverService({ store, jobs, tell: async (panel, text) => (await ctx.tellCover?.(panel, text)) === true, logger: log });
+  const cover = new CoverService({ store, jobs, tell: async (panel, text, pingIds) => (await ctx.tellCover?.(panel, text, pingIds)) === true, logger: log });
   // Optional: with a FsHub token, typed pilot IDs are checked, and a panel linked to its airline's FsHub roster
   // learns who is who by itself. Nothing is asked of FsHub without one.
   const fshub = config.fshubToken ? new FsHubClient({ token: config.fshubToken, logger: log, userAgent: `FlightPanelBot/${process.env.FPB_VERSION ?? 'dev'}`, onResult: (ok, detail) => health.mark('conn-fshub', ok, detail) }) : null;
@@ -514,7 +514,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   const secondCopy = new SecondCopyWatch(appNow, log, () => opts.onWarning?.());
   ctx.secondCopy = secondCopy;
   ctx.tellPayers = (panel, text) => tellPayers(store, client, log, panel, text);
-  ctx.tellCover = (panel, text) => tellCoverTeam(store, client, log, panel, text);
+  ctx.tellCover = (panel, text, pingIds) => tellCoverTeam(client, log, panel, dorisTarget?.channelId ?? null, text, pingIds);
   serviceWatch = new ServiceWatch({
     store,
     fleet: profits ? (panel) => profits.fleetCondition(panel) : null,

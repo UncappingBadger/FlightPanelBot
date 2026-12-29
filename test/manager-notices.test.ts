@@ -175,16 +175,16 @@ describe('a notice that asks a manager to do something', () => {
     await ackHandler.handle(d.ctx, f.i);
     return f.calls;
   };
-  /** Each test's message has an ID of its own, as Discord's do: the button remembers which it has dealt with. */
+  /** Each test's message has an ID of its own, as Discord's do: the button remembers which it has dealt with. Doris's channel is MANAGERS here, so it shares the channel's cleanup/acknowledge tests with pay and ferry notices. */
   const tellCover = async (text = 'a flight needs a pilot') => {
-    await tellCoverTeam(h.store, client, log, h.panel, `${text} (${++n})`);
+    await tellCoverTeam(client, log, h.panel, MANAGERS, `${text} (${++n})`, [PILOT_ID]);
     const message = posted();
     Object.assign(message, { id: `${message.id}-${n}-${Math.random()}` });
   };
 
   it('carries an Acknowledge button and says what it does, and is never tidied away by itself', async () => {
     entry();
-    await tellCoverTeam(h.store, client, log, h.panel, 'a flight needs a pilot');
+    await tellCoverTeam(client, log, h.panel, MANAGERS, 'a flight needs a pilot', [PILOT_ID]);
     await tellPayers(h.store, client, log, h.panel, 'a pay list is ready');
     const [cover, pay] = channel().sent;
     assert.deepEqual(buttonsOf(cover!.payload), [['Acknowledge', `ack:cover:${h.panel.id}`]]);
@@ -203,7 +203,7 @@ describe('a notice that asks a manager to do something', () => {
   });
 
   it('has no button in the direct message sent when there is no channel', async () => {
-    await tellCoverTeam(h.store, client, log, h.panel, 'a flight needs a pilot');
+    await tellCoverTeam(client, log, h.panel, null, 'a flight needs a pilot', [PILOT_ID]);
     await tellPayers(h.store, client, log, h.panel, 'a pay list is ready');
     assert.equal(owner.dms.length, 2);
     for (const m of owner.dms) assert.equal(m.components, undefined);
@@ -235,7 +235,7 @@ describe('a notice that asks a manager to do something', () => {
     await tellCover();
     const calls = await press({ roles: [OTHER_ROLE] });
     assert.equal(calls.deletes, 0);
-    assert.match(String(calls.replies[0]!.content), /Be told when a pilot gives up a flight/);
+    assert.match(String(calls.replies[0]!.content), /Acknowledge a flight a pilot gave up/);
     assert.deepEqual(entries(), []);
   });
 

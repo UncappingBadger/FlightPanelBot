@@ -3,8 +3,8 @@ import type { TaskId } from '../services/roleTasks.js';
 import { rolesFor } from './roleAccess.js';
 
 /**
- * The channels set up to be told about something (a task nobody has to press a menu for: a flight given up, an aircraft that needs servicing), with the
- * roles to ping in each: the channel of every role ticked for the task on this airline, or, where no role is, the channel of the server's owner and
+ * The channels set up to be told about something (a task nobody has to press a menu for, such as an aircraft that needs servicing), with the roles
+ * to ping in each: the channel of every role ticked for the task on this airline, or, where no role is, the channel of the server's owner and
  * admins (which covers every task).
  */
 export function taskChannels(store: Store, panel: Panel, task: TaskId): Map<string, string[]> {

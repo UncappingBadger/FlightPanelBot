@@ -8,15 +8,13 @@ import type { Panel } from '../src/db/store.js';
 import { COVER_SETTLE_MS, COVER_WAIT_MS, CoverService, windowIsOpen } from '../src/services/cover.js';
 import { silentLogger } from '../src/util/log.js';
 import { ts } from '../src/util/format.js';
-import { GUILD, HOUR, T0, USER_A, USER_B, USER_C, makeHarness, sj, type Harness } from './helpers.js';
+import { HOUR, T0, USER_A, USER_B, USER_C, makeHarness, sj, type Harness } from './helpers.js';
 import { fakeComponent, FakeUser, makeDiscordHarness, settle, type DiscordHarness } from './discord-helpers.js';
 
-/* Everything here is made up: airlines, people, roles and channels. */
+/* Everything here is made up: airlines, people, and channels. */
 
-const ROLE = '555000000000000001';
-const OTHER_ROLE = '555000000000000002';
-const MANAGERS = '700000000000000021';
-const OWNERS = '700000000000000022';
+/** The channel Doris, the flight attendant, posts her daily lines in - where the cover notice now goes too. */
+const DORIS = '700000000000000025';
 const OWNER_ID = '444444444444444444';
 const A = `<@${USER_A.discordId}>`;
 const B = `<@${USER_B.discordId}>`;
@@ -372,10 +370,8 @@ describe('where the managers are told', () => {
   let d: DiscordHarness;
   let owner: FakeUser;
   let client: NoticeClient;
-  const pid = () => h.panel.id;
-  const tell = (text = 'a flight needs a pilot') => tellCoverTeam(h.store, client, silentLogger, h.panel, text);
-  const entry = (roleId: string | null, channelId: string | null, tasks: Parameters<Harness['store']['saveRoleAccess']>[0]['tasks'], panelIds = [pid()]) =>
-    h.store.saveRoleAccess({ guildId: GUILD, roleId, channelId, panelIds, tasks, now: T0 });
+  const tell = (text = 'a flight needs a pilot', pingIds: string[] = [USER_A.discordId], dorisChannelId: string | null = DORIS) =>
+    tellCoverTeam(client, silentLogger, h.panel, dorisChannelId, text, pingIds);
   const posts = (channelId: string) => d.client.channel(channelId).sent;
 
   beforeEach(async () => {
@@ -387,59 +383,35 @@ describe('where the managers are told', () => {
   });
   afterEach(() => h.close());
 
-  it('is the channel of each role ticked for it, pinging only that role and nobody else', async () => {
-    entry(ROLE, MANAGERS, ['cover']);
+  it('is posted alongside Doris, pinging the pilot who gave the flight up', async () => {
     assert.equal(await tell(), true);
-    assert.equal(posts(MANAGERS).length, 1);
-    assert.equal(posts(MANAGERS)[0]!.payload.content, `<@&${ROLE}>\na flight needs a pilot\n${ACK_NOTE}`);
-    assert.deepEqual(posts(MANAGERS)[0]!.payload.allowedMentions, { parse: [], roles: [ROLE] });
+    assert.equal(posts(DORIS).length, 1);
+    assert.equal(posts(DORIS)[0]!.payload.content, `a flight needs a pilot\n${ACK_NOTE}`);
+    assert.deepEqual(posts(DORIS)[0]!.payload.allowedMentions, { users: [USER_A.discordId] });
     assert.deepEqual(owner.dms, []);
   });
 
-  it('is one message in a channel that several roles share, pinging each', async () => {
-    entry(ROLE, MANAGERS, ['cover']);
-    entry(OTHER_ROLE, MANAGERS, ['cover', 'refresh']);
-    await tell();
-    assert.equal(posts(MANAGERS).length, 1);
-    assert.equal(posts(MANAGERS)[0]!.payload.content, `<@&${ROLE}> <@&${OTHER_ROLE}>\na flight needs a pilot\n${ACK_NOTE}`);
+  it('pings the backup pilot too, when the flight had one', async () => {
+    await tell('a flight needs a pilot', [USER_A.discordId, USER_B.discordId]);
+    assert.deepEqual(posts(DORIS)[0]!.payload.allowedMentions, { users: [USER_A.discordId, USER_B.discordId] });
   });
 
-  it('is the owner and admins\' own channel when no role is ticked for it (their entry covers every task), and pings nobody', async () => {
-    entry(null, OWNERS, []);
-    entry(ROLE, MANAGERS, ['refresh']);
-    await tell();
-    assert.equal(posts(OWNERS).length, 1);
-    assert.equal(posts(OWNERS)[0]!.payload.content, `a flight needs a pilot\n${ACK_NOTE}`);
-    assert.deepEqual(posts(OWNERS)[0]!.payload.allowedMentions, { parse: [], roles: [] });
-    assert.equal(posts(MANAGERS).length, 0);
-  });
-
-  it('is not the owner and admins\' channel as well as a role\'s that is ticked', async () => {
-    entry(null, OWNERS, []);
-    entry(ROLE, MANAGERS, ['cover']);
-    await tell();
-    assert.equal(posts(MANAGERS).length, 1);
-    assert.equal(posts(OWNERS).length, 0);
-  });
-
-  it('is not a role ticked for another airline, or one with no channel yet', async () => {
-    const other = h.store.createPanel({ guildId: GUILD, name: 'Other Air', abbr: 'OTH', prefix: 'OTH', channelId: '700000000000000030', now: T0 });
-    entry(ROLE, MANAGERS, ['cover'], [other.id]);
-    entry(OTHER_ROLE, null, ['cover']);
-    await tell();
-    assert.equal(posts(MANAGERS).length, 0);
-    assert.equal(owner.dms.length, 1, 'so the owner is told instead');
-  });
-
-  it('is the server\'s owner in a direct message, saying how to set a channel up, when there is no channel for it', async () => {
-    assert.equal(await tell(), true);
+  it('is the server\'s owner in a direct message, saying why, when Doris has no channel here', async () => {
+    assert.equal(await tell('a flight needs a pilot', [USER_A.discordId], null), true);
     assert.equal(owner.dms.length, 1);
-    assert.match(String(owner.dms[0].content), /^a flight needs a pilot\n_You are sent this because no channel is set up for it\. On the settings page, under \*\*Who can do what\*\*/);
+    assert.match(String(owner.dms[0].content), /^a flight needs a pilot\n_You are sent this because there is no channel here for Doris/);
     assert.deepEqual(owner.dms[0].allowedMentions, { parse: [] });
+    assert.equal(posts(DORIS).length, 0);
+  });
+
+  it('is the owner in a direct message when Doris\'s channel is in another server', async () => {
+    const other = h.store.createPanel({ guildId: '900000000000000099', name: 'Other Air', abbr: 'OTH', prefix: 'OTH', channelId: '700000000000000030', now: T0 });
+    assert.equal(await tellCoverTeam(client, silentLogger, other, DORIS, 'a flight needs a pilot', [USER_A.discordId]), true);
+    assert.equal(posts(DORIS).length, 0, 'wrong server for that panel');
+    assert.equal(owner.dms.length, 1);
   });
 
   it('is the owner in a direct message when the channel cannot be written to', async () => {
-    entry(ROLE, MANAGERS, ['cover']);
     d.client.deleteAllChannels();
     assert.equal(await tell(), true);
     assert.equal(owner.dms.length, 1);
@@ -447,11 +419,11 @@ describe('where the managers are told', () => {
 
   it('is nobody, and says so, when the owner cannot be reached either', async () => {
     owner.failDms = true;
-    assert.equal(await tell(), false);
+    assert.equal(await tell('a flight needs a pilot', [USER_A.discordId], null), false);
   });
 });
 
-describe('a pilot giving a flight up, through to the managers\' channel', () => {
+describe('a pilot giving a flight up, through to Doris\'s channel', () => {
   let h: Harness;
   let d: DiscordHarness;
   let alice: FakeUser;
@@ -464,7 +436,7 @@ describe('a pilot giving a flight up, through to the managers\' channel', () => 
     await componentHandlers.find((x) => x.prefix === 'panel')!.handle(d.ctx, f.i);
     await settle();
   };
-  const channel = () => d.client.channel(MANAGERS);
+  const channel = () => d.client.channel(DORIS);
 
   beforeEach(async () => {
     h = await makeHarness();
@@ -473,12 +445,11 @@ describe('a pilot giving a flight up, through to the managers\' channel', () => 
     bob = d.client.user(new FakeUser(USER_B.discordId, USER_B.username));
     d.client.user(new FakeUser(OWNER_ID, 'owner'));
     d.client.ownerId = OWNER_ID;
-    d.ctx.tellCover = (panel, text) => tellCoverTeam(h.store, d.client as unknown as NoticeClient, silentLogger, panel, text);
-    cover = new CoverService({ store: h.store, jobs: h.jobs, tell: async (panel, text) => (await d.ctx.tellCover?.(panel, text)) === true, now: () => h.clock.now, later: () => undefined });
+    d.ctx.tellCover = (panel, text, pingIds) => tellCoverTeam(d.client as unknown as NoticeClient, silentLogger, panel, DORIS, text, pingIds);
+    cover = new CoverService({ store: h.store, jobs: h.jobs, tell: async (panel, text, pingIds) => (await d.ctx.tellCover?.(panel, text, pingIds)) === true, now: () => h.clock.now, later: () => undefined });
     h.events.subscribe((e) => {
       if (e.type === 'gave-up') cover.record(e.notice);
     });
-    h.store.saveRoleAccess({ guildId: GUILD, roleId: ROLE, channelId: MANAGERS, panelIds: [pid()], tasks: ['cover'], now: T0 });
     h.jobs.sync(pid(), [sj('a', 'EGLL-EGKK', { availableFrom: T0 - 2 * HOUR, deadline: T0 + 24 * HOUR })]);
     await d.panels.refresh(pid());
   });
@@ -487,16 +458,17 @@ describe('a pilot giving a flight up, through to the managers\' channel', () => 
     await h.close();
   });
 
-  it('posts in the channel, pinging the role, when a flight with no backup is given back from the menu', async () => {
+  it('posts alongside Doris, pinging the pilot, when a flight with no backup is given back from the menu', async () => {
     h.jobs.reserve(idOf('TST-001'), [1], USER_A);
     await give(alice, `${idOf('TST-001')}:1`);
     h.clock.advance(COVER_SETTLE_MS);
     await cover.run();
     assert.equal(channel().sent.length, 1);
-    assert.match(String(channel().sent[0]!.payload.content), new RegExp(`^<@&${ROLE}>\\n🔔 \\*\\*A pilot gave up a flight\\*\\* · Test Air\\n\\*\\*TST-001\\*\\*`));
+    assert.match(String(channel().sent[0]!.payload.content), /^🔔 \*\*A pilot gave up a flight\*\* · Test Air\n\*\*TST-001\*\*/);
+    assert.deepEqual(channel().sent[0]!.payload.allowedMentions, { users: [USER_A.discordId] });
   });
 
-  it('waits for the backup, who is told in a direct message as before, then posts if nobody took it', async () => {
+  it('waits for the backup, who is told in a direct message as before, then posts pinging both if nobody took it', async () => {
     h.jobs.reserve(idOf('TST-001'), [1], USER_A);
     h.jobs.addBackup(idOf('TST-001'), USER_B);
     await give(alice, `${idOf('TST-001')}:1`);
@@ -508,6 +480,7 @@ describe('a pilot giving a flight up, through to the managers\' channel', () => 
     await cover.run();
     assert.equal(channel().sent.length, 1);
     assert.match(String(channel().sent[0]!.payload.content), /🔔 \*\*A flight still needs a pilot\*\* · Test Air/);
+    assert.deepEqual(channel().sent[0]!.payload.allowedMentions, { users: [USER_A.discordId, USER_B.discordId] });
   });
 
   it('posts nothing when the backup takes the flight', async () => {
