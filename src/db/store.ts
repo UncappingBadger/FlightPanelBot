@@ -416,14 +416,21 @@ export interface JobView {
 
 /**
  * The private messages a person can turn off: 'completed' (the bot completed a flight of theirs from FsHub), 'takeoff' (the
- * late-departure warning, to a pilot or to a backup) and 'advisory' (1.0's flight-plan advisory, services/flightAdvisor.ts:
- * their live ETA is trending meaningfully outside their flight's window). Anything about what they reserved, released or stand
- * by for is not one of these; it always goes out.
+ * late-departure warning, to a pilot or to a backup), 'advisory' (1.0's flight-plan advisory, services/flightAdvisor.ts:
+ * their live ETA is trending meaningfully outside their flight's window) and 'airframe' (1.0's airframe/manifest safety net,
+ * services/airframeMonitor.ts: FsHub does not see them in one of the airline's own aircraft, or Aeroconomy's manifest for the
+ * leg is not assigned to it). Anything about what they reserved, released or stand by for is not one of these; it always goes out.
  */
-export type NoticeKind = 'completed' | 'takeoff' | 'landing' | 'advisory';
-export const NOTICE_KINDS: readonly NoticeKind[] = ['completed', 'takeoff', 'landing', 'advisory'];
+export type NoticeKind = 'completed' | 'takeoff' | 'landing' | 'advisory' | 'airframe';
+export const NOTICE_KINDS: readonly NoticeKind[] = ['completed', 'takeoff', 'landing', 'advisory', 'airframe'];
 /** The column of `user_prefs` for each (a fixed list, so no text from outside is ever put in a query). */
-const NOTICE_COLUMN: Record<NoticeKind, string> = { completed: 'notify_completed', takeoff: 'notify_takeoff', landing: 'notify_landing', advisory: 'notify_advisory' };
+const NOTICE_COLUMN: Record<NoticeKind, string> = {
+  completed: 'notify_completed',
+  takeoff: 'notify_takeoff',
+  landing: 'notify_landing',
+  advisory: 'notify_advisory',
+  airframe: 'notify_airframe',
+};
 
 export type SessionStep ='await_pilot' | 'await_code' | 'await_mode' | 'await_legs' | 'await_confirm';
 
@@ -1916,6 +1923,20 @@ export class Store {
   /** The flight is back within grace: anyone told about its last episode can be told again if it drifts out a second time. */
   clearAdvised(jobId: number): void {
     this.run('DELETE FROM flight_advisories WHERE job_id = ?', jobId);
+  }
+
+  /** Whether this person has already been warned about this flight's current episode of an airframe/manifest problem (services/airframeMonitor.ts). */
+  wasAirframeWarned(jobId: number, discordId: string): boolean {
+    return this.get('SELECT 1 AS x FROM flight_airframe_warnings WHERE job_id = ? AND discord_id = ?', jobId, discordId) !== undefined;
+  }
+
+  markAirframeWarned(jobId: number, discordId: string, now: number): void {
+    this.run('INSERT OR IGNORE INTO flight_airframe_warnings(job_id, discord_id, sent_at) VALUES (?,?,?)', jobId, discordId, now);
+  }
+
+  /** The flight is clear of the problem: anyone told about its last episode can be told again if it recurs. */
+  clearAirframeWarned(jobId: number): void {
+    this.run('DELETE FROM flight_airframe_warnings WHERE job_id = ?', jobId);
   }
 
   /** The FsHub pilots who flew the airline's flights most recently (each once), newest first. */

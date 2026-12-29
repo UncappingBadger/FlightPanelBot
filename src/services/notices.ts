@@ -22,6 +22,10 @@ export const NOTICE_INFO: Record<NoticeKind, { name: string; what: string }> = {
     name: 'In-flight timing advisories',
     what: "While you're in the air, a heads-up if your live ETA is trending meaningfully early or late for your flight's window, with a rough idea of a speed that might put it back inside. It's only an estimate from FsHub's live feed, never a measurement, and never outweighs your own judgement or fuel state.",
   },
+  airframe: {
+    name: 'Airframe/manifest warnings',
+    what: "While you're in the air, a heads-up if FsHub does not see you in one of the airline's aircraft, or the leg's manifest is assigned elsewhere -- in time to fix it.",
+  },
 };
 
 /** The line at the bottom of an optional message, so the person knows they can switch it off. */
@@ -40,6 +44,7 @@ const CATEGORY: Record<NoticeKind, RegExp> = {
   takeoff: /take[\s-]?off|depart|warn|\blate\b|heads/i,
   landing: /\bland(?:ing|ings|ed)?\b|touchdown|\bhard\b|thump|bounce|remark|joke|funny|banter|kevin/i,
   advisory: /advis|\beta\b|timing|trend|speed|early/i,
+  airframe: /airframe|manifest|aeroconomy|detect|assign/i,
 };
 
 /**

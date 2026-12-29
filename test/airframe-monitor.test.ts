@@ -1,0 +1,414 @@
+import assert from 'node:assert/strict';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import type { AeroContract, AeroFlight } from '../src/aeroconomy/client.js';
+import { LiveFeedError, type AirlineFlight } from '../src/fshub/liveFeed.js';
+import {
+  AirframeMonitor,
+  airframeProblem,
+  isOwnFlightEarly,
+  manifestForNow,
+  warningText,
+  type AirframeProblem,
+} from '../src/services/airframeMonitor.js';
+import { HOUR, T0, USER_A, makeHarness, sj, type Harness } from './helpers.js';
+
+const MIN = 60_000;
+const NOW = T0 + 6 * HOUR;
+const AIRLINE = 5169;
+
+/* ------------------------------------------------------------------ airframeProblem (pure) */
+
+describe('whether the aircraft and the manifest line up', () => {
+  const detected = { aeroconomyDetected: true, aeroconomySerial: 619 };
+  const notDetected = { aeroconomyDetected: false, aeroconomySerial: null };
+  const assigned: AeroFlight = { number: 'WLF480', dep: 'KORD', arr: 'KLAX', start: 0, end: 1, status: 'assigned', aircraftSerial: 619 };
+
+  it('says nothing is wrong when FsHub sees the right aircraft on a manifest assigned to it', () => {
+    assert.equal(airframeProblem(detected, assigned), null);
+  });
+
+  it("flags it when FsHub does not see the pilot in one of the airline's own aircraft at all, manifest or not", () => {
+    assert.deepEqual(airframeProblem(notDetected, assigned), { kind: 'not_detected' });
+    assert.deepEqual(airframeProblem(notDetected, null), { kind: 'not_detected' });
+  });
+
+  it('flags no manifest when none covers this window, even with the right aircraft detected', () => {
+    assert.deepEqual(airframeProblem(detected, null), { kind: 'no_manifest' });
+  });
+
+  it('flags not yet assigned when a manifest exists for the window but has no aircraft on it', () => {
+    const planned: AeroFlight = { ...assigned, status: 'planned', aircraftSerial: undefined };
+    assert.deepEqual(airframeProblem(detected, planned), { kind: 'not_assigned' });
+  });
+
+  it('flags the wrong aircraft when the manifest is assigned to a different serial than the one FsHub sees', () => {
+    const someoneElses: AeroFlight = { ...assigned, aircraftSerial: 42 };
+    assert.deepEqual(airframeProblem(detected, someoneElses), { kind: 'wrong_aircraft', manifestSerial: 42 });
+  });
+});
+
+describe("which of a flight number's manifests (it recurs weekly) covers right now", () => {
+  const m = (over: Partial<AeroFlight>): AeroFlight => ({ number: 'WLF480', dep: 'KORD', arr: 'KLAX', start: 0, end: 0, status: 'assigned', ...over });
+
+  it('picks the one instance whose window covers now', () => {
+    const past = m({ start: 0, end: 100, status: 'completed' });
+    const live = m({ start: 100, end: 200, status: 'assigned', aircraftSerial: 619 });
+    const future = m({ start: 200, end: 300, status: 'planned' });
+    assert.deepEqual(manifestForNow([past, live, future], 150), live);
+  });
+
+  it('treats a completed, cancelled or failed manifest as no claim at all, even if its window covers now', () => {
+    for (const status of ['completed', 'cancelled', 'failed']) {
+      assert.equal(manifestForNow([m({ start: 0, end: 100, status })], 50), null, status);
+    }
+  });
+
+  it('is null with no manifest at all, or none whose window covers now', () => {
+    assert.equal(manifestForNow([], 50), null);
+    assert.equal(manifestForNow([m({ start: 200, end: 300 })], 50), null);
+  });
+});
+
+/* ------------------------------------------------------------------ isOwnFlightEarly */
+
+describe("an airline's own flight, before it is flying or has an ETA", () => {
+  const f = (over: Partial<AirlineFlight> = {}): AirlineFlight => ({
+    flightId: 'f1', pilotId: 1, callsign: 'WLF480', dep: 'KORD', arr: 'KLAX', phase: 'awaiting_departure', onGround: true, etaMinutes: null,
+    ...over,
+  });
+
+  it("counts a flight still on the ground under the airline's own callsign, with no ETA yet", () => {
+    assert.equal(isOwnFlightEarly(f(), 'WLF'), true);
+  });
+
+  it('is false for another airline\'s callsign, or a flight with no route filed', () => {
+    assert.equal(isOwnFlightEarly(f({ callsign: 'XYZ480' }), 'WLF'), false);
+    assert.equal(isOwnFlightEarly(f({ dep: null }), 'WLF'), false);
+    assert.equal(isOwnFlightEarly(f({ arr: null }), 'WLF'), false);
+  });
+
+  it('is counted by the flight number too, when the pilot flies under a callsign of their own', () => {
+    assert.equal(isOwnFlightEarly(f({ callsign: 'MYMATE', flightNo: 'WLF480' }), 'WLF'), true);
+  });
+});
+
+/* ------------------------------------------------------------------ warningText */
+
+describe('what the warning DM says', () => {
+  const panel = { airlineName: 'WolfAir Aviation' };
+  const cases: Array<[AirframeProblem, RegExp]> = [
+    [{ kind: 'not_detected' }, /FsHub does not see you in one of the airline's own Aeroconomy aircraft/],
+    [{ kind: 'no_manifest' }, /Aeroconomy has no manifest for this leg right now/],
+    [{ kind: 'not_assigned' }, /has not been assigned to an aircraft yet/],
+    [{ kind: 'wrong_aircraft', manifestSerial: 42 }, /assigned to a different aircraft \(serial 42\)/],
+  ];
+
+  for (const [problem, re] of cases) {
+    it(`says so for ${problem.kind}`, () => {
+      const text = warningText(panel, 'WLF480', 'WLF480', 'KORD', 'KLAX', problem);
+      assert.match(text, re);
+      assert.match(text, /notifications` to switch them off/);
+    });
+  }
+
+  it('names the callsign too when it differs from the flight number', () => {
+    const text = warningText(panel, 'WLF480', 'MYMATE', 'KORD', 'KLAX', { kind: 'not_detected' });
+    assert.match(text, /flying as MYMATE/);
+  });
+});
+
+/* ------------------------------------------------------------------ AirframeMonitor (the polling wrapper) */
+
+class FakeFeed {
+  flights: AirlineFlight[] = [];
+  failing = false;
+  async airlineFlights(_abbr: string) {
+    if (this.failing) throw new LiveFeedError('down');
+    return this.flights;
+  }
+}
+
+class FakeAero {
+  contracts: AeroContract[] = [];
+  manifestsByContract = new Map<number, AeroFlight[]>();
+  manifestCalls: number[] = [];
+  async airlineContracts(_airlineId: number) {
+    return this.contracts;
+  }
+  async manifests(contractId: number) {
+    this.manifestCalls.push(contractId);
+    return this.manifestsByContract.get(contractId) ?? [];
+  }
+}
+
+const flight = (over: Partial<AirlineFlight> = {}): AirlineFlight => ({
+  flightId: 'f1', pilotId: 7001, callsign: 'TST001', dep: 'EGLL', arr: 'EGKK', phase: 'cruise', onGround: false, etaMinutes: 37,
+  aeroconomyDetected: true, aeroconomySerial: 619,
+  ...over,
+});
+
+const manifest = (over: Partial<AeroFlight> = {}): AeroFlight => ({ number: 'TST001', dep: 'EGLL', arr: 'EGKK', start: NOW - HOUR, end: NOW + HOUR, status: 'assigned', aircraftSerial: 619, ...over });
+
+describe('AirframeMonitor: following the panels that follow flights live', () => {
+  let h: Harness;
+  let feed: FakeFeed;
+  let aero: FakeAero;
+  let mon: AirframeMonitor;
+  const pid = () => h.panel.id;
+  const idOf = (key: string) => h.store.listOpenJobViews(pid()).find((v) => v.job.sourceKey === key)!.job.id;
+  const minute = async (n = 1) => {
+    h.clock.advance(n * MIN);
+    await mon.run();
+  };
+
+  beforeEach(async () => {
+    h = await makeHarness();
+    h.clock.now = NOW;
+    feed = new FakeFeed();
+    aero = new FakeAero();
+    mon = new AirframeMonitor({ store: h.store, feed, aero, now: () => h.clock.now });
+    h.store.updatePanel(pid(), { fshubAirlineId: AIRLINE });
+    h.jobs.sync(pid(), [sj('a', 'EGLL-EGKK', { availableFrom: NOW - HOUR, deadline: NOW + 2 * HOUR })]);
+  });
+  afterEach(async () => {
+    await h.close();
+  });
+
+  it('says nothing at all on the very first poll, before the manifest map has ever been read', async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest()]);
+    feed.flights = [flight()];
+    await mon.run(); // kicks off the full read, but does not wait for it
+    assert.equal(mon.forJob(idOf('a')), null, 'an empty cache must never read as "no manifest anywhere"');
+  });
+
+  it('says nothing once the manifest map is read and the aircraft matches the assignment', async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest()]);
+    feed.flights = [flight()];
+    await mon.run();
+    await mon.idle();
+    await minute(2);
+    assert.equal(mon.forJob(idOf('a')), null);
+  });
+
+  it('flags no manifest once the map is read and none covers this flight', async () => {
+    aero.contracts = [];
+    feed.flights = [flight()];
+    await mon.run();
+    await mon.idle();
+    await minute(2);
+    assert.deepEqual(mon.forJob(idOf('a')), { kind: 'no_manifest' });
+  });
+
+  it("flags not detected even before the manifest map is read: FsHub's own view of the aircraft needs no cache", async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest()]);
+    feed.flights = [flight({ aeroconomyDetected: false, aeroconomySerial: null })];
+    await mon.run();
+    await mon.idle();
+    await minute(2);
+    assert.deepEqual(mon.forJob(idOf('a')), { kind: 'not_detected' });
+  });
+
+  it('flags the wrong aircraft once the map shows the manifest assigned elsewhere', async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest({ aircraftSerial: 42 })]);
+    feed.flights = [flight()];
+    await mon.run();
+    await mon.idle();
+    await minute(2);
+    assert.deepEqual(mon.forJob(idOf('a')), { kind: 'wrong_aircraft', manifestSerial: 42 });
+  });
+
+  it('clears the problem once it is fixed', async () => {
+    aero.contracts = [];
+    feed.flights = [flight()];
+    await mon.run();
+    await mon.idle();
+    await minute(2);
+    assert.ok(mon.forJob(idOf('a')));
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest()]);
+    await minute(16); // past CACHE_REFRESH_MS, so a fresh full read is due
+    await mon.idle();
+    await minute(2);
+    assert.equal(mon.forJob(idOf('a')), null);
+  });
+
+  it('does not check a panel with live tracking off', async () => {
+    h.store.updatePanel(pid(), { liveTracking: false });
+    feed.flights = [flight()];
+    await mon.run();
+    await mon.idle();
+    assert.equal(mon.forJob(idOf('a')), null);
+  });
+
+  it('does not check a panel with no FsHub airline linked', async () => {
+    h.store.updatePanel(pid(), { fshubAirlineId: null });
+    feed.flights = [flight()];
+    await mon.run();
+    await mon.idle();
+    assert.equal(mon.forJob(idOf('a')), null);
+  });
+
+  it('does not throw, and keeps nothing live, when the feed is down', async () => {
+    feed.failing = true;
+    await assert.doesNotReject(() => mon.run());
+    assert.equal(mon.forJob(idOf('a')), null);
+  });
+
+  it('brings just that one flight number forward, not a full rescan, the moment it starts taxiing out', async () => {
+    aero.contracts = [
+      { id: 1, status: 'active', total: 1 },
+      { id: 2, status: 'active', total: 1 },
+    ];
+    aero.manifestsByContract.set(1, [manifest({ aircraftSerial: 42 })]); // stale: about to change
+    aero.manifestsByContract.set(2, [manifest({ number: 'TST999', aircraftSerial: 1 })]);
+    feed.flights = [flight({ phase: 'awaiting_departure', onGround: true, etaMinutes: null })];
+    await mon.run();
+    await mon.idle(); // first full read: TST001 -> contract 1, assigned to serial 42 (not this aircraft, serial 619)
+    aero.manifestCalls = [];
+    aero.manifestsByContract.set(1, [manifest({ aircraftSerial: 619 })]); // corrected moments before taxi
+    feed.flights = [flight({ phase: 'taxiing_to_runway', onGround: true, etaMinutes: null })];
+    await minute(2);
+    assert.deepEqual(aero.manifestCalls, [1], 'only the one contract already known for this flight number was re-read, not a full rescan');
+    assert.equal(mon.forJob(idOf('a')), null, 'sees the corrected assignment without waiting for the next 15-minute cycle');
+  });
+
+  it('does not bring a flight forward twice for the same taxi-out: only the transition into it', async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest()]);
+    feed.flights = [flight({ phase: 'taxiing_to_runway', onGround: true, etaMinutes: null })];
+    await mon.run();
+    await mon.idle();
+    aero.manifestCalls = [];
+    await minute(2); // still taxiing_to_runway: no edge, no targeted re-read
+    assert.deepEqual(aero.manifestCalls, []);
+  });
+});
+
+/* ------------------------------------------------------------------ DMing the pilot */
+
+describe('AirframeMonitor: telling the pilot', () => {
+  let h: Harness;
+  let feed: FakeFeed;
+  let aero: FakeAero;
+  let mon: AirframeMonitor;
+  let sent: Array<{ to: string; content: string }>;
+  let deliverable: boolean;
+  const pid = () => h.panel.id;
+  const idOf = (key: string) => h.store.listOpenJobViews(pid()).find((v) => v.job.sourceKey === key)!.job.id;
+  const minute = async (n = 1) => {
+    h.clock.advance(n * MIN);
+    await mon.run();
+  };
+
+  beforeEach(async () => {
+    h = await makeHarness();
+    h.clock.now = NOW;
+    feed = new FakeFeed();
+    aero = new FakeAero();
+    sent = [];
+    deliverable = true;
+    mon = new AirframeMonitor({
+      store: h.store,
+      feed,
+      aero,
+      now: () => h.clock.now,
+      send: async (discordId, content) => {
+        sent.push({ to: discordId, content });
+        return deliverable;
+      },
+    });
+    h.store.updatePanel(pid(), { fshubAirlineId: AIRLINE });
+    h.jobs.sync(pid(), [sj('a', 'EGLL-EGKK', { availableFrom: NOW - HOUR, deadline: NOW + 2 * HOUR })]);
+    h.jobs.reserve(idOf('a'), [1], USER_A);
+  });
+  afterEach(async () => {
+    await h.close();
+  });
+
+  it('DMs whoever holds the leg once the manifest map is read and shows a problem', async () => {
+    aero.contracts = [];
+    feed.flights = [flight()];
+    await mon.run();
+    await mon.idle();
+    await minute(2);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0]!.to, USER_A.discordId);
+    assert.match(sent[0]!.content, /no manifest for this leg right now/);
+  });
+
+  it('does not DM twice for the same episode, even across many polls', async () => {
+    aero.contracts = [];
+    feed.flights = [flight()];
+    await mon.run();
+    await mon.idle();
+    await minute(2);
+    await minute(2);
+    await minute(2);
+    assert.equal(sent.length, 1);
+    assert.equal(h.store.wasAirframeWarned(idOf('a'), USER_A.discordId), true);
+  });
+
+  it('DMs again once the episode clears and a new one starts', async () => {
+    aero.contracts = [];
+    feed.flights = [flight()];
+    await mon.run();
+    await mon.idle();
+    await minute(2);
+    assert.equal(sent.length, 1);
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest()]);
+    await minute(16); // past the periodic refresh
+    await mon.idle();
+    await minute(2);
+    assert.equal(h.store.wasAirframeWarned(idOf('a'), USER_A.discordId), false, 'cleared');
+    aero.contracts = [];
+    await minute(16);
+    await mon.idle();
+    await minute(2);
+    assert.equal(sent.length, 2);
+  });
+
+  it('does not DM someone who has switched airframe warnings off, but still computes the problem', async () => {
+    h.store.setNotice(USER_A.discordId, 'airframe', false, NOW);
+    aero.contracts = [];
+    feed.flights = [flight()];
+    await mon.run();
+    await mon.idle();
+    await minute(2);
+    assert.equal(sent.length, 0);
+    assert.ok(mon.forJob(idOf('a')), 'still tracked internally');
+  });
+
+  it('does not mark it warned when delivery fails, and tries again after the retry window, not before', async () => {
+    deliverable = false;
+    aero.contracts = [];
+    feed.flights = [flight()];
+    await mon.run();
+    await mon.idle();
+    await minute(2);
+    assert.equal(sent.length, 1);
+    assert.equal(h.store.wasAirframeWarned(idOf('a'), USER_A.discordId), false, 'a failed send is not marked as told');
+    deliverable = true;
+    await minute(2); // well inside the 10-minute retry window
+    assert.equal(sent.length, 1, 'not retried yet');
+    await minute(9); // past it
+    assert.equal(sent.length, 2, 'retried once the window has passed');
+    assert.equal(h.store.wasAirframeWarned(idOf('a'), USER_A.discordId), true);
+  });
+
+  it('is only computed and logged, never sent, when no `send` is wired up', async () => {
+    const logOnly = new AirframeMonitor({ store: h.store, feed, aero, now: () => h.clock.now });
+    aero.contracts = [];
+    feed.flights = [flight()];
+    await logOnly.run();
+    await logOnly.idle();
+    h.clock.advance(2 * MIN);
+    await logOnly.run();
+    assert.ok(logOnly.forJob(idOf('a')), 'the problem itself is still there');
+    assert.equal(h.store.wasAirframeWarned(idOf('a'), USER_A.discordId), false);
+  });
+});

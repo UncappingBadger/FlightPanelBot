@@ -73,6 +73,7 @@ import { runBit } from './services/bitTest.js';
 import { HourlySlot } from './services/hourlySlot.js';
 import { FlightEtas } from './services/flightEtas.js';
 import { FlightAdvisor } from './services/flightAdvisor.js';
+import { AirframeMonitor } from './services/airframeMonitor.js';
 import { LiveTracker } from './services/liveTracker.js';
 import { DEBUG_SHEET_INTERVAL_MS, SourceRefresher } from './services/refresh.js';
 import { ReminderService } from './services/reminders.js';
@@ -317,6 +318,8 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   const departures = new DepartureWarnings(store, jobs, new FlightTimes(store, airports), async (discordId, content) => (await notifier?.dm(discordId, content)) === true, { logger: log, live });
   // 1.0's flight-plan advisory, still being checked against real flights: see services/flightAdvisor.ts.
   const advisor = new FlightAdvisor({ store, feed: liveFeed, send: sendDm, logger: log });
+  // 1.0's airframe/manifest safety net, still being checked against real flights: see services/airframeMonitor.ts.
+  const airframe = new AirframeMonitor({ store, feed: liveFeed, aero: aeroPublic, send: sendDm, logger: log });
   // A short note once a day to one person, when a host has named them (nothing is sent otherwise).
   let airlineSeen: { at: number; name: string | null } | null = null;
   const airlineOf = async (userId: string): Promise<string | null> => {
@@ -436,6 +439,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     numbers: timed('Aeroconomy numbers', aeroNumbers),
     departures: timed('departure warnings', departures),
     advisor: timed('flight-plan advisory', advisor),
+    airframe: timed('airframe/manifest safety net', airframe),
     ...(writeback
       ? (() => {
           const backupCheck = new BackupSheetCheck({ store, writeback, logger: log });

@@ -139,6 +139,14 @@ export interface AirlineFlight {
   /** When the feed last had a position for this flight, and when that position last actually moved, in epoch ms. */
   lastSeenAt?: number | null;
   lastMovedAt?: number | null;
+  /**
+   * Whether FsHub itself has matched the aircraft actually in the simulator to one of this airline's registered Aeroconomy airframes
+   * (services/airframeMonitor.ts): false when the sim's aircraft was not recognised as one of the airline's own, null when FsHub has not
+   * worked this out yet (early in a flight, same as the other `plan.*`/position fields).
+   */
+  aeroconomyDetected?: boolean | null;
+  /** The serial of the matched airframe (Aeroconomy's own aircraft number), when `aeroconomyDetected` is true. Null otherwise. */
+  aeroconomySerial?: number | null;
 }
 
 /**
@@ -244,6 +252,7 @@ const AirlineFlightSchema = z
     ),
     pilot: z.preprocess(objectOrMissing, z.object({ id: integerOrNull }).passthrough().optional()),
     aircraft: z.preprocess(objectOrMissing, z.object({ icao: icaoOrNull }).passthrough().optional()),
+    aeroconomy: z.preprocess(objectOrMissing, z.object({ detected: booleanOrNull, ac_serial: integerOrNull }).passthrough().optional()),
     plan: z.preprocess(
       objectOrMissing,
       z
@@ -436,6 +445,8 @@ export class LiveFeed {
         scheduleLoaded: plan?.schedule_loaded ?? null,
         lastSeenAt: f.data.last_seen,
         lastMovedAt: f.data.last_moved,
+        aeroconomyDetected: f.data.aeroconomy?.detected ?? null,
+        aeroconomySerial: f.data.aeroconomy?.detected && f.data.aeroconomy.ac_serial ? f.data.aeroconomy.ac_serial : null,
       });
     }
     return out;

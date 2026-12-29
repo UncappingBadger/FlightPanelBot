@@ -1,0 +1,274 @@
+/**
+ * 1.0's airframe/manifest safety net: while a pilot is on one of the airline's own flights (from taxi-out onward), checks that FsHub's
+ * live feed actually sees them in one of the airline's registered Aeroconomy aircraft, and that Aeroconomy's own manifest for that leg
+ * right now is assigned to that same aircraft - so a pilot never flies a leg that will not count towards the airline's economy without
+ * being told while there is still time to fix it. DMs whoever holds the leg once per such episode, the same way flightAdvisor.ts does.
+ *
+ * Aeroconomy's contracts/manifests API is deliberately slow (a request every couple of seconds, so reading every one of an airline's
+ * active contracts takes minutes), so the full flight-number -> manifest map is rebuilt in the background every `CACHE_REFRESH_MS`
+ * rather than on every poll. The one thing that cannot wait that long is a flight that has just started moving: the moment a tracked
+ * flight's phase first becomes `taxiing_to_runway`, this re-reads just that one flight's own contract (a couple of requests, not the
+ * whole list) so the check has fresh data right when it matters most, without paying for a full rescan.
+ */
+import type { JobView, Panel, Store } from '../db/store.js';
+import { plainText, routeText, truncate } from '../util/format.js';
+import type { SendDm } from './departureWarnings.js';
+import { callsignCode, matchFlight, namesOf } from './flightEtas.js';
+import type { AirlineFlight, LiveFeed } from '../fshub/liveFeed.js';
+import type { AeroconomyClient, AeroFlight } from '../aeroconomy/client.js';
+import { NOTICE_HINT } from './notices.js';
+import { appNow, since } from '../util/clock.js';
+import { silentLogger, type Logger } from '../util/log.js';
+
+const MINUTE = 60_000;
+/** How often the whole flight-number -> manifest map is rebuilt from Aeroconomy, per airline. */
+export const CACHE_REFRESH_MS = 15 * MINUTE;
+/** The feed is asked at most this often, same gate as flightAdvisor.ts; shares LiveFeed's own cache, so this does not mean extra requests to FsHub. */
+const POLL_MS = 60_000;
+/** After a warning DM could not be delivered (closed DMs), try again after this long, same as flightAdvisor's own retry. */
+const RETRY_AFTER_FAILURE_MS = 10 * MINUTE;
+/** The phase FsHub reports the moment a flight starts rolling for departure (liveFeed.ts's GROUND_PHASES): the trigger to bring a flight's own manifest data forward. */
+const TAXI_OUT_PHASE = 'taxiing_to_runway';
+
+/** What is wrong, if anything: never more than one of these for a flight at once. */
+export type AirframeProblem =
+  | { kind: 'not_detected' }
+  | { kind: 'no_manifest' }
+  | { kind: 'not_assigned' }
+  | { kind: 'wrong_aircraft'; manifestSerial: number };
+
+/**
+ * The pure decision: given what FsHub's live feed says about the aircraft a pilot is actually in, and the manifest (if any) Aeroconomy
+ * has for this leg's window right now, is something wrong. `manifest` should already be narrowed to the one instance (if any) whose
+ * window covers now and that is not finished or dead (see `manifestForNow`): a flight number can recur weekly, each with its own manifest.
+ */
+export function airframeProblem(flight: Pick<AirlineFlight, 'aeroconomyDetected' | 'aeroconomySerial'>, manifest: AeroFlight | null): AirframeProblem | null {
+  if (!flight.aeroconomyDetected) return { kind: 'not_detected' };
+  if (!manifest) return { kind: 'no_manifest' };
+  if (manifest.aircraftSerial === undefined) return { kind: 'not_assigned' };
+  if (flight.aeroconomySerial !== manifest.aircraftSerial) return { kind: 'wrong_aircraft', manifestSerial: manifest.aircraftSerial };
+  return null;
+}
+
+/** Statuses that are not a live claim on this window: a manifest that failed, was cancelled, or is already flown is the same as none. */
+const DEAD_STATUSES = new Set(['completed', 'cancelled', 'failed']);
+
+/** Of every manifest Aeroconomy has ever had for a flight number (it recurs, one instance per window), the one covering `now`, if any. */
+export function manifestForNow(manifests: readonly AeroFlight[], now: number): AeroFlight | null {
+  return manifests.find((m) => !DEAD_STATUSES.has(m.status) && m.start <= now && now <= m.end) ?? null;
+}
+
+/** Whether this live flight is one of the airline's own, before `isOwnFlight` would count it: no requirement to be flying or to have an ETA yet, since the whole point is to catch it from taxi-out. Still needs a filed route. */
+export function isOwnFlightEarly(f: AirlineFlight, abbr: string): boolean {
+  const code = abbr.trim().toUpperCase();
+  return !!code && !!f.dep && !!f.arr && namesOf(f).some((n) => n.startsWith(code) && /^\d/.test(n.slice(code.length)));
+}
+
+/** One flight-number's worth of manifests, and which contract they came from (so a later look at just this flight number is one contract's manifests, not every contract). */
+interface Cached {
+  byFlightNo: Map<string, AeroFlight[]>;
+  contractOf: Map<string, number>;
+}
+
+export interface AirframeMonitorDeps {
+  store: Store;
+  feed: Pick<LiveFeed, 'airlineFlights'>;
+  aero: Pick<AeroconomyClient, 'airlineContracts' | 'manifests'>;
+  /** DMs the pilot holding the leg. Left out, problems are only computed and logged. */
+  send?: SendDm;
+  logger?: Logger;
+  now?: () => number;
+}
+
+/** What the bot says, DMed to whoever holds the leg. */
+export function warningText(panel: Pick<Panel, 'airlineName'>, code: string, callsign: string, dep: string, arr: string, problem: AirframeProblem): string {
+  const airline = plainText(truncate(panel.airlineName, 60));
+  const route = routeText([{ dep, arr }]);
+  const flownAs = callsign !== code ? ` (flying as ${callsign})` : '';
+  const head = `✈️ **${airline}**: **${code}** (${route})${flownAs} - `;
+  const lines = [
+    head +
+      (problem.kind === 'not_detected'
+        ? "FsHub does not see you in one of the airline's own Aeroconomy aircraft right now. If you're in the right one, give it a minute to catch up; if not, this flight will not count towards the airline's economy as it stands."
+        : problem.kind === 'no_manifest'
+          ? "Aeroconomy has no manifest for this leg right now, so flying it will not count towards the airline's economy."
+          : problem.kind === 'not_assigned'
+            ? "Aeroconomy's manifest for this leg has not been assigned to an aircraft yet, so flying it will not count towards the airline's economy as it stands."
+            : `Aeroconomy's manifest for this leg is assigned to a different aircraft (serial ${problem.manifestSerial}), not the one FsHub sees you in, so flying it will not count towards the airline's economy as it stands.`),
+    "This comes from FsHub's live feed and Aeroconomy's own manifest for the leg, not a measurement of anything in your sim - if it looks wrong, give it a minute, since either can lag a little right after a change.",
+    NOTICE_HINT,
+  ];
+  return lines.join('\n');
+}
+
+/**
+ * Follows the same airlines' own in-air flights flightAdvisor.ts does, and for each checks the aircraft/manifest problem above. See the
+ * module doc for the caching strategy; `forJob`/`run` otherwise mirror flightAdvisor.ts's own shape.
+ */
+export class AirframeMonitor {
+  private readonly d: AirframeMonitorDeps;
+  private readonly log: Logger;
+  private readonly now: () => number;
+  private lastPollAt: number | null = null;
+  private current = new Map<number, AirframeProblem>();
+  private readonly cache = new Map<number, Cached>();
+  private readonly cacheRefreshedAt = new Map<number, number>();
+  private readonly refreshing = new Map<number, Promise<void>>();
+  /** The last phase seen for each job, to catch the moment a flight first starts taxiing out rather than every poll while it does. */
+  private readonly lastPhase = new Map<number, string | null>();
+  private readonly failedAt = new Map<string, number>();
+
+  constructor(deps: AirframeMonitorDeps) {
+    this.d = deps;
+    this.log = deps.logger ?? silentLogger;
+    this.now = deps.now ?? appNow;
+  }
+
+  /** This flight's problem right now, or null when none is live (not followed, or nothing wrong). */
+  forJob(jobId: number): AirframeProblem | null {
+    return this.current.get(jobId) ?? null;
+  }
+
+  /** Waits for every manifest-map read currently under way (a full rebuild, or a flight number brought forward). For tests: `run()` itself never waits for these. */
+  async idle(): Promise<void> {
+    while (this.refreshing.size > 0) await Promise.allSettled([...this.refreshing.values()]);
+  }
+
+  async run(): Promise<number> {
+    const now = this.now();
+    if (this.lastPollAt !== null && since(this.lastPollAt, now) < POLL_MS) return this.current.size;
+    this.lastPollAt = now;
+
+    const byAirline = new Map<string, { abbr: string; airlineId: number; panels: Panel[] }>();
+    for (const panel of this.d.store.listAllPanels()) {
+      const abbr = callsignCode(panel);
+      if (!panel.liveTracking || !abbr || !panel.fshubAirlineId) continue;
+      const have = byAirline.get(abbr);
+      if (have) have.panels.push(panel);
+      else byAirline.set(abbr, { abbr, airlineId: panel.fshubAirlineId, panels: [panel] });
+    }
+
+    const next = new Map<number, AirframeProblem>();
+    const entries = [...byAirline.values()];
+    const results = await Promise.allSettled(entries.map((e) => this.d.feed.airlineFlights(e.abbr)));
+    for (const [i, entry] of entries.entries()) {
+      const r = results[i]!;
+      if (r.status === 'rejected') {
+        this.log.debug(`[airframeMonitor] live feed (${entry.abbr}): ${r.reason instanceof Error ? r.reason.message : r.reason}`);
+        continue;
+      }
+      const own = r.value.filter((f) => isOwnFlightEarly(f, entry.abbr));
+      this.ensureCacheFresh(entry.airlineId, now);
+      for (const panel of entry.panels) await this.checkPanel(panel, entry.airlineId, own, now, next);
+    }
+
+    this.current = next;
+    return next.size;
+  }
+
+  private async checkPanel(panel: Panel, airlineId: number, own: AirlineFlight[], now: number, next: Map<number, AirframeProblem>): Promise<void> {
+    const views = this.d.store.listOpenJobViews(panel.id);
+    for (const flight of own) {
+      const m = matchFlight(flight, views, now);
+      if (!m) continue;
+      const { view, legNo } = m;
+      const jobId = view.job.id;
+
+      const lastPhase = this.lastPhase.get(jobId) ?? null;
+      if (flight.phase === TAXI_OUT_PHASE && lastPhase !== TAXI_OUT_PHASE) {
+        // Tried under both names: a pilot may file the airline's own flight number while flying under a callsign of their own, and
+        // Aeroconomy's manifest is numbered by the airline's flight number, not necessarily whichever name FsHub lists first.
+        for (const name of namesOf(flight)) await this.refreshOneFlightNo(airlineId, name);
+      }
+      this.lastPhase.set(jobId, flight.phase ?? null);
+
+      // Nothing said at all until this airline's manifest cache has completed at least one full read: an empty cache would otherwise
+      // read as "no manifest anywhere", which is only true before the first read, never a real finding.
+      if (!this.cacheRefreshedAt.has(airlineId)) continue;
+
+      const manifests = namesOf(flight).flatMap((n) => this.cache.get(airlineId)?.byFlightNo.get(n) ?? []);
+      const manifest = manifestForNow(manifests, now);
+      const problem = airframeProblem(flight, manifest);
+      if (!problem) {
+        this.d.store.clearAirframeWarned(jobId);
+        continue;
+      }
+      next.set(jobId, problem);
+      this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: ${problem.kind}`);
+      await this.tellPilot(panel, view, legNo, jobId, now, flight, problem);
+    }
+  }
+
+  /** DMs whoever holds this leg, unless they have opted out, already been told about this episode, or a recent attempt to reach them already failed. */
+  private async tellPilot(panel: Panel, view: JobView, legNo: number, jobId: number, now: number, flight: AirlineFlight, problem: AirframeProblem): Promise<void> {
+    if (!this.d.send) return;
+    const leg = view.legs.find((l) => l.legNo === legNo);
+    const discordId = leg?.holder?.discordId;
+    if (!discordId || !leg) return;
+    if (!this.d.store.wantsNotice(discordId, 'airframe')) return;
+    if (this.d.store.wasAirframeWarned(jobId, discordId)) return;
+    const failed = this.failedAt.get(`${jobId}:${discordId}`);
+    if (failed !== undefined && since(failed, now) < RETRY_AFTER_FAILURE_MS) return;
+
+    let ok = false;
+    try {
+      ok = await this.d.send(discordId, warningText(panel, view.job.code, flight.callsign ?? view.job.code, leg.dep, leg.arr, problem));
+    } catch (e) {
+      this.log.debug(`[airframeMonitor] Could not send a warning to ${discordId}`, e);
+    }
+    if (!ok) {
+      this.failedAt.set(`${jobId}:${discordId}`, now);
+      return;
+    }
+    this.failedAt.delete(`${jobId}:${discordId}`);
+    this.d.store.markAirframeWarned(jobId, discordId, now);
+    this.log.info(`[airframeMonitor] Told ${discordId} about ${view.job.code}: ${problem.kind}`);
+  }
+
+  /** Kicks off a full rebuild of this airline's flight-number -> manifest map when it is due, without waiting for it: the next poll or two reads whatever is cached, stale or not. */
+  private ensureCacheFresh(airlineId: number, now: number): void {
+    if (this.refreshing.has(airlineId)) return;
+    const refreshedAt = this.cacheRefreshedAt.get(airlineId);
+    if (refreshedAt !== undefined && since(refreshedAt, now) < CACHE_REFRESH_MS) return;
+    const p = this.fullRefresh(airlineId)
+      .catch((e) => this.log.debug(`[airframeMonitor] Could not rebuild the manifest map for airline ${airlineId}`, e))
+      .finally(() => this.refreshing.delete(airlineId));
+    this.refreshing.set(airlineId, p);
+  }
+
+  private async fullRefresh(airlineId: number): Promise<void> {
+    const contracts = await this.d.aero.airlineContracts(airlineId);
+    const byFlightNo = new Map<string, AeroFlight[]>();
+    const contractOf = new Map<string, number>();
+    for (const contract of contracts) {
+      for (const flight of await this.d.aero.manifests(contract.id)) {
+        byFlightNo.set(flight.number, [...(byFlightNo.get(flight.number) ?? []), flight]);
+        contractOf.set(flight.number, contract.id);
+      }
+    }
+    this.cache.set(airlineId, { byFlightNo, contractOf });
+    this.cacheRefreshedAt.set(airlineId, this.now());
+    this.log.debug(`[airframeMonitor] Rebuilt the manifest map for airline ${airlineId}: ${contracts.length} contract(s), ${byFlightNo.size} flight number(s)`);
+  }
+
+  /** Re-reads just the one contract a flight number is already known to come from, so a flight that has just started taxiing gets fresh manifest data without a full rescan. Does nothing for a flight number the last full read never saw: that can only wait for the next one. */
+  private async refreshOneFlightNo(airlineId: number, flightNo: string): Promise<void> {
+    const contractId = this.cache.get(airlineId)?.contractOf.get(flightNo);
+    if (contractId === undefined) return;
+    try {
+      const manifests = await this.d.aero.manifests(contractId);
+      const cached = this.cache.get(airlineId);
+      if (!cached) return;
+      for (const [no, ms] of groupByFlightNo(manifests)) cached.byFlightNo.set(no, ms);
+      this.log.debug(`[airframeMonitor] Brought the manifest read for ${flightNo} forward (contract ${contractId}) after it started taxiing out`);
+    } catch (e) {
+      this.log.debug(`[airframeMonitor] Could not bring the manifest read for ${flightNo} forward`, e);
+    }
+  }
+}
+
+function groupByFlightNo(manifests: readonly AeroFlight[]): Map<string, AeroFlight[]> {
+  const out = new Map<string, AeroFlight[]>();
+  for (const m of manifests) out.set(m.number, [...(out.get(m.number) ?? []), m]);
+  return out;
+}

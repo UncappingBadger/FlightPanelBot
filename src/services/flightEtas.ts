@@ -48,7 +48,8 @@ export function callsignCode(panel: Pick<Panel, 'airlineAbbr' | 'prefix'>): stri
 }
 
 /** The names a live flight goes by: its callsign, and the flight number of its plan (a pilot may fly under a callsign of their own and file the airline's number). */
-const namesOf = (f: AirlineFlight): string[] => [f.callsign, f.flightNo ?? null].filter((n): n is string => typeof n === 'string' && n !== '');
+/** Exported for services/airframeMonitor.ts, which needs an airline's own flights before `isOwnFlight` would count them (while still on the ground). */
+export const namesOf = (f: AirlineFlight): string[] => [f.callsign, f.flightNo ?? null].filter((n): n is string => typeof n === 'string' && n !== '');
 
 /**
  * Whether this live flight is one of the airline's own that the bot may follow. An airline's flights are flown under its own callsign (its

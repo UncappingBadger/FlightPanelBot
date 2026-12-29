@@ -66,7 +66,7 @@ describe('the live feed client: an airline\'s flights', () => {
         flightId: 'abc123', pilotId: 7001, callsign: 'TST123', flightNo: 'TST123', dep: 'EGLL', arr: 'EGKK', phase: 'level_flight', onGround: false, etaMinutes: 37,
         aircraftIcao: 'A320', altitudeFt: 30000, speedKts: 450, headingDeg: 90, distanceToGoNm: 278, progressPct: 35, flightStatus: 'ON-TIME',
         cruiseLevel: 350, route: 'EGLL EGKK', waypoints: ['EGLL', 'EGKK'], departureTimeHHMM: null, arrivalTimeHHMM: null, scheduleLoaded: null,
-        lastSeenAt: Date.parse('2026-11-17T04:30:05Z'), lastMovedAt: null,
+        lastSeenAt: Date.parse('2026-11-17T04:30:05Z'), lastMovedAt: null, aeroconomyDetected: null, aeroconomySerial: null,
       },
     ]);
   });
@@ -78,7 +78,7 @@ describe('the live feed client: an airline\'s flights', () => {
         flightId: 'abc123', pilotId: 7001, callsign: null, flightNo: null, dep: null, arr: null, phase: 'level_flight', onGround: false, etaMinutes: null,
         aircraftIcao: 'A320', altitudeFt: 30000, speedKts: 450, headingDeg: 90, distanceToGoNm: 278, progressPct: 35, flightStatus: 'ON-TIME',
         cruiseLevel: null, route: null, waypoints: [], departureTimeHHMM: null, arrivalTimeHHMM: null, scheduleLoaded: null,
-        lastSeenAt: Date.parse('2026-11-17T04:30:05Z'), lastMovedAt: null,
+        lastSeenAt: Date.parse('2026-11-17T04:30:05Z'), lastMovedAt: null, aeroconomyDetected: null, aeroconomySerial: null,
       },
     ]);
   });
@@ -102,7 +102,7 @@ describe('the live feed client: an airline\'s flights', () => {
       flightId: 'abc123', pilotId: null, callsign: 'TST517', flightNo: 'TST517', dep: null, arr: 'EGKK', phase: null, onGround: null, etaMinutes: null,
       aircraftIcao: 'A320', altitudeFt: null, speedKts: null, headingDeg: null, distanceToGoNm: 278, progressPct: 35, flightStatus: 'ON-TIME',
       cruiseLevel: null, route: null, waypoints: [], departureTimeHHMM: null, arrivalTimeHHMM: null, scheduleLoaded: null,
-      lastSeenAt: Date.parse('2026-11-17T04:30:05Z'), lastMovedAt: null,
+      lastSeenAt: Date.parse('2026-11-17T04:30:05Z'), lastMovedAt: null, aeroconomyDetected: null, aeroconomySerial: null,
     });
     assert.equal(out[1]!.pilotId, null);
   });
@@ -115,7 +115,7 @@ describe('the live feed client: an airline\'s flights', () => {
       flightId: 'bare', pilotId: null, callsign: 'TST9', flightNo: null, dep: null, arr: null, phase: null, onGround: null, etaMinutes: null,
       aircraftIcao: null, altitudeFt: null, speedKts: null, headingDeg: null, distanceToGoNm: null, progressPct: null, flightStatus: null,
       cruiseLevel: null, route: null, waypoints: [], departureTimeHHMM: null, arrivalTimeHHMM: null, scheduleLoaded: null,
-      lastSeenAt: null, lastMovedAt: null,
+      lastSeenAt: null, lastMovedAt: null, aeroconomyDetected: null, aeroconomySerial: null,
     });
   });
 
@@ -142,6 +142,25 @@ describe('the live feed client: an airline\'s flights', () => {
       { cruiseLevel: 370, route: 'EGLL DCT EGKK', waypoints: ['EGLL', 'EGKK'], departureTimeHHMM: '2125', arrivalTimeHHMM: '0827', scheduleLoaded: true },
     );
     assert.equal(f!.lastSeenAt, Date.parse('2026-11-17T04:30:05Z'));
+  });
+
+  it("reads the live feed's own aeroconomy block (services/airframeMonitor.ts): the matched airframe's serial when detected, null otherwise", async () => {
+    reply = () => json({ flights: [rawFlight({ aeroconomy: { detected: true, ac_serial: 619, registration: 'N350WF', icao: 'A359' } })] });
+    const [f] = await feed.airlineFlights('TST');
+    assert.deepEqual([f!.aeroconomyDetected, f!.aeroconomySerial], [true, 619]);
+  });
+
+  it('treats a not-detected aeroconomy block (ac_serial 0, as FsHub sends it) as no serial at all, and a missing block as unknown rather than false', async () => {
+    reply = () =>
+      json({
+        flights: [
+          rawFlight({ id: 'not-detected', aeroconomy: { detected: false, ac_serial: 0, registration: null, icao: null } }),
+          rawFlight({ id: 'no-block' }),
+        ],
+      });
+    const [a, b] = await feed.airlineFlights('TST');
+    assert.deepEqual([a!.aeroconomyDetected, a!.aeroconomySerial], [false, null]);
+    assert.deepEqual([b!.aeroconomyDetected, b!.aeroconomySerial], [null, null]);
   });
 
   it('rejects a filed time that is not a real 4-digit 24-hour time, an aircraft code that is not plausible, and a waypoint list with junk in it', async () => {

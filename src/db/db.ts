@@ -964,6 +964,21 @@ export const MIGRATIONS: string[] = [
 
   ALTER TABLE user_prefs ADD COLUMN notify_advisory INTEGER NOT NULL DEFAULT 1;
   `,
+  // v58: 1.0's airframe/manifest safety net (services/airframeMonitor.ts): while a flight is in the air, checks FsHub's own match of the
+  // simulator's aircraft against the airline's Aeroconomy fleet, and whether Aeroconomy's own manifest for that leg right now is assigned
+  // to that same aircraft, DMing whoever holds the leg when either is not so (nobody flies a leg that will not count towards the airline's
+  // economy without being told). 'flight_airframe_warnings' is who has already been told about the flight's current episode of this, same
+  // shape and the same reason as 'flight_advisories'; 'notify_airframe' is the person's own switch, on until they say otherwise.
+  `
+  CREATE TABLE flight_airframe_warnings (
+    job_id     INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    discord_id TEXT NOT NULL,
+    sent_at    INTEGER NOT NULL,
+    PRIMARY KEY (job_id, discord_id)
+  );
+
+  ALTER TABLE user_prefs ADD COLUMN notify_airframe INTEGER NOT NULL DEFAULT 1;
+  `,
 ];
 
 export function openDatabase(path: string): DatabaseSync {

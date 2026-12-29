@@ -200,10 +200,10 @@ describe('turning the remarks off and on by replying', () => {
   it('is for the person who said it, and leaves the other two switches alone', () => {
     h.store.setNotice(USER_A.discordId, 'takeoff', false, T0);
     say(USER_A, 'fire kevin');
-    assert.deepEqual(h.store.getNotices(USER_A.discordId), { completed: true, takeoff: false, landing: false, advisory: true });
-    assert.deepEqual(h.store.getNotices(USER_B.discordId), { completed: true, takeoff: true, landing: true, advisory: true });
+    assert.deepEqual(h.store.getNotices(USER_A.discordId), { completed: true, takeoff: false, landing: false, advisory: true, airframe: true });
+    assert.deepEqual(h.store.getNotices(USER_B.discordId), { completed: true, takeoff: true, landing: true, advisory: true, airframe: true });
     say(USER_A, 'rehire kevin');
-    assert.deepEqual(h.store.getNotices(USER_A.discordId), { completed: true, takeoff: false, landing: true, advisory: true });
+    assert.deepEqual(h.store.getNotices(USER_A.discordId), { completed: true, takeoff: false, landing: true, advisory: true, airframe: true });
   });
 });
 
@@ -757,7 +757,7 @@ describe('upgrading a database that does not have the landing remarks yet', () =
     const store = new Store(old);
     const [kept] = store.listFshubFlights(1, 'EGLL', 'EGKK', 0, 1000);
     assert.equal(kept!.landingRate, null);
-    assert.deepEqual(store.getNotices('77'), { completed: true, takeoff: true, landing: true, advisory: true });
+    assert.deepEqual(store.getNotices('77'), { completed: true, takeoff: true, landing: true, advisory: true, airframe: true });
     assert.equal(store.getHideUnavailable('77'), true);
     assert.equal(store.hasLandingRemark(1), false);
     store.recordLandingRemark(1, '77', -700, true, 9);
@@ -769,9 +769,9 @@ describe('upgrading a database that does not have the landing remarks yet', () =
     for (const m of MIGRATIONS) db.exec(m);
     db.prepare(`INSERT INTO user_prefs(discord_id, notify_completed, notify_takeoff, notify_landing, updated_at) VALUES ('1', 0, 1, 1, 5), ('2', 1, 0, 1, 5), ('3', 1, 1, 0, 5)`).run();
     const store = new Store(db);
-    assert.deepEqual(store.getNotices('1'), { completed: false, takeoff: true, landing: true, advisory: true });
-    assert.deepEqual(store.getNotices('2'), { completed: true, takeoff: false, landing: true, advisory: true });
-    assert.deepEqual(store.getNotices('3'), { completed: true, takeoff: true, landing: false, advisory: true });
+    assert.deepEqual(store.getNotices('1'), { completed: false, takeoff: true, landing: true, advisory: true, airframe: true });
+    assert.deepEqual(store.getNotices('2'), { completed: true, takeoff: false, landing: true, advisory: true, airframe: true });
+    assert.deepEqual(store.getNotices('3'), { completed: true, takeoff: true, landing: false, advisory: true, airframe: true });
     store.setNotice('4', 'landing', false, 9);
     const row = db.prepare(`SELECT notify_completed AS c, notify_takeoff AS t, notify_landing AS l FROM user_prefs WHERE discord_id = '4'`).get() as { c: number; t: number; l: number };
     assert.deepEqual([row.c, row.t, row.l], [1, 1, 0]);
