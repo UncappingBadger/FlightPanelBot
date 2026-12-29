@@ -61,12 +61,26 @@ describe('the live feed client: an airline\'s flights', () => {
     reply = () => json({ airline_icao: 'TST', count: 1, flights: [rawFlight()] });
     const out = await feed.airlineFlights('tst');
     assert.deepEqual(calls, [`${LIVE_FEED}/airline/TST`]);
-    assert.deepEqual(out, [{ flightId: 'abc123', pilotId: 7001, callsign: 'TST123', flightNo: 'TST123', dep: 'EGLL', arr: 'EGKK', phase: 'level_flight', onGround: false, etaMinutes: 37 }]);
+    assert.deepEqual(out, [
+      {
+        flightId: 'abc123', pilotId: 7001, callsign: 'TST123', flightNo: 'TST123', dep: 'EGLL', arr: 'EGKK', phase: 'level_flight', onGround: false, etaMinutes: 37,
+        aircraftIcao: 'A320', altitudeFt: 30000, speedKts: 450, headingDeg: 90, distanceToGoNm: 278, progressPct: 35, flightStatus: 'ON-TIME',
+        cruiseLevel: 350, route: 'EGLL EGKK', waypoints: ['EGLL', 'EGKK'], departureTimeHHMM: null, arrivalTimeHHMM: null, scheduleLoaded: null,
+        lastSeenAt: Date.parse('2026-11-17T04:30:05Z'), lastMovedAt: null,
+      },
+    ]);
   });
 
   it('reads a flight with no flight plan (`plan: false`) and one with no airline, with no callsign and no airports', async () => {
     reply = () => json({ flights: [rawFlight({ plan: false, airline: false, eta_minutes: undefined })] });
-    assert.deepEqual(await feed.airlineFlights('TST'), [{ flightId: 'abc123', pilotId: 7001, callsign: null, flightNo: null, dep: null, arr: null, phase: 'level_flight', onGround: false, etaMinutes: null }]);
+    assert.deepEqual(await feed.airlineFlights('TST'), [
+      {
+        flightId: 'abc123', pilotId: 7001, callsign: null, flightNo: null, dep: null, arr: null, phase: 'level_flight', onGround: false, etaMinutes: null,
+        aircraftIcao: 'A320', altitudeFt: 30000, speedKts: 450, headingDeg: 90, distanceToGoNm: 278, progressPct: 35, flightStatus: 'ON-TIME',
+        cruiseLevel: null, route: null, waypoints: [], departureTimeHHMM: null, arrivalTimeHHMM: null, scheduleLoaded: null,
+        lastSeenAt: Date.parse('2026-11-17T04:30:05Z'), lastMovedAt: null,
+      },
+    ]);
   });
 
   it('upper-cases the callsign, and takes the flight number when the plan has no callsign', async () => {
@@ -84,7 +98,12 @@ describe('the live feed client: an airline\'s flights', () => {
       });
     const out = await feed.airlineFlights('TST');
     assert.deepEqual(out.map((f) => f.flightId), ['abc123', 'b'], 'both flights are kept');
-    assert.deepEqual(out[0], { flightId: 'abc123', pilotId: null, callsign: 'TST517', flightNo: 'TST517', dep: null, arr: 'EGKK', phase: null, onGround: null, etaMinutes: null });
+    assert.deepEqual(out[0], {
+      flightId: 'abc123', pilotId: null, callsign: 'TST517', flightNo: 'TST517', dep: null, arr: 'EGKK', phase: null, onGround: null, etaMinutes: null,
+      aircraftIcao: 'A320', altitudeFt: null, speedKts: null, headingDeg: null, distanceToGoNm: 278, progressPct: 35, flightStatus: 'ON-TIME',
+      cruiseLevel: null, route: null, waypoints: [], departureTimeHHMM: null, arrivalTimeHHMM: null, scheduleLoaded: null,
+      lastSeenAt: Date.parse('2026-11-17T04:30:05Z'), lastMovedAt: null,
+    });
     assert.equal(out[1]!.pilotId, null);
   });
 
@@ -92,13 +111,67 @@ describe('the live feed client: an airline\'s flights', () => {
     reply = () => json({ flights: [{ id: 'bare', plan: { callsign: 'TST9' } }, { id: 'bare2', plan: {}, position: {}, pilot: {} }, { id: 'bare3' }] });
     const out = await feed.airlineFlights('TST');
     assert.deepEqual(out.map((f) => f.flightId), ['bare', 'bare2', 'bare3']);
-    assert.deepEqual(out[0], { flightId: 'bare', pilotId: null, callsign: 'TST9', flightNo: null, dep: null, arr: null, phase: null, onGround: null, etaMinutes: null });
+    assert.deepEqual(out[0], {
+      flightId: 'bare', pilotId: null, callsign: 'TST9', flightNo: null, dep: null, arr: null, phase: null, onGround: null, etaMinutes: null,
+      aircraftIcao: null, altitudeFt: null, speedKts: null, headingDeg: null, distanceToGoNm: null, progressPct: null, flightStatus: null,
+      cruiseLevel: null, route: null, waypoints: [], departureTimeHHMM: null, arrivalTimeHHMM: null, scheduleLoaded: null,
+      lastSeenAt: null, lastMovedAt: null,
+    });
   });
 
   it('reads the flight number of the plan beside its callsign, so a pilot\'s own callsign does not hide the airline\'s number', async () => {
     reply = () => json({ flights: [rawFlight({ plan: { callsign: 'mymate', flight_no: 'TST123', departure: 'EGLL', arrival: 'EGKK' } })] });
     const [f] = await feed.airlineFlights('TST');
     assert.deepEqual([f!.callsign, f!.flightNo], ['MYMATE', 'TST123']);
+  });
+
+  it('reads the filed plan detail 1.0-dev added (cruise level, route, waypoints, filed times, schedule_loaded) and the position detail (altitude, TAS, heading, distance, progress, status)', async () => {
+    reply = () =>
+      json({
+        flights: [
+          rawFlight({ plan: { callsign: 'TST123', departure: 'EGLL', arrival: 'EGKK', cruise_lvl: 370, route: 'EGLL DCT EGKK', waypoints: ['EGLL', 'EGKK'], departure_time: '2125', arrival_time: '0827', schedule_loaded: true } }),
+        ],
+      });
+    const [f] = await feed.airlineFlights('TST');
+    assert.deepEqual(
+      { aircraftIcao: f!.aircraftIcao, altitudeFt: f!.altitudeFt, speedKts: f!.speedKts, headingDeg: f!.headingDeg, distanceToGoNm: f!.distanceToGoNm, progressPct: f!.progressPct, flightStatus: f!.flightStatus },
+      { aircraftIcao: 'A320', altitudeFt: 30000, speedKts: 450, headingDeg: 90, distanceToGoNm: 278, progressPct: 35, flightStatus: 'ON-TIME' },
+    );
+    assert.deepEqual(
+      { cruiseLevel: f!.cruiseLevel, route: f!.route, waypoints: f!.waypoints, departureTimeHHMM: f!.departureTimeHHMM, arrivalTimeHHMM: f!.arrivalTimeHHMM, scheduleLoaded: f!.scheduleLoaded },
+      { cruiseLevel: 370, route: 'EGLL DCT EGKK', waypoints: ['EGLL', 'EGKK'], departureTimeHHMM: '2125', arrivalTimeHHMM: '0827', scheduleLoaded: true },
+    );
+    assert.equal(f!.lastSeenAt, Date.parse('2026-11-17T04:30:05Z'));
+  });
+
+  it('rejects a filed time that is not a real 4-digit 24-hour time, an aircraft code that is not plausible, and a waypoint list with junk in it', async () => {
+    reply = () =>
+      json({
+        flights: [
+          rawFlight({
+            aircraft: { icao: 'not-a-type' },
+            plan: { callsign: 'TST123', departure: 'EGLL', arrival: 'EGKK', departure_time: '2500', arrival_time: 'abcd', waypoints: ['EGLL', 42, '', 'way-too-long-a-token', 'EGKK'] },
+          }),
+        ],
+      });
+    const [f] = await feed.airlineFlights('TST');
+    assert.equal(f!.aircraftIcao, null, 'not a plausible ICAO type code');
+    assert.equal(f!.departureTimeHHMM, null, '25:00 is not a time of day');
+    assert.equal(f!.arrivalTimeHHMM, null, 'not digits at all');
+    assert.deepEqual(f!.waypoints, ['EGLL', 'EGKK'], 'only the well-formed entries are kept, in order');
+  });
+
+  it('parses last_seen/last_moved, and drops either when it is not a real timestamp', async () => {
+    reply = () => json({ flights: [rawFlight({ last_seen: '2026-11-17T04:30:05Z', last_moved: '2026-11-17T04:29:00Z' })] });
+    const [f] = await feed.airlineFlights('TST');
+    assert.equal(f!.lastSeenAt, Date.parse('2026-11-17T04:30:05Z'));
+    assert.equal(f!.lastMovedAt, Date.parse('2026-11-17T04:29:00Z'));
+
+    // A different airline code: the first call's 20-second cache must not answer for this one.
+    reply = () => json({ flights: [rawFlight({ id: 'bad-dates', last_seen: 'not a date', last_moved: 12345 })] });
+    const [g] = await feed.airlineFlights('TS2');
+    assert.equal(g!.lastSeenAt, null);
+    assert.equal(g!.lastMovedAt, null);
   });
 
   it('leaves out a flight it cannot read, and keeps the others', async () => {

@@ -110,6 +110,35 @@ export interface AirlineFlight {
   onGround: boolean | null;
   /** FsHub's own estimate of the minutes until it lands. Only meaningful while the aircraft is flying. */
   etaMinutes: number | null;
+  /**
+   * The rest of what `/airline/{code}` already sends for each flight, same richness as `pilotDetail`'s `position`/`plan`, left unparsed
+   * until 1.0's flight-plan comparison needed it (see flightAdvisor.ts). Everything here can be missing: FsHub's tracker fills it in once
+   * it has worked a flight out, and a pilot flying under no filed plan has none of the `plan.*` fields at all.
+   */
+  aircraftIcao?: string | null;
+  altitudeFt?: number | null;
+  /** True airspeed, in knots. */
+  speedKts?: number | null;
+  headingDeg?: number | null;
+  distanceToGoNm?: number | null;
+  /** 0 to 100. */
+  progressPct?: number | null;
+  /** FsHub's own word for how the flight is running against its schedule (`ON-TIME`, `DELAYED`, ...): its own judgement, not the sheet's. */
+  flightStatus?: string | null;
+  /** The flight plan's filed cruise level, in hundreds of feet (so `370` means FL370 / 37,000 ft), when one was filed. */
+  cruiseLevel?: number | null;
+  /** The flight plan's route string, as filed, verbatim. */
+  route?: string | null;
+  /** The flight plan's waypoints, in order, as filed. Empty when none were filed or none parsed. */
+  waypoints?: string[];
+  /** The flight plan's filed block-off/block-on times, Zulu, as a 4-digit 24-hour string (`"2125"`). Not the sheet's own times. */
+  departureTimeHHMM?: string | null;
+  arrivalTimeHHMM?: string | null;
+  /** Whether FsHub's tracker has finished loading this flight's schedule/plan data; a flight just after take-off may still say false. */
+  scheduleLoaded?: boolean | null;
+  /** When the feed last had a position for this flight, and when that position last actually moved, in epoch ms. */
+  lastSeenAt?: number | null;
+  lastMovedAt?: number | null;
 }
 
 /**
@@ -146,6 +175,25 @@ const PilotSchema = z
 
 /** A figure that is not a plain number (a string, null, nonsense) counts as missing: an odd value must never cost the whole flight. */
 const finiteOrNull = z.unknown().optional().transform((v) => (typeof v === 'number' && Number.isFinite(v) ? v : null));
+
+/** A filed block time as FsHub sends it: a 4-digit 24-hour Zulu time (`"2125"`). Anything else is not one. */
+const hhmmOrNull = z.unknown().optional().transform((v) => (typeof v === 'string' && /^([01]\d|2[0-3])[0-5]\d$/.test(v.trim()) ? v.trim() : null));
+
+/** A timestamp FsHub sends as an ISO string (`last_seen`, `last_moved`), in epoch ms, or null when it does not parse. */
+const isoMsOrNull = z.unknown().optional().transform((v) => {
+  if (typeof v !== 'string') return null;
+  const t = Date.parse(v);
+  return Number.isFinite(t) ? t : null;
+});
+
+/** A route's waypoint list: kept only when every entry is a short upper-case-able token, so one odd entry does not carry junk into a message. */
+const waypointList = z.unknown().optional().transform((v) => (Array.isArray(v) ? v.filter((w): w is string => typeof w === 'string' && /^[A-Z0-9]{1,8}$/.test(w.trim().toUpperCase())).map((w) => w.trim().toUpperCase()) : []));
+
+/** An aircraft type code (`A320`, `B738`), upper-cased; anything else is missing rather than carried through as junk. */
+const icaoOrNull = z.unknown().optional().transform((v) => {
+  const t = (typeof v === 'string' ? v : '').trim().toUpperCase();
+  return /^[A-Z0-9]{2,5}$/.test(t) ? t : null;
+});
 
 const DetailSchema = z
   .object({
@@ -190,10 +238,36 @@ const AirlineFlightSchema = z
   .object({
     id: z.union([z.string(), z.number()]).transform(String),
     phase: stringOrNull,
-    position: z.preprocess(objectOrMissing, z.object({ on_ground: booleanOrNull }).passthrough().optional()),
+    position: z.preprocess(
+      objectOrMissing,
+      z.object({ on_ground: booleanOrNull, altitude_ft: finiteOrNull, speed_tas_kts: finiteOrNull, heading: finiteOrNull }).passthrough().optional(),
+    ),
     pilot: z.preprocess(objectOrMissing, z.object({ id: integerOrNull }).passthrough().optional()),
-    plan: z.preprocess(objectOrMissing, z.object({ callsign, flight_no: callsign, departure: airport, arrival: airport }).passthrough().optional()),
+    aircraft: z.preprocess(objectOrMissing, z.object({ icao: icaoOrNull }).passthrough().optional()),
+    plan: z.preprocess(
+      objectOrMissing,
+      z
+        .object({
+          callsign,
+          flight_no: callsign,
+          departure: airport,
+          arrival: airport,
+          cruise_lvl: finiteOrNull,
+          route: stringOrNull,
+          waypoints: waypointList,
+          departure_time: hhmmOrNull,
+          arrival_time: hhmmOrNull,
+          schedule_loaded: booleanOrNull,
+        })
+        .passthrough()
+        .optional(),
+    ),
     eta_minutes: finiteOrNull,
+    distance_nm: finiteOrNull,
+    progress: finiteOrNull,
+    flight_status: stringOrNull,
+    last_seen: isoMsOrNull,
+    last_moved: isoMsOrNull,
   })
   .passthrough();
 
@@ -347,6 +421,21 @@ export class LiveFeed {
         phase: f.data.phase ?? null,
         onGround: f.data.position?.on_ground ?? null,
         etaMinutes: f.data.eta_minutes ?? null,
+        aircraftIcao: f.data.aircraft?.icao ?? null,
+        altitudeFt: f.data.position?.altitude_ft ?? null,
+        speedKts: f.data.position?.speed_tas_kts ?? null,
+        headingDeg: f.data.position?.heading ?? null,
+        distanceToGoNm: f.data.distance_nm,
+        progressPct: f.data.progress === null ? null : Math.min(100, Math.max(0, f.data.progress)),
+        flightStatus: f.data.flight_status ? f.data.flight_status.toUpperCase().slice(0, 16) : null,
+        cruiseLevel: plan?.cruise_lvl ?? null,
+        route: plan?.route ?? null,
+        waypoints: plan?.waypoints ?? [],
+        departureTimeHHMM: plan?.departure_time ?? null,
+        arrivalTimeHHMM: plan?.arrival_time ?? null,
+        scheduleLoaded: plan?.schedule_loaded ?? null,
+        lastSeenAt: f.data.last_seen,
+        lastMovedAt: f.data.last_moved,
       });
     }
     return out;

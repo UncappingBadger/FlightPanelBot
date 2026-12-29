@@ -1,0 +1,183 @@
+import assert from 'node:assert/strict';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { LiveFeedError, type AirlineFlight } from '../src/fshub/liveFeed.js';
+import { envelopeFor } from '../src/services/aircraftPerformance.js';
+import { ADVISORY_GRACE_DEFAULT_MS, correctionFor, FlightAdvisor, impliedGroundspeed, TARGET_BUFFER_MS, type Advisory } from '../src/services/flightAdvisor.js';
+import { HOUR, T0, makeHarness, sj, type Harness } from './helpers.js';
+
+const MIN = 60_000;
+const NOW = T0 + 6 * HOUR;
+
+/* ------------------------------------------------------------------ impliedGroundspeed */
+
+describe('the groundspeed FsHub\'s own distance/ETA imply', () => {
+  it('is the speed that covers the distance in the time', () => {
+    assert.equal(impliedGroundspeed(278, 37), (278 / 37) * 60);
+    assert.equal(impliedGroundspeed(60, 60), 60);
+  });
+
+  it('is null without a real distance, a real ETA, or with an ETA too small to divide by meaningfully', () => {
+    assert.equal(impliedGroundspeed(null, 37), null);
+    assert.equal(impliedGroundspeed(278, null), null);
+    assert.equal(impliedGroundspeed(278, 0), null);
+    assert.equal(impliedGroundspeed(278, 0.5), null);
+  });
+});
+
+/* ------------------------------------------------------------------ correctionFor (pure) */
+
+describe('whether a flight is worth a word, and what speed would fix it', () => {
+  const A320 = envelopeFor('A320'); // known: ceiling 39,000 ft, cruise 420-470 kt, typical 445 kt
+  const windowFrom = NOW + 2 * HOUR;
+  const windowTo = NOW + 4 * HOUR;
+
+  it('says nothing for an ETA inside the window, or only just outside it (within grace)', () => {
+    for (const liveEtaAt of [windowFrom, windowTo, windowFrom + HOUR, windowFrom - ADVISORY_GRACE_DEFAULT_MS, windowTo + ADVISORY_GRACE_DEFAULT_MS]) {
+      assert.equal(correctionFor({ now: NOW, liveEtaAt, windowFrom, windowTo, distanceToGoNm: 500, tasKt: 450, impliedGroundspeedKt: 450, envelope: A320, graceMs: ADVISORY_GRACE_DEFAULT_MS }), null);
+    }
+  });
+
+  it('flags a deviation even with no distance or speed yet, with every figure after it null (it does not guess)', () => {
+    const r = correctionFor({ now: NOW, liveEtaAt: windowFrom - HOUR, windowFrom, windowTo, distanceToGoNm: null, tasKt: null, impliedGroundspeedKt: null, envelope: A320, graceMs: ADVISORY_GRACE_DEFAULT_MS })!;
+    assert.equal(r.early, true);
+    assert.equal(r.deviationMinutes, -60);
+    assert.equal(r.suggestedTasKt, null);
+    assert.equal(r.reachableBySpeedAlone, null);
+    assert.equal(r.windComponentKt, null);
+  });
+
+  it('aims a little inside the window, not right on the edge, and works out the speed that gets there against the implied wind', () => {
+    // 1h early at 470 kt TAS with a 30kt tailwind (implied GS 500). Target: windowFrom + TARGET_BUFFER_MS.
+    const liveEtaAt = windowFrom - HOUR;
+    const r = correctionFor({ now: NOW, liveEtaAt, windowFrom, windowTo, distanceToGoNm: 1080, tasKt: 470, impliedGroundspeedKt: 500, envelope: A320, graceMs: ADVISORY_GRACE_DEFAULT_MS })!;
+    assert.equal(r.targetAt, windowFrom + TARGET_BUFFER_MS);
+    assert.equal(r.windComponentKt, 30, 'implied GS 500 vs TAS 470 is a 30kt tailwind component');
+    // hoursToTarget = (windowFrom + 15min - NOW)/HOUR = 2.25h; requiredGs = 1080/2.25 = 480; requiredTas = 480-30 = 450.
+    assert.equal(r.suggestedTasKt, 450);
+    assert.equal(r.reachableBySpeedAlone, true, '450 kt is within A320\'s 420-470 kt band');
+  });
+
+  it('clamps to the cruise band and says so, when what is needed is outside what the aircraft can do', () => {
+    // Needs to go much faster than the band allows to make up the time.
+    const liveEtaAt = windowFrom - 3 * HOUR;
+    const r = correctionFor({ now: NOW, liveEtaAt, windowFrom, windowTo, distanceToGoNm: 2000, tasKt: 450, impliedGroundspeedKt: 450, envelope: A320, graceMs: ADVISORY_GRACE_DEFAULT_MS })!;
+    assert.equal(r.reachableBySpeedAlone, false);
+    assert.equal(r.suggestedTasKt, A320.cruiseMaxKt, 'clamped at the top of the band');
+  });
+
+  it('assumes no wind rather than refusing a figure, when there is no groundspeed to compare TAS against yet', () => {
+    const liveEtaAt = windowFrom - HOUR;
+    const r = correctionFor({ now: NOW, liveEtaAt, windowFrom, windowTo, distanceToGoNm: 1080, tasKt: 450, impliedGroundspeedKt: null, envelope: A320, graceMs: ADVISORY_GRACE_DEFAULT_MS })!;
+    assert.equal(r.windComponentKt, null, 'the assumption is visible: no wind component is reported');
+    // requiredGs = 1080/2.25 = 480, no wind subtracted -> requiredTas 480, clamped to 470.
+    assert.equal(r.suggestedTasKt, 470);
+    assert.equal(r.reachableBySpeedAlone, false);
+  });
+
+  it('a late flight aims to land a little before the deadline, not right on it', () => {
+    const liveEtaAt = windowTo + HOUR;
+    const r = correctionFor({ now: NOW, liveEtaAt, windowFrom, windowTo, distanceToGoNm: 300, tasKt: 450, impliedGroundspeedKt: 450, envelope: A320, graceMs: ADVISORY_GRACE_DEFAULT_MS })!;
+    assert.equal(r.early, false);
+    assert.equal(r.deviationMinutes, 60);
+    assert.equal(r.targetAt, windowTo - TARGET_BUFFER_MS);
+  });
+
+  it('gives up on a figure, without crashing, once there is no real time left before the target', () => {
+    const r = correctionFor({ now: windowTo, liveEtaAt: windowTo + 5 * HOUR, windowFrom, windowTo, distanceToGoNm: 300, tasKt: 450, impliedGroundspeedKt: 450, envelope: A320, graceMs: ADVISORY_GRACE_DEFAULT_MS })!;
+    assert.equal(r.suggestedTasKt, null);
+    assert.equal(r.reachableBySpeedAlone, null);
+  });
+});
+
+/* ------------------------------------------------------------------ FlightAdvisor (the polling wrapper) */
+
+class FakeFeed {
+  flights: AirlineFlight[] = [];
+  failing = false;
+  calls: string[] = [];
+  async airlineFlights(abbr: string) {
+    this.calls.push(abbr);
+    if (this.failing) throw new LiveFeedError('down');
+    return this.flights;
+  }
+}
+
+const flight = (over: Partial<AirlineFlight> = {}): AirlineFlight => ({
+  flightId: 'f1', pilotId: 7001, callsign: 'TST123', dep: 'EGLL', arr: 'EGKK', phase: 'cruise', onGround: false, etaMinutes: 37,
+  aircraftIcao: 'A320', speedKts: 450, distanceToGoNm: 278,
+  ...over,
+});
+
+describe('FlightAdvisor: following the panels that follow flights live', () => {
+  let h: Harness;
+  let feed: FakeFeed;
+  let advisor: FlightAdvisor;
+  const pid = () => h.panel.id;
+  const idOf = (key: string) => h.store.listOpenJobViews(pid()).find((v) => v.job.sourceKey === key)!.job.id;
+  const minute = async (n = 1) => {
+    h.clock.advance(n * MIN);
+    await advisor.run();
+  };
+
+  beforeEach(async () => {
+    h = await makeHarness();
+    h.clock.now = NOW;
+    feed = new FakeFeed();
+    advisor = new FlightAdvisor({ store: h.store, feed, now: () => h.clock.now });
+    h.jobs.sync(pid(), [sj('a', 'EGLL-EGKK', { availableFrom: NOW, deadline: NOW + 2 * HOUR })]);
+  });
+  afterEach(async () => {
+    await h.close();
+  });
+
+  it('advises on a flight trending well outside its window, naming the right job', async () => {
+    // ETA 400 min puts it over 4.5h past the deadline of +2h - well past grace.
+    feed.flights = [flight({ etaMinutes: 400 })];
+    await advisor.run();
+    const advisory = advisor.forJob(idOf('a')) as Advisory;
+    assert.ok(advisory, 'an advisory is live for this job');
+    assert.equal(advisory.early, false);
+    assert.equal(advisory.code, h.store.listOpenJobViews(pid()).find((v) => v.job.sourceKey === 'a')!.job.code);
+    assert.equal(advisory.callsign, 'TST123');
+    assert.equal(advisory.aircraftIcao, 'A320');
+  });
+
+  it('says nothing for a flight that fits its window', async () => {
+    feed.flights = [flight({ etaMinutes: 60 })]; // lands at NOW+1h, well inside NOW..NOW+2h
+    await advisor.run();
+    assert.equal(advisor.forJob(idOf('a')), null);
+    assert.deepEqual(advisor.all(), []);
+  });
+
+  it('drops the advisory once the flight is no longer trending outside the window', async () => {
+    feed.flights = [flight({ etaMinutes: 400 })];
+    await advisor.run();
+    assert.ok(advisor.forJob(idOf('a')));
+    feed.flights = [flight({ etaMinutes: 60 })];
+    await minute(2); // past the 60s poll interval, so this pass actually re-checks the feed
+    assert.equal(advisor.forJob(idOf('a')), null);
+  });
+
+  it('does not check a panel with live tracking off', async () => {
+    h.store.updatePanel(pid(), { liveTracking: false });
+    feed.flights = [flight({ etaMinutes: 400 })];
+    await advisor.run();
+    assert.deepEqual(feed.calls, []);
+    assert.deepEqual(advisor.all(), []);
+  });
+
+  it('does not ask the feed again inside its own poll interval, but does once enough time has passed', async () => {
+    feed.flights = [flight({ etaMinutes: 400 })];
+    await advisor.run();
+    await advisor.run();
+    assert.equal(feed.calls.length, 1, 'the second call inside the same minute did not re-poll');
+    await minute(2);
+    assert.equal(feed.calls.length, 2);
+  });
+
+  it('does not throw, and keeps nothing live, when the feed is down', async () => {
+    feed.failing = true;
+    await assert.doesNotReject(() => advisor.run());
+    assert.deepEqual(advisor.all(), []);
+  });
+});

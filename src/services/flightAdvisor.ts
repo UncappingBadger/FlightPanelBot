@@ -1,0 +1,262 @@
+/**
+ * 1.0's flight-plan safety net: while a flight is in the air, compares FsHub's live feed against the panel's own landing window
+ * and, when the trajectory would land meaningfully too early or too late, works out whether a speed change alone (within what the
+ * aircraft can actually do) would fix it.
+ *
+ * Deliberately NOT wired to send anything to a pilot yet: `FlightAdvisor.run()` only computes and logs advisories (see the module
+ * doc on `Advisory` for exactly what it does and does not know, and the altitude caveat in particular). DM wording, how early to
+ * warn, and whether a server owner can turn it off belong to a later pass once the numbers themselves have been checked against
+ * real flights.
+ */
+import type { JobView, Panel, Store } from '../db/store.js';
+import { envelopeFor, type AircraftEnvelope } from './aircraftPerformance.js';
+import { callsignCode, isOwnFlight, matchFlight } from './flightEtas.js';
+import type { AirlineFlight, LiveFeed } from '../fshub/liveFeed.js';
+import { appNow, since } from '../util/clock.js';
+import { silentLogger, type Logger } from '../util/log.js';
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+/** How far inside the window a corrected landing should aim for, rather than straight at the edge: an estimate that drifts a
+ *  little after the suggestion is followed should still land inside the window, not just outside it the other way. */
+export const TARGET_BUFFER_MS = 15 * MINUTE;
+/** How far outside the window a live ETA has to be before it is worth a word at all, by default (an owner setting to change
+ *  this does not exist yet: see the module doc). Tighter than the hour of grace a completed flight is judged by elsewhere
+ *  (flightMatch.ts's WINDOW_GRACE_MS) on purpose: this is meant to catch a developing problem while there is still time to fix
+ *  it, not just confirm one that has already happened. */
+export const ADVISORY_GRACE_DEFAULT_MS = 15 * MINUTE;
+/** The feed is asked at most this often for one airline. Shares LiveFeed's own 20-second cache with FlightEtas/LiveTracker's
+ *  polls of the very same endpoint, so running this alongside them does not mean extra requests to FsHub most of the time. */
+const POLL_MS = 60_000;
+
+/**
+ * What the bot can say about one flight that is trending outside its window. Every figure here comes straight from FsHub's live
+ * feed and the aircraft's known (or guessed) performance; none of it is measured on the ground, and in particular:
+ *
+ * - There is no fuel figure anywhere in the live feed, so a suggestion is never checked against how much fuel is left to burn.
+ * - There is no wind-aloft figure either. `windComponentKt` is not measured; it is backed out from FsHub's own distance/ETA
+ *   figures against the reported true airspeed (see `impliedGroundspeed`), so it carries whatever smoothing or lag FsHub's own
+ *   tracker already has, and it only describes the wind on the current track at the current altitude, not a different one.
+ * - There is no altitude-performance chart (by type and weight) or wind-aloft-by-level data, so a required speed the aircraft's
+ *   own cruise band cannot reach is reported as exactly that (`reachableBySpeedAlone: false`) and nothing more: the bot does not
+ *   guess whether climbing or descending would actually help, only that speed alone within the normal band would not.
+ */
+export interface Advisory {
+  jobId: number;
+  code: string;
+  legNo: number;
+  callsign: string;
+  aircraftIcao: string | null;
+  /** How the live trajectory compares with the window: negative means projected early, positive means projected late, in minutes. */
+  deviationMinutes: number;
+  early: boolean;
+  liveEtaAt: number;
+  windowFrom: number;
+  windowTo: number;
+  /** The point just inside the window the suggestion aims for, rather than straight at the edge (`TARGET_BUFFER_MS`). */
+  targetAt: number;
+  currentTasKt: number | null;
+  distanceToGoNm: number | null;
+  /** FsHub's own distance/ETA, turned into a groundspeed (see `impliedGroundspeed`). Null when either figure is missing. */
+  impliedGroundspeedKt: number | null;
+  /** Positive is a tailwind component, negative a headwind component, on the current track right now. Null without a groundspeed. */
+  windComponentKt: number | null;
+  envelope: AircraftEnvelope;
+  /** The true airspeed that would land at `targetAt` instead, clamped to what the aircraft can do. Null when it could not be worked out at all (distance or TAS not known yet). */
+  suggestedTasKt: number | null;
+  /** Whether `suggestedTasKt` is actually enough on its own, or the unclamped figure needed was outside the aircraft's cruise band. Null alongside a null `suggestedTasKt`. */
+  reachableBySpeedAlone: boolean | null;
+}
+
+/**
+ * The groundspeed FsHub's own distance-to-go and ETA imply right now, in knots: not measured directly, just the speed that
+ * would cover `distanceToGoNm` in `etaMinutes`. Null when either figure is missing, or the ETA is near enough zero (about to
+ * land) that the division would be meaningless.
+ */
+export function impliedGroundspeed(distanceToGoNm: number | null, etaMinutes: number | null): number | null {
+  if (distanceToGoNm === null || etaMinutes === null || etaMinutes < 1) return null;
+  return (distanceToGoNm / etaMinutes) * 60;
+}
+
+export interface CorrectionInputs {
+  now: number;
+  liveEtaAt: number;
+  windowFrom: number;
+  windowTo: number;
+  distanceToGoNm: number | null;
+  /** True airspeed, in knots. */
+  tasKt: number | null;
+  /** From `impliedGroundspeed(distanceToGoNm, etaMinutes)`; passed in rather than worked out here, since this function is not
+   *  given `etaMinutes` (only `liveEtaAt`, which already folds it in). */
+  impliedGroundspeedKt: number | null;
+  envelope: AircraftEnvelope;
+  /** How far outside the window counts as worth telling a pilot about, in ms. */
+  graceMs: number;
+}
+
+/**
+ * The pure decision: is this flight's live ETA enough outside its window to be worth a word, and if so what true airspeed (when
+ * it can be worked out at all) would land it a little inside the edge instead of right on it (`TARGET_BUFFER_MS`), clamped to what
+ * the aircraft can actually do.
+ *
+ * Returns null when the ETA is within grace of the window: there is nothing to say. Otherwise always returns an `Advisory` shape
+ * (minus the four fields the caller fills in, which only it knows): even with no distance or TAS yet, the deviation itself is
+ * still worth reporting, just with every figure after it null, because the bot does not guess at those.
+ */
+export function correctionFor(i: CorrectionInputs): Omit<Advisory, 'jobId' | 'code' | 'legNo' | 'callsign' | 'aircraftIcao'> | null {
+  const early = i.liveEtaAt < i.windowFrom - i.graceMs;
+  const late = i.liveEtaAt > i.windowTo + i.graceMs;
+  if (!early && !late) return null;
+
+  const deviationMinutes = Math.round((i.liveEtaAt - (early ? i.windowFrom : i.windowTo)) / MINUTE);
+  const targetAt = early ? i.windowFrom + TARGET_BUFFER_MS : i.windowTo - TARGET_BUFFER_MS;
+
+  const base = {
+    deviationMinutes,
+    early,
+    liveEtaAt: i.liveEtaAt,
+    windowFrom: i.windowFrom,
+    windowTo: i.windowTo,
+    targetAt,
+    currentTasKt: i.tasKt,
+    distanceToGoNm: i.distanceToGoNm,
+    envelope: i.envelope,
+    impliedGroundspeedKt: i.impliedGroundspeedKt,
+    windComponentKt: i.tasKt !== null && i.impliedGroundspeedKt !== null ? i.impliedGroundspeedKt - i.tasKt : null,
+    suggestedTasKt: null,
+    reachableBySpeedAlone: null,
+  };
+
+  const hoursToTarget = (targetAt - i.now) / HOUR;
+  // Without a known speed, a known distance, or any real time left before the target, a figure would only be a guess.
+  if (i.tasKt === null || i.distanceToGoNm === null || hoursToTarget <= 0) return base;
+
+  const requiredGs = i.distanceToGoNm / hoursToTarget;
+  // No wind reading yet (the very first look at a flight): assumed zero rather than left out, so there is still something to
+  // suggest; windComponentKt stays null in the advisory so this assumption is visible to whoever reads it.
+  const requiredTas = requiredGs - (base.windComponentKt ?? 0);
+  const clamped = Math.min(i.envelope.cruiseMaxKt, Math.max(i.envelope.cruiseMinKt, requiredTas));
+  const reachable = Math.abs(clamped - requiredTas) < 1; // within rounding of what was actually needed
+
+  return { ...base, suggestedTasKt: Math.round(clamped), reachableBySpeedAlone: reachable };
+}
+
+interface MatchedFlight {
+  flight: AirlineFlight;
+  jobId: number;
+  code: string;
+  legNo: number;
+}
+
+export interface FlightAdvisorDeps {
+  store: Store;
+  feed: Pick<LiveFeed, 'airlineFlights'>;
+  logger?: Logger;
+  now?: () => number;
+  /** How far outside the window counts as worth an advisory, in ms; `ADVISORY_GRACE_DEFAULT_MS` when left out. */
+  graceMs?: number;
+}
+
+/**
+ * Follows the same airlines' own in-air flights FlightEtas does (reusing its matching: `isOwnFlight`, `matchFlight`), and for
+ * each one checks whether the live ETA is trending meaningfully outside the flight's landing window. See the module doc and
+ * `Advisory` for exactly what each advisory does and does not know.
+ */
+export class FlightAdvisor {
+  private readonly now: () => number;
+  private readonly log: Logger;
+  private readonly graceMs: number;
+  private lastPollAt: number | null = null;
+  /** The advisories from the most recent pass, by job ID (one leg flown at a time, so one advisory per job is enough). */
+  private current = new Map<number, Advisory>();
+
+  constructor(private readonly d: FlightAdvisorDeps) {
+    this.now = d.now ?? appNow;
+    this.log = d.logger ?? silentLogger;
+    this.graceMs = d.graceMs ?? ADVISORY_GRACE_DEFAULT_MS;
+  }
+
+  /** Every advisory live right now, across every panel. */
+  all(): Advisory[] {
+    return [...this.current.values()];
+  }
+
+  /** This flight's advisory right now, or null when it is not trending outside its window (or is not followed at all). */
+  forJob(jobId: number): Advisory | null {
+    return this.current.get(jobId) ?? null;
+  }
+
+  /** One pass over every panel that follows flights live. Returns how many advisories are live after this pass (not how many
+   *  are new: see the debug log for that, while 1.0 is still being checked against real flights). */
+  async run(): Promise<number> {
+    const now = this.now();
+    if (this.lastPollAt !== null && since(this.lastPollAt, now) < POLL_MS) return this.current.size;
+    this.lastPollAt = now;
+
+    const byAirline = new Map<string, Panel[]>();
+    for (const panel of this.d.store.listAllPanels()) {
+      const abbr = callsignCode(panel);
+      if (!panel.liveTracking || !abbr) continue;
+      byAirline.set(abbr, [...(byAirline.get(abbr) ?? []), panel]);
+    }
+
+    const next = new Map<number, Advisory>();
+    const codes = [...byAirline.keys()];
+    const results = await Promise.allSettled(codes.map((abbr) => this.d.feed.airlineFlights(abbr)));
+    codes.forEach((abbr, i) => {
+      const panels = byAirline.get(abbr) as Panel[];
+      const r = results[i]!;
+      if (r.status === 'rejected') {
+        this.log.debug(`[flightAdvisor] live feed (${abbr}): ${r.reason instanceof Error ? r.reason.message : r.reason}`);
+        return;
+      }
+      const own = r.value.filter((f) => isOwnFlight(f, abbr));
+      this.log.debug(`[flightAdvisor] ${abbr}: ${own.length} of ${r.value.length} live flight(s) are this airline's own`);
+      for (const panel of panels) this.checkPanel(panel, own, now, next);
+    });
+
+    this.current = next;
+    return next.size;
+  }
+
+  private checkPanel(panel: Panel, own: AirlineFlight[], now: number, next: Map<number, Advisory>): void {
+    const views = this.d.store.listOpenJobViews(panel.id);
+    const matched: MatchedFlight[] = [];
+    for (const flight of own) {
+      const m = matchFlight(flight, views, now);
+      if (m) matched.push({ flight, jobId: m.view.job.id, code: m.view.job.code, legNo: m.legNo });
+    }
+
+    for (const { flight, jobId, code, legNo } of matched) {
+      const view = views.find((v) => v.job.id === jobId) as JobView;
+      const windowFrom = view.job.availableFrom;
+      const windowTo = view.job.deadline;
+      if (windowFrom === null || windowTo === null || flight.etaMinutes === null) {
+        this.log.debug(`[flightAdvisor] ${panel.airlineName} ${code}: no window or no ETA yet, nothing to check`);
+        continue;
+      }
+      const liveEtaAt = now + flight.etaMinutes * MINUTE;
+      const impliedGs = impliedGroundspeed(flight.distanceToGoNm ?? null, flight.etaMinutes);
+      const envelope = envelopeFor(flight.aircraftIcao ?? null);
+      const result = correctionFor({
+        now, liveEtaAt, windowFrom, windowTo,
+        distanceToGoNm: flight.distanceToGoNm ?? null, tasKt: flight.speedKts ?? null,
+        impliedGroundspeedKt: impliedGs, envelope, graceMs: this.graceMs,
+      });
+      if (!result) {
+        this.log.debug(`[flightAdvisor] ${panel.airlineName} ${code}: ETA ${new Date(liveEtaAt).toISOString()} is within grace of the window ${new Date(windowFrom).toISOString()}-${new Date(windowTo).toISOString()}`);
+        continue;
+      }
+      const advisory: Advisory = { ...result, jobId, code, legNo, callsign: flight.callsign ?? code, aircraftIcao: flight.aircraftIcao ?? null };
+      next.set(jobId, advisory);
+      this.log.debug(
+        `[flightAdvisor] ${panel.airlineName} ${code} (${flight.aircraftIcao ?? 'unknown type'}): projected ${advisory.early ? 'EARLY' : 'LATE'} by ${Math.abs(advisory.deviationMinutes)} min` +
+          ` (TAS ${advisory.currentTasKt ?? '?'} kt, implied GS ${advisory.impliedGroundspeedKt?.toFixed(0) ?? '?'} kt, wind component ${advisory.windComponentKt?.toFixed(0) ?? 'unknown'} kt, envelope ${advisory.envelope.cruiseMinKt}-${advisory.envelope.cruiseMaxKt} kt${advisory.envelope.known ? '' : ' (class estimate)'})` +
+          (advisory.suggestedTasKt === null
+            ? ' -- no speed/distance yet, cannot suggest a figure'
+            : ` -- suggest ${advisory.suggestedTasKt} kt TAS${advisory.reachableBySpeedAlone ? '' : ' (outside the normal cruise band: speed alone may not be enough)'}`),
+      );
+    }
+  }
+}
