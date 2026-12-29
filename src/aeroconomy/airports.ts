@@ -63,7 +63,7 @@ export class AeroAirportClient extends AeroHttp {
   async airport(icao: string): Promise<AirportEconomy | null> {
     const code = icao.trim().toUpperCase();
     if (!/^[A-Z0-9]{3,4}$/.test(code)) return null;
-    const body = await this.fetchJson(`/airports/${code}`);
+    const body = await this.fetchJson(`/airports/${code}`, undefined, 'that airport');
     if (body === null) return null;
     const page = AirportPage.safeParse(body);
     // An answer without a single one of the figures is not an airport page: better to say so than to record an airport that generates nothing.

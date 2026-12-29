@@ -353,7 +353,7 @@ export class FsHubClient implements FsHubApi {
   async account(): Promise<FsHubAccount> {
     const cached = this.account_;
     if (cached && since(cached.at, this.now()) < ACCOUNT_TTL_MS) return cached.value;
-    const res = await this.get('/user');
+    const res = await this.get('/user', 'the token\'s own account');
     const value = parseAccount(res.json);
     this.account_ = { at: this.now(), value };
     return value;
@@ -363,7 +363,7 @@ export class FsHubClient implements FsHubApi {
     safeId(id);
     const cached = this.pilots.get(id);
     if (cached && since(cached.at, this.now()) < (cached.value ? PILOT_TTL_MS : MISSING_TTL_MS)) return cached.value;
-    const res = await this.get(`/pilot/${id}`);
+    const res = await this.get(`/pilot/${id}`, 'that pilot');
     const value = res.status === 404 ? null : parsePilot(res.json);
     this.remember(this.pilots, id, value);
     return value;
@@ -373,7 +373,7 @@ export class FsHubClient implements FsHubApi {
     safeId(id);
     const cached = this.airlines.get(id);
     if (cached && since(cached.at, this.now()) < (cached.value ? PILOT_TTL_MS : MISSING_TTL_MS)) return cached.value;
-    const res = await this.get(`/airline/${id}`);
+    const res = await this.get(`/airline/${id}`, 'that airline');
     const value = res.status === 404 ? null : parseAirline(dataOf(res.json));
     if (res.status !== 404 && value === null) throw new FsHubError('bad-response', 'FsHub sent an airline I could not read.');
     this.remember(this.airlines, id, value);
@@ -382,7 +382,7 @@ export class FsHubClient implements FsHubApi {
 
   async myAirlines(): Promise<FsHubAirline[]> {
     const me = await this.account();
-    const res = await this.get(`/pilot/${me.id}/airline`);
+    const res = await this.get(`/pilot/${me.id}/airline`, 'which airlines that pilot is in');
     if (res.status === 204 || res.status === 404) return [];
     const data = dataOf(res.json);
     if (!Array.isArray(data)) throw new FsHubError('bad-response', 'FsHub sent a list of airlines I could not read.');
@@ -394,7 +394,7 @@ export class FsHubClient implements FsHubApi {
     const byId = new Map<number, RosterPilot>();
     let cursor = 0;
     for (let page = 0; page < MAX_PAGES; page++) {
-      const res = await this.get(`/airline/${airlineId}/pilot?limit=${PAGE_SIZE}${cursor > 0 ? `&cursor=${cursor}` : ''}`);
+      const res = await this.get(`/airline/${airlineId}/pilot?limit=${PAGE_SIZE}${cursor > 0 ? `&cursor=${cursor}` : ''}`, "the airline's roster");
       // FsHub answers "No records found" (404) past the last page, and 204 for an airline with nobody.
       if (res.status === 404 || res.status === 204) break;
       const data = dataOf(res.json);
@@ -417,7 +417,7 @@ export class FsHubClient implements FsHubApi {
     safeId(airlineId);
     if (!Number.isSafeInteger(cursor) || cursor < 0) throw new Error(`Not a FsHub cursor: ${cursor}`);
     const size = Math.min(Math.max(Math.trunc(limit) || 1, 1), PAGE_SIZE);
-    const res = await this.get(`/airline/${airlineId}/flight?limit=${size}${cursor > 0 ? `&cursor=${cursor}` : ''}`);
+    const res = await this.get(`/airline/${airlineId}/flight?limit=${size}${cursor > 0 ? `&cursor=${cursor}` : ''}`, "the airline's flights");
     // FsHub says "No records found" (404) when there is nothing after the cursor, and 204 for an airline with no flights.
     if (res.status === 404 || res.status === 204) return { flights: [], count: 0, lastId: null, firstAt: null, lastAt: null };
     const data = dataOf(res.json);
@@ -432,7 +432,7 @@ export class FsHubClient implements FsHubApi {
   async pilotRecentFlights(pilotId: number, limit = 5): Promise<FsHubFlight[]> {
     safeId(pilotId);
     const size = Math.min(Math.max(Math.trunc(limit) || 1, 1), 20);
-    const res = await this.get(`/pilot/${pilotId}/flight?limit=${size}`);
+    const res = await this.get(`/pilot/${pilotId}/flight?limit=${size}`, "that pilot's recent flights");
     if (res.status === 404 || res.status === 204) return [];
     const data = dataOf(res.json);
     if (!Array.isArray(data)) throw new FsHubError('bad-response', 'FsHub sent a list of flights I could not read.');
@@ -445,12 +445,13 @@ export class FsHubClient implements FsHubApi {
   }
 
   /** One GET. 404 and 204 come back as plain statuses; everything else that isn't a success throws a FsHubError. Its outcome is passed
-   *  to `onResult`, for the Status page. */
-  private get(path: string): Promise<{ status: number; json: unknown }> {
-    return tracked(this.onResult, () => this.getAttempt(path));
+   *  to `onResult`, for the Status page. `what` names what was being read, in words that fit "FsHub won't show ___ to this token's
+   *  account" (a 401/403 quotes it back, so the error points at the thing that actually failed, not always "the roster"). */
+  private get(path: string, what = 'that'): Promise<{ status: number; json: unknown }> {
+    return tracked(this.onResult, () => this.getAttempt(path, what));
   }
 
-  private async getAttempt(path: string): Promise<{ status: number; json: unknown }> {
+  private async getAttempt(path: string, what: string): Promise<{ status: number; json: unknown }> {
     const t = this.now();
     while (this.stamps.length > 0 && since(this.stamps[0] as number, t) >= 60_000) this.stamps.shift();
     if (this.stamps.length >= REQUESTS_PER_MINUTE) throw new FsHubError('rate-limited', 'FsHub is busy right now. Try again in a minute.');
@@ -485,7 +486,7 @@ export class FsHubClient implements FsHubApi {
       this.log.debug(`FsHub ${path} answered HTTP ${res.status}: ${this.redact(why)}`);
       // FsHub says "Only airline members or premium accounts can access this endpoint." for a valid token without access.
       if (res.status === 403 || /member|premium|permission/i.test(why)) {
-        throw new FsHubError('no-access', "FsHub only shows an airline's roster to its members (or premium accounts), and the saved token's account isn't one for this airline.");
+        throw new FsHubError('no-access', `FsHub won't show ${what} to this token's account (only members or premium accounts can see it).`);
       }
       throw new FsHubError('rejected', "FsHub didn't accept the access token. Make a new one at fshub.io/settings/integrations and save it on the setup page.");
     }

@@ -114,7 +114,7 @@ export class AeroconomyBankingClient extends AeroHttp {
 
   /** The accounts this token can see. An account that cannot be read is left out. Throws `AeroconomyError` (with `status` 401 when the token is not accepted). */
   async accounts(token: string): Promise<BankAccount[]> {
-    const body = await this.fetchJson('/banking/accounts', token);
+    const body = await this.fetchJson('/banking/accounts', token, 'the bank accounts');
     if (body === null) return [];
     const page = ListPage.safeParse(body);
     if (!page.success) throw new AeroconomyError('Aeroconomy sent a list of accounts in a form I do not understand.');
@@ -136,7 +136,7 @@ export class AeroconomyBankingClient extends AeroHttp {
     if (!isAccountNumber(account)) throw new AeroconomyError('That is not a bank account number.', 404);
     const limit = Math.min(100, Math.max(1, Math.trunc(opts.limit ?? 25)));
     const before = opts.beforeId !== null && opts.beforeId !== undefined && Number.isSafeInteger(opts.beforeId) && opts.beforeId > 0 ? `&before_id=${opts.beforeId}` : '';
-    const body = await this.fetchJson(`/banking/accounts/${encodeURIComponent(account)}/transactions?limit=${limit}${before}`, token);
+    const body = await this.fetchJson(`/banking/accounts/${encodeURIComponent(account)}/transactions?limit=${limit}${before}`, token, "the account's payments");
     if (body === null) throw new AeroconomyError("Aeroconomy doesn't show that account to this token.", 404);
     const page = ListPage.safeParse(body);
     if (!page.success) throw new AeroconomyError('Aeroconomy sent a list of payments in a form I do not understand.');

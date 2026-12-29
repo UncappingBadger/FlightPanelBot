@@ -130,7 +130,7 @@ export class AeroconomyClient extends AeroHttp {
     for (const status of statuses) {
       let cursor: string | null = null;
       for (let page = 1; page <= MAX_PAGES; page++) {
-        const body = await this.fetchJson(`/contracts?status=${status}&limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+        const body = await this.fetchJson(`/contracts?status=${status}&limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, undefined, 'the contracts list');
         const parsed = ContractsPage.safeParse(body);
         if (!parsed.success) throw new AeroconomyError('Aeroconomy sent a list of contracts in a form I do not understand.');
         for (const raw of parsed.data.data) {
@@ -150,7 +150,7 @@ export class AeroconomyClient extends AeroHttp {
 
   /** The first page of finished public contracts, whoever flew them: enough flights to see what a passenger or a kilogram of cargo pays. */
   async completedContracts(): Promise<number[]> {
-    const parsed = ContractsPage.safeParse(await this.fetchJson('/contracts?status=completed&limit=100'));
+    const parsed = ContractsPage.safeParse(await this.fetchJson('/contracts?status=completed&limit=100', undefined, 'the completed contracts'));
     if (!parsed.success) throw new AeroconomyError('Aeroconomy sent a list of contracts in a form I do not understand.');
     return parsed.data.data.flatMap((raw) => {
       const row = ContractRow.safeParse(raw);
@@ -164,7 +164,7 @@ export class AeroconomyClient extends AeroHttp {
    */
   async pilotAircraftOwner(fshubPilotId: number): Promise<{ airlineId: number; businessId: number } | null> {
     if (!Number.isSafeInteger(fshubPilotId) || fshubPilotId <= 0) return null;
-    const body = await this.fetchJson(`/pilots/${fshubPilotId}`);
+    const body = await this.fetchJson(`/pilots/${fshubPilotId}`, undefined, 'the pilot');
     const parsed = PilotPage.safeParse(body);
     const owner = parsed.success ? parsed.data.data?.aircraft?.owner : undefined;
     if (!owner || owner.type !== 'airline' || typeof owner.fshub_airline_id !== 'number' || typeof owner.business_id !== 'number') return null;
@@ -177,7 +177,7 @@ export class AeroconomyClient extends AeroHttp {
     const out: AeroFlight[] = [];
     let last = 1;
     for (let page = 1; page <= Math.min(last, MAX_PAGES); page++) {
-      const body = await this.fetchJson(`/contracts/${contractId}/manifests?page=${page}`);
+      const body = await this.fetchJson(`/contracts/${contractId}/manifests?page=${page}`, undefined, "the contract's manifests");
       if (body === null) return out;
       const parsed = ManifestsPage.safeParse(body);
       if (!parsed.success) throw new AeroconomyError('Aeroconomy sent a contract in a form I do not understand.');

@@ -214,7 +214,7 @@ describe('reading Aeroconomy\'s aircraft and logbooks with the token', () => {
 
   it('says what a refusal means, in words, without repeating the token', async () => {
     reply = () => json({ message: '' }, 403);
-    await assert.rejects(client.logbook(151), (e: unknown) => e instanceof AeroconomyError && /won't show that to the account/.test(e.message) && !e.message.includes(TOKEN));
+    await assert.rejects(client.logbook(151), (e: unknown) => e instanceof AeroconomyError && /won't show the aircraft's logbook to the account/.test(e.message) && !e.message.includes(TOKEN));
     reply = () => json({ message: 'Unauthorised' }, 401);
     await assert.rejects(client.logbook(151), (e: unknown) => e instanceof AeroconomyError && /did not accept the FsHub token/.test(e.message) && !e.message.includes(TOKEN));
   });

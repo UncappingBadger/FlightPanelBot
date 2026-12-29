@@ -71,12 +71,13 @@ export abstract class AeroHttp {
   }
 
   /** The JSON at a path, or null for a 404. Anything else that is not a good answer throws. Waits its turn, and out a 429. Every call's
-   *  outcome (a 404 counts as success: Aeroconomy answered) is passed to `onResult`, for the Status page. */
-  protected fetchJson(path: string, bearer?: string): Promise<unknown | null> {
-    return tracked(this.onResult, () => this.fetchJsonAttempt(path, bearer));
+   *  outcome (a 404 counts as success: Aeroconomy answered) is passed to `onResult`, for the Status page. `what` names what was being
+   *  read, in words that fit "so I could not read ___" (a 401/403 error quotes it back, so it points at the thing that actually failed). */
+  protected fetchJson(path: string, bearer?: string, what = 'that'): Promise<unknown | null> {
+    return tracked(this.onResult, () => this.fetchJsonAttempt(path, bearer, what));
   }
 
-  private async fetchJsonAttempt(path: string, bearer?: string): Promise<unknown | null> {
+  private async fetchJsonAttempt(path: string, bearer: string | undefined, what: string): Promise<unknown | null> {
     for (let attempt = 1; ; attempt++) {
       await this.takeTurn();
 
@@ -109,8 +110,8 @@ export abstract class AeroHttp {
         await res.body?.cancel().catch(() => undefined);
         throw new AeroconomyError(
           res.status === 401
-            ? 'Aeroconomy did not accept the FsHub token, so I could not read the airline\'s aircraft.'
-            : "Aeroconomy won't show that to the account the FsHub token belongs to.",
+            ? `Aeroconomy did not accept the FsHub token, so I could not read ${what}.`
+            : `Aeroconomy won't show ${what} to the account the FsHub token belongs to.`,
           res.status,
         );
       }

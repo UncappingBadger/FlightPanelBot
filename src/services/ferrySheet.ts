@@ -6,6 +6,7 @@
  */
 import type { Cell } from '../google/sheetsApi.js';
 import { canon, parseLegChain } from '../jobs/import.js';
+import { isUnsetPay } from './contributions.js';
 import { colLetter, DEDUCTION_COLUMNS, DISTANCE_COLUMNS, findIdColumns, isTicked, PAID_COLUMNS, PAY_COLUMNS, parseSheetDate } from '../jobs/sheet.js';
 
 /** The tab's name, matched whatever its capitals. */
@@ -286,9 +287,9 @@ export function doneFerryCells(values: string[][], sheet: FerrySheet, row: Ferry
   const far = at(cols.distance);
   if (cols.distance >= 0 && done.nm !== null && (far === '' || (sameNm(far, done.logged?.nm) && !sameNm(far, done.nm)))) cells.push({ a1: `${colLetter(cols.distance)}${row.row}`, value: Math.round(done.nm) });
   if (!row.done) cells.push({ a1: `${colLetter(cols.done)}${row.row}`, value: true });
-  if (cols.pay >= 0 && done.pay !== null && /^(|\$?0(\.00)?)$/.test(at(cols.pay))) {
+  if (cols.pay >= 0 && done.pay !== null && isUnsetPay(at(cols.pay))) {
     cells.push({ a1: `${colLetter(cols.pay)}${row.row}`, value: done.pay });
-    if (cols.deduction >= 0 && done.deduction && at(cols.deduction) === '') cells.push({ a1: `${colLetter(cols.deduction)}${row.row}`, value: done.deduction });
+    if (cols.deduction >= 0 && done.deduction && isUnsetPay(at(cols.deduction))) cells.push({ a1: `${colLetter(cols.deduction)}${row.row}`, value: done.deduction });
   }
   return cells;
 }

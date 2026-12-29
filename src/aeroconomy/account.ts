@@ -300,7 +300,7 @@ export class AeroconomyAccountClient extends AeroHttp {
   /** One aircraft, by serial; null when there is none. */
   async aircraft(serial: number): Promise<AeroAircraft | null> {
     if (!Number.isSafeInteger(serial) || serial <= 0) return null;
-    const body = await this.fetchJson(`/aircraft/${serial}`, this.token);
+    const body = await this.fetchJson(`/aircraft/${serial}`, this.token, 'the aircraft');
     if (body === null) return null;
     const page = OnePage.safeParse(body);
     return page.success ? aircraftFrom(page.data.data) : null;
@@ -312,7 +312,7 @@ export class AeroconomyAccountClient extends AeroHttp {
    */
   async performance(fshubAirlineId: number): Promise<AirlinePerformance | null> {
     if (!Number.isSafeInteger(fshubAirlineId) || fshubAirlineId <= 0) return null;
-    const body = await this.fetchJson(`/airlines/${fshubAirlineId}/performance`, this.token);
+    const body = await this.fetchJson(`/airlines/${fshubAirlineId}/performance`, this.token, "the airline's performance");
     if (body === null) return null;
     const read = performanceFrom(body);
     if (!read) throw new AeroconomyError('Aeroconomy sent the airline\'s performance in a form I do not understand.');
@@ -334,7 +334,7 @@ export class AeroconomyAccountClient extends AeroHttp {
 
   private async aircraftOf(businessId: number, which: 'owned' | 'leased'): Promise<AeroAircraft[]> {
     if (!Number.isSafeInteger(businessId) || businessId <= 0) return [];
-    const body = await this.fetchJson(`/businesses/${businessId}/aircraft/${which}`, this.token);
+    const body = await this.fetchJson(`/businesses/${businessId}/aircraft/${which}`, this.token, `the business's ${which} aircraft`);
     if (body === null) return [];
     const page = ListPage.safeParse(body);
     if (!page.success) throw new AeroconomyError('Aeroconomy sent a list of aircraft in a form I do not understand.');
@@ -352,7 +352,7 @@ export class AeroconomyAccountClient extends AeroHttp {
    */
   async logbook(serial: number): Promise<LogFlight[]> {
     if (!Number.isSafeInteger(serial) || serial <= 0) return [];
-    const body = await this.fetchJson(`/aircraft/${serial}/logbook`, this.token);
+    const body = await this.fetchJson(`/aircraft/${serial}/logbook`, this.token, "the aircraft's logbook");
     if (body === null) return [];
     const page = ListPage.safeParse(body);
     if (!page.success) throw new AeroconomyError('Aeroconomy sent a logbook in a form I do not understand.');
