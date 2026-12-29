@@ -4,7 +4,7 @@
  * aircraft can actually do) would fix it, and DMs whoever holds that leg once per such episode (see `Advisory` for exactly what
  * it does and does not know, and the altitude caveat in particular; see `adviceText` for exactly what the DM says).
  */
-import type { JobView, Panel, Store } from '../db/store.js';
+import type { JobView, LegView, Panel, Store } from '../db/store.js';
 import { plainText, routeText, truncate, ts } from '../util/format.js';
 import { envelopeFor, type AircraftEnvelope } from './aircraftPerformance.js';
 import type { SendDm } from './departureWarnings.js';
@@ -13,6 +13,8 @@ import type { AirlineFlight, LiveFeed } from '../fshub/liveFeed.js';
 import { NOTICE_HINT } from './notices.js';
 import { appNow, since } from '../util/clock.js';
 import { silentLogger, type Logger } from '../util/log.js';
+import type { SimbriefClient } from '../simbrief/client.js';
+import { matchesLeg, remainingWind } from './simbriefWind.js';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -39,6 +41,10 @@ const POLL_MS = 60_000;
  * - There is no wind-aloft figure either. `windComponentKt` is not measured; it is backed out from FsHub's own distance/ETA
  *   figures against the reported true airspeed (see `impliedGroundspeed`), so it carries whatever smoothing or lag FsHub's own
  *   tracker already has, and it only describes the wind on the current track at the current altitude, not a different one.
+ *   When the pilot holding the leg has given a SimBrief pilot ID (see pilotForm.ts) and that account's latest filed plan is for
+ *   this very leg, `forecastWindComponentKt` carries something better for the suggestion below: SimBrief's own per-waypoint
+ *   forecast, averaged over whatever of the route is still ahead (see `simbriefWind.ts`'s `remainingWind`). It is still only
+ *   a forecast, filed before departure, not a measurement either.
  * - There is no altitude-performance chart (by type and weight) or wind-aloft-by-level data, so a required speed the aircraft's
  *   own cruise band cannot reach is reported as exactly that (`reachableBySpeedAlone: false`) and nothing more: the bot does not
  *   guess whether climbing or descending would actually help, only that speed alone within the normal band would not.
@@ -65,6 +71,10 @@ export interface Advisory {
   impliedGroundspeedKt: number | null;
   /** Positive is a tailwind component, negative a headwind component, on the current track right now. Null without a groundspeed. */
   windComponentKt: number | null;
+  /** SimBrief's own forecast tailwind component for whatever is left of the route, when the leg holder has filed one for this leg
+   *  (see the caveat above); null otherwise, including when it is simply not known one way or the other. Preferred over
+   *  `windComponentKt` for `suggestedTasKt` when present. */
+  forecastWindComponentKt: number | null;
   envelope: AircraftEnvelope;
   /** The true airspeed that would land at `targetAt` instead, clamped to what the aircraft can do. Null when it could not be worked out at all (distance or TAS not known yet). */
   suggestedTasKt: number | null;
@@ -93,6 +103,10 @@ export interface CorrectionInputs {
   /** From `impliedGroundspeed(distanceToGoNm, etaMinutes)`; passed in rather than worked out here, since this function is not
    *  given `etaMinutes` (only `liveEtaAt`, which already folds it in). */
   impliedGroundspeedKt: number | null;
+  /** SimBrief's own forecast tailwind component for the route still ahead, already worked out by the caller (this function does
+   *  no fetching of its own); null, or left out, when there is none to use. Preferred over the implied `windComponentKt` for
+   *  `suggestedTasKt`. */
+  forecastWindComponentKt?: number | null;
   envelope: AircraftEnvelope;
   /** How far outside the window counts as worth telling a pilot about, in ms. */
   graceMs: number;
@@ -127,6 +141,7 @@ export function correctionFor(i: CorrectionInputs): Omit<Advisory, 'jobId' | 'co
     envelope: i.envelope,
     impliedGroundspeedKt: i.impliedGroundspeedKt,
     windComponentKt: i.tasKt !== null && i.impliedGroundspeedKt !== null ? i.impliedGroundspeedKt - i.tasKt : null,
+    forecastWindComponentKt: i.forecastWindComponentKt ?? null,
     suggestedTasKt: null,
     reachableBySpeedAlone: null,
   };
@@ -136,9 +151,10 @@ export function correctionFor(i: CorrectionInputs): Omit<Advisory, 'jobId' | 'co
   if (i.tasKt === null || i.distanceToGoNm === null || hoursToTarget <= 0) return base;
 
   const requiredGs = i.distanceToGoNm / hoursToTarget;
-  // No wind reading yet (the very first look at a flight): assumed zero rather than left out, so there is still something to
-  // suggest; windComponentKt stays null in the advisory so this assumption is visible to whoever reads it.
-  const requiredTas = requiredGs - (base.windComponentKt ?? 0);
+  // SimBrief's own forecast for the rest of the route, when there is one, beats a wind backed out of FsHub's live feed for a
+  // forward-looking figure like this one; failing that, no wind reading at all (the very first look at a flight) is assumed
+  // zero rather than left out, so there is still something to suggest - windComponentKt stays null so that assumption is visible.
+  const requiredTas = requiredGs - (base.forecastWindComponentKt ?? base.windComponentKt ?? 0);
   const clamped = Math.min(i.envelope.cruiseMaxKt, Math.max(i.envelope.cruiseMinKt, requiredTas));
   const reachable = Math.abs(clamped - requiredTas) < 1; // within rounding of what was actually needed
 
@@ -167,6 +183,10 @@ export function adviceText(panel: Pick<Panel, 'airlineName'>, advisory: Advisory
     const wind = advisory.windComponentKt === null ? null : advisory.windComponentKt >= 0 ? `a ${Math.round(advisory.windComponentKt)} kt tailwind component` : `a ${Math.round(-advisory.windComponentKt)} kt headwind component`;
     lines.push(`Flying at ${Math.round(advisory.currentTasKt)} kt TAS${advisory.aircraftIcao ? ` (${advisory.aircraftIcao})` : ''}, implying a groundspeed of about ${Math.round(advisory.impliedGroundspeedKt)} kt${wind ? ` - ${wind} on this track` : ''}.`);
   }
+  if (advisory.forecastWindComponentKt !== null) {
+    const forecast = advisory.forecastWindComponentKt >= 0 ? `a ${Math.round(advisory.forecastWindComponentKt)} kt tailwind` : `a ${Math.round(-advisory.forecastWindComponentKt)} kt headwind`;
+    lines.push(`Your own filed flight plan forecasts ${forecast} component for the rest of the route - the suggestion below uses that instead of today's implied figure.`);
+  }
   if (advisory.suggestedTasKt !== null) {
     const verb = advisory.early ? 'Slowing to' : 'Speeding up to';
     lines.push(`${verb} about **${advisory.suggestedTasKt} kt TAS** would be expected to land it a little inside the window instead of right on the edge.`);
@@ -186,6 +206,9 @@ export interface FlightAdvisorDeps {
   feed: Pick<LiveFeed, 'airlineFlights'>;
   /** DMs the pilot holding the leg. Left out, nothing is ever sent: advisories are only computed and logged (how `run()` behaved before this was wired up). */
   send?: SendDm;
+  /** Reads a pilot's own filed OFP for `forecastWindComponentKt` (see the `Advisory` doc). Left out, every advisory falls back
+   *  to the implied, algebraic wind component, exactly as before this was wired up. */
+  simbrief?: Pick<SimbriefClient, 'latestOfp'>;
   logger?: Logger;
   now?: () => number;
   /** How far outside the window counts as worth an advisory, in ms; `ADVISORY_GRACE_DEFAULT_MS` when left out. */
@@ -271,13 +294,15 @@ export class FlightAdvisor {
         this.log.debug(`[flightAdvisor] ${panel.airlineName} ${code}: no window or no ETA yet, nothing to check`);
         continue;
       }
+      const leg = view.legs.find((l) => l.legNo === legNo)!;
       const liveEtaAt = now + flight.etaMinutes * MINUTE;
       const impliedGs = impliedGroundspeed(flight.distanceToGoNm ?? null, flight.etaMinutes);
       const envelope = envelopeFor(flight.aircraftIcao ?? null);
+      const forecastWindComponentKt = await this.forecastWind(leg, flight);
       const result = correctionFor({
         now, liveEtaAt, windowFrom, windowTo,
         distanceToGoNm: flight.distanceToGoNm ?? null, tasKt: flight.speedKts ?? null,
-        impliedGroundspeedKt: impliedGs, envelope, graceMs: this.graceMs,
+        impliedGroundspeedKt: impliedGs, forecastWindComponentKt, envelope, graceMs: this.graceMs,
       });
       if (!result) {
         this.log.debug(`[flightAdvisor] ${panel.airlineName} ${code}: ETA ${new Date(liveEtaAt).toISOString()} is within grace of the window ${new Date(windowFrom).toISOString()}-${new Date(windowTo).toISOString()}`);
@@ -285,18 +310,31 @@ export class FlightAdvisor {
         this.d.store.clearAdvised(jobId);
         continue;
       }
-      const leg = view.legs.find((l) => l.legNo === legNo)!;
       const advisory: Advisory = { ...result, jobId, code, legNo, callsign: flight.callsign ?? code, aircraftIcao: flight.aircraftIcao ?? null, dep: leg.dep, arr: leg.arr };
       next.set(jobId, advisory);
       this.log.debug(
         `[flightAdvisor] ${panel.airlineName} ${code} (${flight.aircraftIcao ?? 'unknown type'}): projected ${advisory.early ? 'EARLY' : 'LATE'} by ${Math.abs(advisory.deviationMinutes)} min` +
-          ` (TAS ${advisory.currentTasKt ?? '?'} kt, implied GS ${advisory.impliedGroundspeedKt?.toFixed(0) ?? '?'} kt, wind component ${advisory.windComponentKt?.toFixed(0) ?? 'unknown'} kt, envelope ${advisory.envelope.cruiseMinKt}-${advisory.envelope.cruiseMaxKt} kt${advisory.envelope.known ? '' : ' (class estimate)'})` +
+          ` (TAS ${advisory.currentTasKt ?? '?'} kt, implied GS ${advisory.impliedGroundspeedKt?.toFixed(0) ?? '?'} kt, wind component ${advisory.windComponentKt?.toFixed(0) ?? 'unknown'} kt${advisory.forecastWindComponentKt !== null ? `, SimBrief forecast ${advisory.forecastWindComponentKt.toFixed(0)} kt` : ''}, envelope ${advisory.envelope.cruiseMinKt}-${advisory.envelope.cruiseMaxKt} kt${advisory.envelope.known ? '' : ' (class estimate)'})` +
           (advisory.suggestedTasKt === null
             ? ' -- no speed/distance yet, cannot suggest a figure'
             : ` -- suggest ${advisory.suggestedTasKt} kt TAS${advisory.reachableBySpeedAlone ? '' : ' (outside the normal cruise band: speed alone may not be enough)'}`),
       );
       await this.tellPilot(panel, view, legNo, jobId, now, advisory);
     }
+  }
+
+  /** SimBrief's own forecast tailwind component for whatever of `leg` is still ahead, when the leg's holder has given a SimBrief
+   *  pilot ID (see pilotForm.ts) and that account's latest filed plan turns out to be for this very leg. Null whenever any of
+   *  that does not hold - nobody holds the leg, they gave no ID, SimBrief has nothing for it, it is for a different route, or
+   *  the flight's own altitude/distance are not known yet - never guessed at. */
+  private async forecastWind(leg: LegView, flight: AirlineFlight): Promise<number | null> {
+    if (!this.d.simbrief || !leg.holder) return null;
+    const simbriefId = this.d.store.getSimbriefId(leg.holder.discordId);
+    if (simbriefId === null) return null;
+    const ofp = await this.d.simbrief.latestOfp(simbriefId);
+    if (!ofp || !matchesLeg(ofp, leg.dep, leg.arr)) return null;
+    if (flight.distanceToGoNm == null || flight.altitudeFt == null) return null;
+    return remainingWind(ofp, flight.distanceToGoNm, flight.altitudeFt)?.tailwindKt ?? null;
   }
 
   /** DMs whoever holds this leg, unless they have opted out, already been told about this episode, this advisory has no

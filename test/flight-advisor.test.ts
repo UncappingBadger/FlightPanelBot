@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { LiveFeedError, type AirlineFlight } from '../src/fshub/liveFeed.js';
 import { envelopeFor } from '../src/services/aircraftPerformance.js';
 import { ADVISORY_GRACE_DEFAULT_MS, adviceText, correctionFor, FlightAdvisor, impliedGroundspeed, TARGET_BUFFER_MS, type Advisory } from '../src/services/flightAdvisor.js';
+import type { SimbriefOfp } from '../src/simbrief/client.js';
 import { HOUR, T0, USER_A, USER_B, makeHarness, sj, type Harness } from './helpers.js';
 
 const MIN = 60_000;
@@ -74,6 +75,23 @@ describe('whether a flight is worth a word, and what speed would fix it', () => 
     assert.equal(r.reachableBySpeedAlone, false);
   });
 
+  it('prefers SimBrief\'s own forecast wind over the implied one, when both are given', () => {
+    // Same shape as the implied-wind case above, but the forecast says a 10kt headwind instead of the implied 30kt tailwind.
+    const liveEtaAt = windowFrom - HOUR;
+    const r = correctionFor({ now: NOW, liveEtaAt, windowFrom, windowTo, distanceToGoNm: 1080, tasKt: 470, impliedGroundspeedKt: 500, forecastWindComponentKt: -10, envelope: A320, graceMs: ADVISORY_GRACE_DEFAULT_MS })!;
+    assert.equal(r.windComponentKt, 30, 'the implied figure is still reported as-is');
+    assert.equal(r.forecastWindComponentKt, -10);
+    // requiredGs = 480 as before; requiredTas = 480 - (-10) = 490, clamped to A320's 470kt ceiling.
+    assert.equal(r.suggestedTasKt, A320.cruiseMaxKt);
+  });
+
+  it('leaves forecastWindComponentKt null when it is left out entirely, same as when it is explicitly null', () => {
+    const liveEtaAt = windowFrom - HOUR;
+    const r = correctionFor({ now: NOW, liveEtaAt, windowFrom, windowTo, distanceToGoNm: 1080, tasKt: 470, impliedGroundspeedKt: 500, envelope: A320, graceMs: ADVISORY_GRACE_DEFAULT_MS })!;
+    assert.equal(r.forecastWindComponentKt, null);
+    assert.equal(r.suggestedTasKt, 450, 'falls back to the implied wind exactly as before this was added');
+  });
+
   it('a late flight aims to land a little before the deadline, not right on it', () => {
     const liveEtaAt = windowTo + HOUR;
     const r = correctionFor({ now: NOW, liveEtaAt, windowFrom, windowTo, distanceToGoNm: 300, tasKt: 450, impliedGroundspeedKt: 450, envelope: A320, graceMs: ADVISORY_GRACE_DEFAULT_MS })!;
@@ -106,6 +124,21 @@ const flight = (over: Partial<AirlineFlight> = {}): AirlineFlight => ({
   flightId: 'f1', pilotId: 7001, callsign: 'TST123', dep: 'EGLL', arr: 'EGKK', phase: 'cruise', onGround: false, etaMinutes: 37,
   aircraftIcao: 'A320', speedKts: 450, distanceToGoNm: 278,
   ...over,
+});
+
+class FakeSimbrief {
+  ofps = new Map<number, SimbriefOfp>();
+  calls: number[] = [];
+  async latestOfp(pilotId: number) {
+    this.calls.push(pilotId);
+    return this.ofps.get(pilotId) ?? null;
+  }
+}
+
+// A plan for EGLL-EGKK, due south (same longitude) so the wind direction below resolves to a clean 20kt tailwind component.
+const egllEgkkOfp = (): SimbriefOfp => ({
+  originIcao: 'EGLL', originLatDeg: 52, originLonDeg: 0, destinationIcao: 'EGKK', flightNumber: 'TST123',
+  fixes: [{ ident: 'EGKK', latDeg: 51, lonDeg: 0, legNm: 278, winds: [{ altitudeFt: 35000, dirDeg: 0, speedKt: 20 }] }],
 });
 
 describe('FlightAdvisor: following the panels that follow flights live', () => {
@@ -286,5 +319,92 @@ describe('FlightAdvisor: telling the pilot', () => {
     await logOnly.run();
     assert.ok(logOnly.forJob(idOf('a')), 'the advisory itself is still there');
     assert.equal(h.store.wasAdvised(idOf('a'), USER_A.discordId), false);
+  });
+});
+
+/* ------------------------------------------------------------------ the pilot's own filed plan, as a wind source */
+
+describe('FlightAdvisor: a leg holder\'s own SimBrief plan as a forecast wind source', () => {
+  let h: Harness;
+  let feed: FakeFeed;
+  let simbrief: FakeSimbrief;
+  let advisor: FlightAdvisor;
+  const pid = () => h.panel.id;
+  const idOf = (key: string) => h.store.listOpenJobViews(pid()).find((v) => v.job.sourceKey === key)!.job.id;
+
+  beforeEach(async () => {
+    h = await makeHarness();
+    h.clock.now = NOW;
+    feed = new FakeFeed();
+    simbrief = new FakeSimbrief();
+    advisor = new FlightAdvisor({ store: h.store, feed, simbrief, now: () => h.clock.now });
+    h.jobs.sync(pid(), [sj('a', 'EGLL-EGKK', { availableFrom: NOW, deadline: NOW + 2 * HOUR })]);
+    h.jobs.reserve(idOf('a'), [1], USER_A);
+  });
+  afterEach(async () => {
+    await h.close();
+  });
+
+  it('uses the forecast wind from a plan the holder filed for this very leg', async () => {
+    h.store.setPilotId(USER_A.discordId, 1, NOW);
+    h.store.setSimbriefId(USER_A.discordId, 54321, NOW);
+    simbrief.ofps.set(54321, egllEgkkOfp());
+    feed.flights = [flight({ etaMinutes: 400, altitudeFt: 35000 })];
+    await advisor.run();
+    const advisory = advisor.forJob(idOf('a')) as Advisory;
+    assert.equal(advisory.forecastWindComponentKt, 20);
+    assert.deepEqual(simbrief.calls, [54321]);
+  });
+
+  it('ignores a plan filed for a different route, falling back to the implied wind', async () => {
+    h.store.setPilotId(USER_A.discordId, 1, NOW);
+    h.store.setSimbriefId(USER_A.discordId, 54321, NOW);
+    simbrief.ofps.set(54321, { ...egllEgkkOfp(), destinationIcao: 'EGCC' });
+    feed.flights = [flight({ etaMinutes: 400, altitudeFt: 35000 })];
+    await advisor.run();
+    const advisory = advisor.forJob(idOf('a')) as Advisory;
+    assert.equal(advisory.forecastWindComponentKt, null);
+  });
+
+  it('does nothing when the holder has not given a SimBrief ID', async () => {
+    feed.flights = [flight({ etaMinutes: 400, altitudeFt: 35000 })];
+    await advisor.run();
+    assert.equal((advisor.forJob(idOf('a')) as Advisory).forecastWindComponentKt, null);
+    assert.deepEqual(simbrief.calls, []);
+  });
+
+  it('does nothing when the flight\'s own altitude is not known yet, even with an ID and a matching plan', async () => {
+    h.store.setPilotId(USER_A.discordId, 1, NOW);
+    h.store.setSimbriefId(USER_A.discordId, 54321, NOW);
+    simbrief.ofps.set(54321, egllEgkkOfp());
+    feed.flights = [flight({ etaMinutes: 400, altitudeFt: null })];
+    await advisor.run();
+    assert.equal((advisor.forJob(idOf('a')) as Advisory).forecastWindComponentKt, null);
+  });
+
+  it('is null throughout, same as before this was wired up, when no `simbrief` dependency is given at all', async () => {
+    const noSimbrief = new FlightAdvisor({ store: h.store, feed, now: () => h.clock.now });
+    h.store.setPilotId(USER_A.discordId, 1, NOW);
+    h.store.setSimbriefId(USER_A.discordId, 54321, NOW);
+    feed.flights = [flight({ etaMinutes: 400, altitudeFt: 35000 })];
+    await noSimbrief.run();
+    assert.equal((noSimbrief.forJob(idOf('a')) as Advisory).forecastWindComponentKt, null);
+  });
+
+  it('mentions the forecast, and its own provenance, in the DM text', async () => {
+    h.store.setPilotId(USER_A.discordId, 1, NOW);
+    h.store.setSimbriefId(USER_A.discordId, 54321, NOW);
+    simbrief.ofps.set(54321, egllEgkkOfp());
+    const sent: Array<{ to: string; content: string }> = [];
+    const withSend = new FlightAdvisor({
+      store: h.store, feed, simbrief, now: () => h.clock.now,
+      send: async (to, content) => {
+        sent.push({ to, content });
+        return true;
+      },
+    });
+    feed.flights = [flight({ etaMinutes: 400, altitudeFt: 35000 })];
+    await withSend.run();
+    assert.match(sent[0]!.content, /Your own filed flight plan forecasts a 20 kt tailwind component/);
   });
 });

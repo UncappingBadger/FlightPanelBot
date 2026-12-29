@@ -2,6 +2,7 @@ import { dirname, join } from 'node:path';
 import { ActivityType, Client, Events, GatewayIntentBits, Partials, RESTEvents, Routes } from 'discord.js';
 import { AeroDaqClient } from './aerodaq/client.js';
 import { MetarClient } from './metar/client.js';
+import { SimbriefClient } from './simbrief/client.js';
 import type { Config } from './config.js';
 import { openDatabase } from './db/db.js';
 import { Store, type Panel } from './db/store.js';
@@ -209,6 +210,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   const market = new MarketService(store, aerodaq, log);
   // VATSIM's public METAR service: only asked when someone sends the bot `metar <airport>` in a DM, and only ever sent the airport code.
   const metar = new MetarClient({ logger: log, userAgent: `FlightPanelBot/${process.env.FPB_VERSION ?? 'dev'}` });
+  const simbrief = new SimbriefClient({ logger: log, userAgent: `FlightPanelBot/${process.env.FPB_VERSION ?? 'dev'}` });
   // A server's weather board (`/setup weather`) asks the same service, once every ten minutes, for the airports it shows.
   const weather = new WeatherBoardService(store, metar, log);
   // A flight with no pilot a day before it starts is announced in the panel's channel.
@@ -317,7 +319,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   panels.etas = etas;
   const departures = new DepartureWarnings(store, jobs, new FlightTimes(store, airports), async (discordId, content) => (await notifier?.dm(discordId, content)) === true, { logger: log, live });
   // 1.0's flight-plan advisory, still being checked against real flights: see services/flightAdvisor.ts.
-  const advisor = new FlightAdvisor({ store, feed: liveFeed, send: sendDm, logger: log });
+  const advisor = new FlightAdvisor({ store, feed: liveFeed, send: sendDm, simbrief, logger: log });
   // 1.0's airframe/manifest safety net, still being checked against real flights: see services/airframeMonitor.ts.
   const airframe = new AirframeMonitor({ store, feed: liveFeed, aero: aeroPublic, send: sendDm, logger: log });
   // A short note once a day to one person, when a host has named them (nothing is sent otherwise).
