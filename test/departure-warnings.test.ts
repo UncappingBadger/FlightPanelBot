@@ -14,7 +14,10 @@ import {
   DEPART_WARNING_MIN_MINUTES,
   DepartureWarnings,
   pilotWarning,
+  radarContactConfirmed,
+  radarContactMissing,
 } from '../src/services/departureWarnings.js';
+import type { LiveState, LiveStatus } from '../src/services/liveTracker.js';
 import { distanceTime, FlightTimes, learnedTime, median, MIN_LEARNED_FLIGHTS, ROUTE_FACTOR, type FlightTime } from '../src/services/flightTime.js';
 import { Scheduler } from '../src/services/scheduler.js';
 import { durationText, ts } from '../src/util/format.js';
@@ -883,6 +886,125 @@ describe('warning a pilot before the latest take-off', () => {
       h.clock.now = at(5.1);
       deliverable = true;
       assert.equal(await run(), 0);
+    });
+  });
+
+  describe('radar contact: by the same token, at the same moment', () => {
+    class FakeLive {
+      statuses = new Map<string, LiveState>();
+      statusOf(discordId: string): LiveStatus | null {
+        const state = this.statuses.get(discordId);
+        return state === undefined ? null : { state, phase: null, dep: null, arr: null, flightId: null, checkedAt: 0 };
+      }
+    }
+    let live: FakeLive;
+
+    const withLive = (): void => {
+      live = new FakeLive();
+      svc = new DepartureWarnings(h.store, h.jobs, { forLeg: async (_panel, dep, arr) => durations.get(`${dep}-${arr}`) ?? null }, async (id, content) => (sent.push({ to: id, content }), deliverable), {
+        now: () => h.clock.now,
+        live,
+      });
+    };
+
+    it('tells the pilot it has contact, once FsHub shows them on the ground or in the air', async () => {
+      withLive();
+      taken();
+      live.statuses.set(USER_A.discordId, 'ground');
+      h.clock.now = at(4.5);
+      assert.equal(await run(), 3, 'take-off warnings for the pilot and the backup, plus the one radar-contact message (not the backup)');
+      assert.equal(to(USER_A).length, 2);
+      const radar = to(USER_A).find((s) => s.content.includes('📡'))!.content;
+      assert.match(radar, /FsHub has radar contact with your aircraft, so this flight is being followed/);
+      assert.doesNotMatch(radar, /notifications` to switch them off/, 'mandatory: no opt-out hint');
+      assert.equal(to(USER_B).length, 1, 'the backup only gets the take-off warning: no connection of their own to check');
+    });
+
+    it('warns the pilot when FsHub shows them offline, or nothing at all', async () => {
+      withLive();
+      taken();
+      live.statuses.set(USER_A.discordId, 'offline');
+      h.clock.now = at(4.5);
+      await run();
+      let radar = to(USER_A).find((s) => s.content.includes('📡'))!.content;
+      assert.match(radar, /does not have radar contact with your aircraft, so this flight will not track on Aeroconomy/);
+
+      sent = [];
+      h.jobs.release(view('a').job.id, USER_A.discordId, [1]);
+      h.jobs.reserve(view('a').job.id, [1], USER_C);
+      live.statuses.delete(USER_C.discordId); // never seen at all, same as offline
+      h.clock.advance(5 * MIN);
+      await run();
+      radar = to(USER_C).find((s) => s.content.includes('📡'))!.content;
+      assert.match(radar, /does not have radar contact/);
+    });
+
+    it('is not gated by the takeoff-warning opt-out: it still goes out when the pilot has switched takeoff warnings off', async () => {
+      withLive();
+      taken();
+      h.store.setNotice(USER_A.discordId, 'takeoff', false, h.clock.now);
+      live.statuses.set(USER_A.discordId, 'airborne');
+      h.clock.now = at(4.5);
+      await run();
+      assert.equal(to(USER_A).length, 1, 'only the radar-contact message: the take-off warning itself is switched off');
+      assert.match(to(USER_A)[0]!.content, /radar contact/);
+    });
+
+    it('does not run at all without a live tracker wired up: nothing to check, so nothing is said', async () => {
+      taken(); // the outer beforeEach's svc has no `live`
+      h.clock.now = at(4.5);
+      await run();
+      assert.ok(!sent.some((s) => s.content.includes('📡')));
+    });
+
+    it('does not run on a panel with live tracking switched off', async () => {
+      withLive();
+      taken();
+      h.store.updatePanel(pid(), { liveTracking: false });
+      live.statuses.set(USER_A.discordId, 'offline');
+      h.clock.now = at(4.5);
+      await run();
+      assert.ok(!sent.some((s) => s.content.includes('📡')));
+    });
+
+    it('says it once per flight and does not repeat it, even across many polls', async () => {
+      withLive();
+      taken();
+      live.statuses.set(USER_A.discordId, 'ground');
+      h.clock.now = at(4.5);
+      await run();
+      const first = to(USER_A).filter((s) => s.content.includes('📡')).length;
+      assert.equal(first, 1);
+      h.clock.advance(5 * MIN);
+      await run();
+      assert.equal(to(USER_A).filter((s) => s.content.includes('📡')).length, 1, 'not said again');
+    });
+
+    it('is tried again after ten minutes when the DM fails, same as a take-off warning', async () => {
+      withLive();
+      taken();
+      live.statuses.set(USER_A.discordId, 'ground');
+      deliverable = false;
+      h.clock.now = at(4.5);
+      await run();
+      assert.equal(to(USER_A).filter((s) => s.content.includes('📡')).length, 1, 'tried once');
+      h.clock.advance(5 * MIN);
+      await run();
+      assert.equal(to(USER_A).filter((s) => s.content.includes('📡')).length, 1, 'not hammered');
+      deliverable = true;
+      h.clock.advance(6 * MIN);
+      await run();
+      assert.equal(to(USER_A).filter((s) => s.content.includes('📡')).length, 2, 'retried once the window has passed');
+    });
+
+    it('the message text, directly', () => {
+      withLive();
+      taken();
+      const panel = h.store.getPanel(pid())!;
+      const plan = { view: view('a'), deadline: at(7), latest: at(5), legs: [{ legNo: 1, dep: 'EGLL', arr: 'EGKK', time: learned(120) }], totalMinutes: 120 };
+      assert.match(radarContactConfirmed(panel, plan), /📡 \*\*Test Air\*\*: \*\*TST-001\*\* \(EGLL → EGKK\): FsHub has radar contact/);
+      assert.match(radarContactMissing(panel, plan), /does not have radar contact.*will not track on Aeroconomy until it does/);
+      assert.match(radarContactMissing(panel, plan), /Check the FsHub Lite Client is running and connected/);
     });
   });
 });

@@ -827,21 +827,22 @@ describe('the late-departure warning and the live feed', () => {
   it('is not sent to a pilot who is already in the air on the flight, and is not used up: nothing is marked warned', async () => {
     taken();
     statuses.set(USER_A.discordId, status('airborne', { dep: 'EGLL', arr: 'EGKK', phase: 'cruise' }));
-    assert.equal(await svc.run(), 0);
-    assert.deepEqual(sent, [], 'neither the pilot nor the backup');
+    assert.equal(await svc.run(), 1, 'only the radar-contact confirmation: airborne is itself contact');
+    assert.deepEqual(sent.map((s) => s.to), [USER_A.discordId], 'neither the take-off warning nor the backup gets one');
+    assert.match(sent[0]!.content, /radar contact/);
     assert.equal(h.store.wasWarned(view('a').job.id, USER_A.discordId), false);
   });
 
   it('is not sent to a pilot in the air with no flight plan filed either', async () => {
     taken();
     statuses.set(USER_A.discordId, status('airborne'));
-    assert.equal(await svc.run(), 0);
+    assert.equal(await svc.run(), 1, 'only the radar-contact confirmation');
   });
 
   it('is still sent to a pilot in the air on a different flight plan, who may still have this one to fly', async () => {
     taken();
     statuses.set(USER_A.discordId, status('airborne', { dep: 'EGPH', arr: 'EGLL' }));
-    assert.equal(await svc.run(), 2);
+    assert.equal(await svc.run(), 3, 'the take-off warning to the pilot and backup, plus the radar-contact confirmation');
   });
 
   it('matches a leg of a longer flight in either position', async () => {
@@ -856,7 +857,7 @@ describe('the late-departure warning and the live feed', () => {
     taken();
     statuses.set(USER_A.discordId, status('ground', { phase: 'taxiing_to_runway' }));
     statuses.set(USER_B.discordId, null);
-    assert.equal(await svc.run(), 2);
+    assert.equal(await svc.run(), 3, 'take-off warnings for the pilot and backup, plus the pilot\'s own radar-contact confirmation');
     const pilot = sent.find((s) => s.to === USER_A.discordId)!.content;
     assert.match(pilot, /FsHub's live feed doesn't show you in the air right now\./);
     assert.doesNotMatch(pilot, /ignore it/);
@@ -874,7 +875,7 @@ describe('the late-departure warning and the live feed', () => {
 
   it('keeps the old wording when nothing is known, so it never claims what it cannot see', async () => {
     taken();
-    assert.equal(await svc.run(), 2);
+    assert.equal(await svc.run(), 3, 'take-off warnings for the pilot and backup, plus the pilot\'s own radar-contact warning (nothing known is no contact confirmed)');
     const pilot = sent.find((s) => s.to === USER_A.discordId)!.content;
     assert.match(pilot, /If you have already taken off, ignore it: I only see a flight once FsHub shows it landed\./);
     assert.match(sent.find((s) => s.to === USER_B.discordId)!.content, /FsHub shows a flight only once it has landed/);
@@ -884,7 +885,8 @@ describe('the late-departure warning and the live feed', () => {
     taken();
     statuses.set(USER_A.discordId, status('airborne'));
     await svc.run();
-    assert.deepEqual(sent, []);
+    assert.deepEqual(sent.map((s) => s.to), [USER_A.discordId], 'only the pilot\'s own radar-contact confirmation');
+    sent = [];
     statuses.set(USER_A.discordId, status('ground'));
     assert.equal(await svc.run(), 2);
   });

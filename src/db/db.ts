@@ -979,6 +979,20 @@ export const MIGRATIONS: string[] = [
 
   ALTER TABLE user_prefs ADD COLUMN notify_airframe INTEGER NOT NULL DEFAULT 1;
   `,
+  // v59: 1.0's radar-contact check (services/departureWarnings.ts), at the same moment and against the same flight a departure
+  // warning is worked out for: whether FsHub's live feed has the pilot in contact at all, telling them either way (a confirmation
+  // that the bot can see and is following their flight, or a warning that it cannot, so the flight will not track on Aeroconomy
+  // until it does). Mandatory, unlike every other notice here: not finding FsHub watching the aircraft is itself the failure this
+  // exists to catch, so it has no 'notify_*' switch to miss. 'radar_contact_checks' is who has already been told, once per flight
+  // (there is only the one moment to tell them, not an episode that can clear and recur).
+  `
+  CREATE TABLE radar_contact_checks (
+    job_id     INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    discord_id TEXT NOT NULL,
+    sent_at    INTEGER NOT NULL,
+    PRIMARY KEY (job_id, discord_id)
+  );
+  `,
 ];
 
 export function openDatabase(path: string): DatabaseSync {

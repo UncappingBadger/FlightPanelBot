@@ -56,11 +56,17 @@ type Target = { discordId: string; kind: 'pilot' | 'backup'; fromLeg: number; fl
  * it in that case. A flight whose legs FsHub already shows flown is counted from the first leg still to fly. Each person is warned once
  * per flight, and not at all once the latest take-off has passed. A flight whose time cannot be worked out (an airport with no
  * known position and no flight of that route seen) is not warned about: the bot does not guess.
+ *
+ * At the same moment, on a panel with live tracking on, the pilot about to fly (never the backup, who isn't expected to be connected
+ * yet) is also told whether FsHub actually has radar contact with their aircraft - a confirmation it does, or a warning it does not
+ * and so the flight will not track on Aeroconomy until it does. This one is mandatory: it has no notice preference to turn off, since
+ * its entire point is to catch the case where nothing is watching.
  */
 export class DepartureWarnings {
   private readonly now: () => number;
   private readonly log: Logger;
   private readonly failedAt = new Map<string, number>();
+  private readonly radarFailedAt = new Map<string, number>();
   private lastPrune = 0;
   private readonly live: Pick<LiveTracker, 'statusOf'> | null;
 
@@ -138,6 +144,9 @@ export class DepartureWarnings {
     for (const panel of this.store.listAllPanels()) {
       if (panel.departWarningMinutes <= 0) continue;
       const lead = panel.departWarningMinutes * MINUTE;
+      // The radar-contact check needs a real live tracker to tell offline from on: without one there is nothing to check, so it is
+      // left out entirely rather than warning everyone on the panel that nothing can be seen.
+      const radarEnabled = panel.liveTracking && this.live !== null;
       // Shared by every flight of this panel checked below, rather than read again for each one (neither depends on which flight
       // it is). Worked out at most once, and only if a flight of this panel actually needs it.
       let panelLookups: { ferryFlightIds: Set<number>; used: Map<number, number> } | undefined;
@@ -149,7 +158,8 @@ export class DepartureWarnings {
           if (job.deadline - now > MAX_FLIGHT_MS + lead) continue; // no flight takes this long, so the time to warn is a long way off
           // Worked out once for this flight and passed to both `targets` and `plan` below, rather than each working it out again for itself.
           const done = confirmationsFor(this.store, panel, [view], now, panel.fshubConfirm && panel.fshubAirlineId !== null ? { panelLookups: lookups() } : undefined).get(job.id);
-          const pending = this.targets(panel, view, now, done).filter((t) => {
+          const all = this.targets(panel, view, now, done);
+          const pending = all.filter((t) => {
             // Someone who has turned these warnings off is left alone, and not marked as warned: if they turn them back on before the
             // latest take-off, they are still warned in time.
             if (!this.store.wantsNotice(t.discordId, 'takeoff')) return false;
@@ -157,12 +167,26 @@ export class DepartureWarnings {
             const failed = this.failedAt.get(`${job.id}:${t.discordId}`);
             return failed === undefined || since(failed, now) >= RETRY_AFTER_FAILURE_MS;
           });
-          if (pending.length === 0) continue;
+          // Only whoever is about to fly it themselves has a connection of their own to check - a backup isn't expected to be
+          // sitting in a cockpit yet. Mandatory, so no notice-preference filter here, unlike `pending` above.
+          const pendingRadar = radarEnabled
+            ? all.filter((t) => {
+                if (t.kind !== 'pilot') return false;
+                if (this.store.wasRadarChecked(job.id, t.discordId)) return false;
+                const failed = this.radarFailedAt.get(`${job.id}:${t.discordId}`);
+                return failed === undefined || since(failed, now) >= RETRY_AFTER_FAILURE_MS;
+              })
+            : [];
+          if (pending.length === 0 && pendingRadar.length === 0) continue;
 
           const plans = new Map<number, DeparturePlan | null>();
+          const planFor = async (fromLeg: number): Promise<DeparturePlan | null> => {
+            if (!plans.has(fromLeg)) plans.set(fromLeg, await this.plan(panel, view, fromLeg, now, done));
+            return plans.get(fromLeg)!;
+          };
+
           for (const target of pending) {
-            if (!plans.has(target.fromLeg)) plans.set(target.fromLeg, await this.plan(panel, view, target.fromLeg, now, done));
-            const plan = plans.get(target.fromLeg);
+            const plan = await planFor(target.fromLeg);
             if (!plan || now >= plan.latest || now < plan.latest - lead) continue;
 
             const seen = this.seen(target.kind === 'pilot' ? [target.discordId] : target.flownBy, plan);
@@ -181,6 +205,29 @@ export class DepartureWarnings {
             this.failedAt.delete(`${job.id}:${target.discordId}`);
             this.store.markWarned(job.id, target.discordId, now);
             this.log.info(`Warned a ${target.kind} that ${job.code} must take off by ${new Date(plan.latest).toISOString()}`);
+            sent++;
+          }
+
+          for (const target of pendingRadar) {
+            const plan = await planFor(target.fromLeg);
+            if (!plan || now >= plan.latest || now < plan.latest - lead) continue;
+
+            const status = this.live!.statusOf(target.discordId);
+            const confirmed = status !== null && status.state !== 'offline';
+            const content = confirmed ? radarContactConfirmed(panel, plan) : radarContactMissing(panel, plan);
+            let ok = false;
+            try {
+              ok = await this.send(target.discordId, content);
+            } catch (e) {
+              this.log.debug(`Could not send a radar-contact ${confirmed ? 'confirmation' : 'warning'} to ${target.discordId}`, e);
+            }
+            if (!ok) {
+              this.radarFailedAt.set(`${job.id}:${target.discordId}`, now);
+              continue;
+            }
+            this.radarFailedAt.delete(`${job.id}:${target.discordId}`);
+            this.store.markRadarChecked(job.id, target.discordId, now);
+            this.log.info(`Told ${target.discordId} that ${job.code} ${confirmed ? 'has' : 'does not have'} radar contact`);
             sent++;
           }
         } catch (e) {
@@ -238,5 +285,29 @@ export function backupWarning(panel: Panel, plan: DeparturePlan, flownBy: string
       ? "FsHub's live feed doesn't show the pilot in the air yet, so this may be the moment to check they are on their way."
       : "I can't see whether the pilot has gone (FsHub shows a flight only once it has landed), so this may be the moment to check they are on their way.",
     NOTICE_HINT,
+  ].join('\n');
+}
+
+function radarHeadline(panel: Panel, plan: DeparturePlan): string {
+  const airline = plainText(truncate(panel.airlineName, 60));
+  const route = routeText(plan.legs.map((l) => ({ dep: l.dep, arr: l.arr })));
+  return `📡 **${airline}**: **${plan.view.job.code}** (${route})`;
+}
+
+/** What the pilot is told once FsHub is confirmed to have radar contact with their aircraft. Mandatory: no `NOTICE_HINT`, since
+ *  there is nothing to switch off. */
+export function radarContactConfirmed(panel: Panel, plan: DeparturePlan): string {
+  return [
+    `${radarHeadline(panel, plan)}: FsHub has radar contact with your aircraft, so this flight is being followed.`,
+    'This is a mandatory safety check and cannot be switched off.',
+  ].join('\n');
+}
+
+/** What the pilot is told when FsHub cannot be confirmed to have radar contact with their aircraft. Mandatory: no `NOTICE_HINT`. */
+export function radarContactMissing(panel: Panel, plan: DeparturePlan): string {
+  return [
+    `${radarHeadline(panel, plan)}: FsHub does not have radar contact with your aircraft, so this flight will not track on Aeroconomy until it does.`,
+    'Check the FsHub Lite Client is running and connected - your FsHub dashboard shows **Radar contact** once it has caught up with you.',
+    'This is a mandatory safety check and cannot be switched off.',
   ].join('\n');
 }

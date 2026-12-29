@@ -1911,6 +1911,15 @@ export class Store {
     this.run('INSERT OR IGNORE INTO departure_warnings(job_id, discord_id, sent_at) VALUES (?,?,?)', jobId, discordId, now);
   }
 
+  /** Whether this person has already been told, once and for all, whether FsHub has radar contact with their flight (services/departureWarnings.ts). */
+  wasRadarChecked(jobId: number, discordId: string): boolean {
+    return this.get('SELECT 1 AS x FROM radar_contact_checks WHERE job_id = ? AND discord_id = ?', jobId, discordId) !== undefined;
+  }
+
+  markRadarChecked(jobId: number, discordId: string, now: number): void {
+    this.run('INSERT OR IGNORE INTO radar_contact_checks(job_id, discord_id, sent_at) VALUES (?,?,?)', jobId, discordId, now);
+  }
+
   /** Whether this person has already been told about this flight's current episode of running early or late (services/flightAdvisor.ts). */
   wasAdvised(jobId: number, discordId: string): boolean {
     return this.get('SELECT 1 AS x FROM flight_advisories WHERE job_id = ? AND discord_id = ?', jobId, discordId) !== undefined;
