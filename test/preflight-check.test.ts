@@ -41,10 +41,20 @@ describe('preflightStatus', () => {
     assert.equal(s.locked, 'unknown');
   });
 
-  it('reads the manifest status straight from the airframe monitor\'s own statusFor', async () => {
-    const airframe = { statusFor: (jobId: number) => (jobId === 7 ? ('ok' as const) : null) };
+  it('reads the manifest status straight from the airframe monitor\'s own statusFor, once its cache is warm', async () => {
+    const airframe = { statusFor: (jobId: number) => (jobId === 7 ? ('ok' as const) : null), cacheWarm: () => true };
     assert.equal((await preflightStatus({ ...noDeps, airframe }, PANEL, 7, 'd1', null)).manifest, 'ok');
     assert.equal((await preflightStatus({ ...noDeps, airframe }, PANEL, 8, 'd1', null)).manifest, null);
+  });
+
+  it('reads as warming up, not as "not followed", right after a restart before the manifest cache has read once', async () => {
+    const airframe = { statusFor: () => null, cacheWarm: () => false };
+    assert.equal((await preflightStatus({ ...noDeps, airframe }, PANEL, 7, 'd1', null)).manifest, 'warming_up');
+  });
+
+  it('is not warming up when the airline has no FsHub link to warm up at all', async () => {
+    const airframe = { statusFor: () => null, cacheWarm: () => false };
+    assert.equal((await preflightStatus({ ...noDeps, airframe }, { ...PANEL, fshubAirlineId: null }, 7, 'd1', null)).manifest, null);
   });
 });
 
@@ -63,10 +73,11 @@ describe('the lines a preflight check (or the radar-contact DM) can say', () => 
     assert.equal(lockedLine('unknown'), null);
   });
 
-  it('manifestLine: ok, a problem in words, or null when not checked yet', () => {
+  it('manifestLine: ok, a problem in words, warming up, or null when not checked yet', () => {
     assert.match(manifestLine('ok')!, /correctly assigned/);
     assert.match(manifestLine({ kind: 'no_manifest' })!, /Aeroconomy has no manifest for this leg right now/);
     assert.match(manifestLine({ kind: 'wrong_aircraft', manifestSerial: 42 })!, /serial 42/);
+    assert.match(manifestLine('warming_up')!, /hasn't finished its first read yet/);
     assert.equal(manifestLine(null), null);
   });
 });

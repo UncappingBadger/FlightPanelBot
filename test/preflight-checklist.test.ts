@@ -48,13 +48,22 @@ describe('the Preflight Checklist button', () => {
     d.ctx.live = { statusOf: () => ({ state: 'airborne', phase: null, dep: null, arr: null, flightId: null, checkedAt: h.clock.now }) };
     d.ctx.aero = { pilotAircraftOwner: async () => ({ airlineId: h.panel.fshubAirlineId ?? 9001, businessId: 1 }) };
     h.store.updatePanel(pid, { fshubAirlineId: 9001 });
-    d.ctx.airframe = { statusFor: (id: number) => (id === jobId ? 'ok' : null) };
+    d.ctx.airframe = { statusFor: (id: number) => (id === jobId ? 'ok' : null), cacheWarm: () => true };
     const calls = await checklist();
     const text = calls.edits[0].content;
     assert.match(text, /TST-001/);
     assert.match(text, /has radar contact with your aircraft/);
     assert.match(text, /An aircraft is locked to you on Aeroconomy/);
     assert.match(text, /manifest for this leg is correctly assigned/);
+  });
+
+  it('says the manifest check just restarted, rather than nothing at all, right after a restart before its cache has read once', async () => {
+    h.jobs.sync(pid, [sj('a', 'EGLL-EGKK')]);
+    h.jobs.reserve(h.jobs.open(pid)[0]!.job.id, [1], { discordId: alice.id, username: alice.username });
+    h.store.updatePanel(pid, { fshubAirlineId: 9001 });
+    d.ctx.airframe = { statusFor: () => null, cacheWarm: () => false };
+    const text = (await checklist()).edits[0].content;
+    assert.match(text, /manifest check just restarted/);
   });
 
   it('reports on a leg only named in the sheet, once the name is unambiguously the pilot\'s', async () => {

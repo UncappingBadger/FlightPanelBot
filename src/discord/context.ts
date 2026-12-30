@@ -100,7 +100,7 @@ export interface BotContext {
   /** Aeroconomy's public API, for the "is an aircraft locked to me" question (services/preflightCheck.ts). Unauthenticated, so this is always set when the bot runs, but tests that do not use it may leave it out. */
   aero?: Pick<AeroconomyClient, 'pilotAircraftOwner'> | null;
   /** 1.0's airframe/manifest safety net, for the "is the manifest correct" question (services/preflightCheck.ts); absent or null in tests that do not use it. */
-  airframe?: Pick<AirframeMonitor, 'statusFor'> | null;
+  airframe?: Pick<AirframeMonitor, 'statusFor' | 'cacheWarm'> | null;
   /** FsHub's live feed, for telling which of several held legs is the one actually being flown right now (services/preflightCheck.ts's `activeJobIds`); absent or null in tests that do not use it. */
   feed?: Pick<LiveFeed, 'airlineFlights'> | null;
   /** Reads a pilot's own filed SimBrief plan, for the same "which held leg is this" question before they are airborne (services/preflightCheck.ts's `activeJobIds`); absent or null in tests that do not use it. */

@@ -927,7 +927,7 @@ describe('warning a pilot before the latest take-off', () => {
       }
     }
     type Manifest = { kind: 'not_detected' | 'no_manifest' | 'not_assigned' } | { kind: 'wrong_aircraft'; manifestSerial: number } | 'ok';
-    const withLive = (extra: { aero?: FakeAero; airframe?: { statusFor(jobId: number): Manifest | null } } = {}): void => {
+    const withLive = (extra: { aero?: FakeAero; airframe?: { statusFor(jobId: number): Manifest | null; cacheWarm(airlineId: number): boolean } } = {}): void => {
       live = new FakeLive();
       svc = new DepartureWarnings(h.store, h.jobs, { forLeg: async (_panel, dep, arr) => durations.get(`${dep}-${arr}`) ?? null }, async (id, content) => (sent.push({ to: id, content }), deliverable), {
         now: () => h.clock.now,
@@ -967,7 +967,7 @@ describe('warning a pilot before the latest take-off', () => {
       h.store.setPilotId(USER_A.discordId, 55, h.clock.now);
       const aero = new FakeAero();
       aero.owners.set(55, { airlineId: 9001, businessId: 1 });
-      const airframe = { statusFor: (jobId: number): Manifest | null => (jobId === view('a').job.id ? 'ok' : null) };
+      const airframe = { statusFor: (jobId: number): Manifest | null => (jobId === view('a').job.id ? 'ok' : null), cacheWarm: () => true };
       withLive({ aero, airframe });
       h.store.updatePanel(pid(), { fshubAirlineId: 9001 });
       taken();
@@ -983,7 +983,7 @@ describe('warning a pilot before the latest take-off', () => {
       h.store.setPilotId(USER_A.discordId, 55, h.clock.now);
       const aero = new FakeAero();
       aero.owners.set(55, { airlineId: 1234, businessId: 1 });
-      const airframe = { statusFor: (jobId: number): Manifest | null => (jobId === view('a').job.id ? { kind: 'no_manifest' as const } : null) };
+      const airframe = { statusFor: (jobId: number): Manifest | null => (jobId === view('a').job.id ? { kind: 'no_manifest' as const } : null), cacheWarm: () => true };
       withLive({ aero, airframe });
       h.store.updatePanel(pid(), { fshubAirlineId: 9001 });
       taken();

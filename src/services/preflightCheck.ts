@@ -26,14 +26,15 @@ export interface PreflightStatus {
   radar: LiveStatus | null;
   trackingOn: boolean;
   locked: LockStatus;
-  /** Null when nothing is known yet (not followed, or this airline's manifest cache has not completed its first read). */
-  manifest: AirframeProblem | 'ok' | null;
+  /** `'warming_up'` right after a restart, before this airline's manifest cache has completed its first read (which takes a
+   *  few minutes - see airframeMonitor.ts); null when nothing is known for some other reason (not followed, say). */
+  manifest: AirframeProblem | 'ok' | 'warming_up' | null;
 }
 
 export interface PreflightDeps {
   live: Pick<LiveTracker, 'statusOf'> | null;
   aero: Pick<AeroconomyClient, 'pilotAircraftOwner'> | null;
-  airframe: Pick<AirframeMonitor, 'statusFor'> | null;
+  airframe: Pick<AirframeMonitor, 'statusFor' | 'cacheWarm'> | null;
 }
 
 export async function preflightStatus(
@@ -53,7 +54,10 @@ export async function preflightStatus(
       locked = 'unknown';
     }
   }
-  const manifest = deps.airframe ? deps.airframe.statusFor(jobId) : null;
+  let manifest: PreflightStatus['manifest'] = deps.airframe ? deps.airframe.statusFor(jobId) : null;
+  if (manifest === null && deps.airframe && panel.fshubAirlineId !== null && !deps.airframe.cacheWarm(panel.fshubAirlineId)) {
+    manifest = 'warming_up';
+  }
   return { radar, trackingOn: panel.liveTracking, locked, manifest };
 }
 
@@ -72,9 +76,10 @@ export function lockedLine(locked: LockStatus): string | null {
   return null;
 }
 
-/** The manifest-status line, or null when nothing can be said yet (not checked, or the manifest cache has not read at all). */
-export function manifestLine(manifest: AirframeProblem | 'ok' | null): string | null {
+/** The manifest-status line, or null when nothing can be said yet because this leg simply isn't followed. */
+export function manifestLine(manifest: AirframeProblem | 'ok' | 'warming_up' | null): string | null {
   if (manifest === null) return null;
+  if (manifest === 'warming_up') return "ℹ️ Aeroconomy's manifest check just restarted and hasn't finished its first read yet - give it a few minutes and try again.";
   if (manifest === 'ok') return "✅ Aeroconomy's manifest for this leg is correctly assigned to your aircraft.";
   return `⚠️ ${airframeProblemText(manifest)}`;
 }

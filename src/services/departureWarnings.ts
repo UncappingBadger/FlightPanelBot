@@ -78,7 +78,7 @@ export class DepartureWarnings {
   private lastPrune = 0;
   private readonly live: Pick<LiveTracker, 'statusOf'> | null;
   private readonly aero: Pick<AeroconomyClient, 'pilotAircraftOwner'> | null;
-  private readonly airframe: Pick<AirframeMonitor, 'statusFor'> | null;
+  private readonly airframe: Pick<AirframeMonitor, 'statusFor' | 'cacheWarm'> | null;
 
   constructor(
     private readonly store: Store,
@@ -90,7 +90,7 @@ export class DepartureWarnings {
       logger?: Logger;
       live?: Pick<LiveTracker, 'statusOf'>;
       aero?: Pick<AeroconomyClient, 'pilotAircraftOwner'>;
-      airframe?: Pick<AirframeMonitor, 'statusFor'>;
+      airframe?: Pick<AirframeMonitor, 'statusFor' | 'cacheWarm'>;
     } = {},
   ) {
     this.now = opts.now ?? appNow;

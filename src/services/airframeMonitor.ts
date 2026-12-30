@@ -145,6 +145,13 @@ export class AirframeMonitor {
     return this.current.get(jobId) ?? null;
   }
 
+  /** Whether this airline's manifest cache has completed its first full read since this process started - the preflight checklist
+   *  uses this to tell "just restarted, give it a few minutes" apart from a flight that is genuinely not being followed at all,
+   *  since `statusFor` reads as `null` either way. Takes several minutes right after a restart (see the module doc). */
+  cacheWarm(airlineId: number): boolean {
+    return this.cacheRefreshedAt.has(airlineId);
+  }
+
   /** Waits for every manifest-map read currently under way (a full rebuild, or a flight number brought forward). For tests: `run()` itself never waits for these. */
   async idle(): Promise<void> {
     while (this.refreshing.size > 0) await Promise.allSettled([...this.refreshing.values()]);
