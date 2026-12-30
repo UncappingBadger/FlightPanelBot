@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { componentHandlers } from '../src/discord/commands/index.js';
-import { ACK_NOTE } from '../src/discord/acknowledge.js';
 import { tellCoverTeam } from '../src/discord/coverNotice.js';
 import type { NoticeClient } from '../src/discord/payrollUi.js';
 import type { Panel } from '../src/db/store.js';
@@ -383,17 +382,31 @@ describe('where the managers are told', () => {
   });
   afterEach(() => h.close());
 
-  it('is posted alongside Doris, pinging the pilot who gave the flight up', async () => {
+  it('is posted alongside Doris, pinging the pilot who gave the flight up, with no Acknowledge button: nothing needs doing about it', async () => {
     assert.equal(await tell(), true);
     assert.equal(posts(DORIS).length, 1);
-    assert.equal(posts(DORIS)[0]!.payload.content, `a flight needs a pilot\n${ACK_NOTE}`);
+    assert.equal(posts(DORIS)[0]!.payload.content, 'a flight needs a pilot');
     assert.deepEqual(posts(DORIS)[0]!.payload.allowedMentions, { users: [USER_A.discordId] });
+    assert.equal(posts(DORIS)[0]!.payload.components, undefined);
     assert.deepEqual(owner.dms, []);
   });
 
   it('pings the backup pilot too, when the flight had one', async () => {
     await tell('a flight needs a pilot', [USER_A.discordId, USER_B.discordId]);
     assert.deepEqual(posts(DORIS)[0]!.payload.allowedMentions, { users: [USER_A.discordId, USER_B.discordId] });
+  });
+
+  it('also pings the role that can reserve flights, when the panel has one', async () => {
+    h.store.updatePanel(h.panel.id, { requiredRoleId: '555555555555555555' });
+    await tellCoverTeam(client, silentLogger, h.store.getPanel(h.panel.id)!, DORIS, 'a flight needs a pilot', [USER_A.discordId]);
+    assert.equal(posts(DORIS)[0]!.payload.content, '<@&555555555555555555> a flight needs a pilot');
+    assert.deepEqual(posts(DORIS)[0]!.payload.allowedMentions, { users: [USER_A.discordId], roles: ['555555555555555555'] });
+  });
+
+  it('pings no role when anyone can reserve', async () => {
+    assert.equal(h.panel.requiredRoleId, null, 'everyone can reserve by default');
+    await tell();
+    assert.equal(posts(DORIS)[0]!.payload.content, 'a flight needs a pilot');
   });
 
   it('is the server\'s owner in a direct message, saying why, when Doris has no channel here', async () => {

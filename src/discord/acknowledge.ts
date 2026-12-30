@@ -11,7 +11,7 @@ import { mayDo, standingOfInteraction } from './roleAccess.js';
 import { noPings } from './ui.js';
 
 /** What a notice is about, which is also the task a person needs to acknowledge it. */
-const TASKS = { cover: 'Acknowledge a flight a pilot gave up', service: 'Be told when an aircraft needs servicing', pay: 'Pay pilots', ferry: 'Manage ferry flights' } as const;
+const TASKS = { service: 'Be told when an aircraft needs servicing', pay: 'Pay pilots', ferry: 'Manage ferry flights' } as const;
 export type AckTask = keyof typeof TASKS;
 
 export const ACK_NOTE = '-# Press **Acknowledge** once this has been dealt with. It removes the message and records who pressed it.';

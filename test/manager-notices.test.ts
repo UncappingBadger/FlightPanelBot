@@ -39,7 +39,7 @@ const channel = () => d.client.channel(MANAGERS);
 const onChannel = () => channel().live.map((m) => String(m.payload.content));
 const cleanup = () => new ManagerNoticeCleanup(h.store, d.client, log, () => h.clock.now);
 const stored = () => h.store.listKvStartingWith('manager-notice.');
-const entry = () => h.store.saveRoleAccess({ guildId: GUILD, roleId: ROLE, channelId: MANAGERS, panelIds: [h.panel.id], tasks: ['cover', 'pay', 'ferry'], now: T0 });
+const entry = () => h.store.saveRoleAccess({ guildId: GUILD, roleId: ROLE, channelId: MANAGERS, panelIds: [h.panel.id], tasks: ['pay', 'ferry'], now: T0 });
 /** News in the managers' channel: posted, and written down to be tidied away. */
 const news = async (text: string, at = h.clock.now) => rememberNotice(h.store, MANAGERS, await channel().send({ content: text }), at);
 
@@ -175,21 +175,22 @@ describe('a notice that asks a manager to do something', () => {
     await ackHandler.handle(d.ctx, f.i);
     return f.calls;
   };
-  /** Each test's message has an ID of its own, as Discord's do: the button remembers which it has dealt with. Doris's channel is MANAGERS here, so it shares the channel's cleanup/acknowledge tests with pay and ferry notices. */
-  const tellCover = async (text = 'a flight needs a pilot') => {
-    await tellCoverTeam(client, log, h.panel, MANAGERS, `${text} (${++n})`, [PILOT_ID]);
+  /** Each test's message has an ID of its own, as Discord's do: the button remembers which it has dealt with. Doris's channel is MANAGERS here, so it shares the channel's cleanup/acknowledge tests with pay and ferry notices. A pay notice, not a cover one, drives these: a flight a pilot gave up carries no Acknowledge button to press (see test/cover.test.ts for that notice's own behaviour). */
+  const tellPay = async (text = 'a pay list is ready') => {
+    await tellPayers(h.store, client, log, h.panel, `${text} (${++n})`);
     const message = posted();
     Object.assign(message, { id: `${message.id}-${n}-${Math.random()}` });
   };
 
-  it('carries an Acknowledge button and says what it does, and is never tidied away by itself', async () => {
+  it('carries an Acknowledge button and says what it does, and is never tidied away by itself; a flight given up, which needs nothing done about it, carries none', async () => {
     entry();
     await tellCoverTeam(client, log, h.panel, MANAGERS, 'a flight needs a pilot', [PILOT_ID]);
     await tellPayers(h.store, client, log, h.panel, 'a pay list is ready');
     const [cover, pay] = channel().sent;
-    assert.deepEqual(buttonsOf(cover!.payload), [['Acknowledge', `ack:cover:${h.panel.id}`]]);
+    assert.deepEqual(buttonsOf(cover!.payload), []);
     assert.deepEqual(buttonsOf(pay!.payload), [['Acknowledge', `ack:pay:${h.panel.id}`]]);
-    for (const m of channel().sent) assert.ok(String(m.payload.content).endsWith(`\n${ACK_NOTE}`));
+    assert.ok(String(pay!.payload.content).endsWith(`\n${ACK_NOTE}`));
+    assert.ok(!String(cover!.payload.content).includes(ACK_NOTE));
     assert.deepEqual(stored(), []);
     h.clock.advance(365 * DAY);
     assert.equal(await cleanup().run(), 0);
@@ -211,20 +212,20 @@ describe('a notice that asks a manager to do something', () => {
 
   it('when acknowledged is written down with who, which airline and what it said, and then removed', async () => {
     entry();
-    await tellCover(`<@${PILOT_ID}> took their name off it. **Complete by** <t:${T0 / 1000}:F> (<t:${T0 / 1000}:R>).`);
+    await tellPay(`<@${PILOT_ID}> is on today's pay list. **Complete by** <t:${T0 / 1000}:F> (<t:${T0 / 1000}:R>).`);
     h.clock.advance(HOUR);
     const calls = await press();
     assert.equal(calls.deletes, 1);
     assert.deepEqual(calls.replies, []);
     assert.equal(entries().length, 1);
     const at = utcStamp(T0);
-    assert.equal(entries()[0], `${utcStamp(h.clock.now)} | sam_manager (@sam_manager, ${MANAGER_ID}) | ${h.panel.airlineName} | posted ${utcStamp(T0 - HOUR)} | @pat_pilot (${PILOT_ID}) took their name off it. Complete by ${at} (${at}). (${n})`);
+    assert.equal(entries()[0], `${utcStamp(h.clock.now)} | sam_manager (@sam_manager, ${MANAGER_ID}) | ${h.panel.airlineName} | posted ${utcStamp(T0 - HOUR)} | @pat_pilot (${PILOT_ID}) is on today's pay list. Complete by ${at} (${at}). (${n})`);
     assert.match(readFileSync(file, 'utf8'), /^# Who pressed Acknowledge/);
   });
 
   it('can be acknowledged by an admin', async () => {
     entry();
-    await tellCover();
+    await tellPay();
     assert.equal((await press({ roles: [], admin: true })).deletes, 1);
     assert.equal(entries().length, 1);
   });
@@ -232,16 +233,16 @@ describe('a notice that asks a manager to do something', () => {
   it('cannot be acknowledged by someone whose role is not ticked for it', async () => {
     entry();
     h.store.saveRoleAccess({ guildId: GUILD, roleId: OTHER_ROLE, channelId: MANAGERS, panelIds: [h.panel.id], tasks: ['refresh'], now: T0 });
-    await tellCover();
+    await tellPay();
     const calls = await press({ roles: [OTHER_ROLE] });
     assert.equal(calls.deletes, 0);
-    assert.match(String(calls.replies[0]!.content), /Acknowledge a flight a pilot gave up/);
+    assert.match(String(calls.replies[0]!.content), /Pay pilots/);
     assert.deepEqual(entries(), []);
   });
 
   it('is written down once when two people press at the same moment', async () => {
     entry();
-    await tellCover();
+    await tellPay();
     const message = { id: posted().id, content: String(posted().payload.content) };
     await Promise.all([press({ message }), press({ message, admin: true, id: OWNER_ID })]);
     assert.equal(entries().length, 1);
@@ -249,7 +250,7 @@ describe('a notice that asks a manager to do something', () => {
 
   it('stays, and says so, when the log cannot be written, and can be pressed again', async () => {
     entry();
-    await tellCover();
+    await tellPay();
     mkdirSync(file, { recursive: true }); // a folder where the file should be: nothing can be written
     const failed = await press();
     assert.equal(failed.deletes, 0);
@@ -261,10 +262,10 @@ describe('a notice that asks a manager to do something', () => {
 
   it('can be pressed again when Discord would not delete it, and one already gone is no error', async () => {
     entry();
-    await tellCover();
+    await tellPay();
     await assert.rejects(press({ deleteReply: async () => Promise.reject(new Error('Discord is not answering')) }));
     assert.equal((await press()).deletes, 1);
-    await tellCover();
+    await tellPay();
     await assert.doesNotReject(press({ deleteReply: async () => Promise.reject(Object.assign(new Error('Unknown Message'), { code: 10008 })) }));
   });
 });
