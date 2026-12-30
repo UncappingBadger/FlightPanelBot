@@ -7,12 +7,15 @@ import type {
   StringSelectMenuInteraction,
 } from 'discord.js';
 import type { AeroDaqClient } from '../aerodaq/client.js';
+import type { AeroconomyClient } from '../aeroconomy/client.js';
 import type { Config } from '../config.js';
 import type { Panel, Store } from '../db/store.js';
 import type { FsHubApi } from '../fshub/client.js';
 import type { MetarClient } from '../metar/client.js';
+import type { AirframeMonitor } from '../services/airframeMonitor.js';
 import type { AutoCompleter } from '../services/autoComplete.js';
 import type { BankingService } from '../services/banking.js';
+import type { LiveTracker } from '../services/liveTracker.js';
 import type { FlightMonitors } from '../services/flightMonitor.js';
 import type { AeroNumbers } from '../services/aeroNumbers.js';
 import type { AirlineProfits } from '../services/airlineProfits.js';
@@ -90,6 +93,12 @@ export interface BotContext {
   managerCheck?: (panel: Panel) => Promise<ManagerCheck>;
   /** Watches for signs that the bot is also running somewhere else; absent in tests that do not use it. */
   secondCopy?: SecondCopyWatch;
+  /** FsHub's live feed, for the radar-contact question the "Preflight Checklist" button answers too (services/preflightCheck.ts); absent or null in tests that do not use it. */
+  live?: Pick<LiveTracker, 'statusOf'> | null;
+  /** Aeroconomy's public API, for the "is an aircraft locked to me" question (services/preflightCheck.ts). Unauthenticated, so this is always set when the bot runs, but tests that do not use it may leave it out. */
+  aero?: Pick<AeroconomyClient, 'pilotAircraftOwner'> | null;
+  /** 1.0's airframe/manifest safety net, for the "is the manifest correct" question (services/preflightCheck.ts); absent or null in tests that do not use it. */
+  airframe?: Pick<AirframeMonitor, 'statusFor'> | null;
   /** The one moment each hour at which all the hourly checks happen; absent in tests that do not use it. */
   slot?: HourlySlot;
   /** Keeps each role's task menu posted in its channel; absent in tests that do not use it. */

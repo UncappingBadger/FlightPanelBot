@@ -203,7 +203,7 @@ export function commandsMessages(standings: ServerStanding[], slash: SlashComman
   const everyone = slash.filter((c) => !c.adminOnly);
   groups.push([
     '**In a server**',
-    'The buttons under an airline\'s panel: **Reserve**, **Backup pilot**, **Search**, **My flights**, **Complete**, **List view** and **My details**.',
+    'The buttons under an airline\'s panel: **Reserve**, **Backup pilot**, **Search**, **My flights**, **Complete**, **List view**, **My details** and **Preflight Checklist**.',
     ...everyone.map((c) => slashLine(`/${c.name}`, c.description)),
   ]);
 

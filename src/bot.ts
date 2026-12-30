@@ -317,11 +317,16 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   const banking = new BankingService({ store, client: new AeroconomyBankingClient({ logger: log, userAgent: `FlightPanelBot/${process.env.FPB_VERSION ?? 'dev'}` }), box, send: sendDm, logger: log });
   let twitch: TwitchBridge | null = null;
   panels.etas = etas;
-  const departures = new DepartureWarnings(store, jobs, new FlightTimes(store, airports), async (discordId, content) => (await notifier?.dm(discordId, content)) === true, { logger: log, live });
-  // 1.0's flight-plan advisory, still being checked against real flights: see services/flightAdvisor.ts.
-  const advisor = new FlightAdvisor({ store, feed: liveFeed, send: sendDm, simbrief, logger: log });
   // 1.0's airframe/manifest safety net, still being checked against real flights: see services/airframeMonitor.ts.
   const airframe = new AirframeMonitor({ store, feed: liveFeed, aero: aeroPublic, send: sendDm, logger: log });
+  const departures = new DepartureWarnings(store, jobs, new FlightTimes(store, airports), async (discordId, content) => (await notifier?.dm(discordId, content)) === true, {
+    logger: log,
+    live,
+    aero: aeroPublic,
+    airframe,
+  });
+  // 1.0's flight-plan advisory, still being checked against real flights: see services/flightAdvisor.ts.
+  const advisor = new FlightAdvisor({ store, feed: liveFeed, send: sendDm, simbrief, logger: log });
   // A short note once a day to one person, when a host has named them (nothing is sent otherwise).
   let airlineSeen: { at: number; name: string | null } | null = null;
   const airlineOf = async (userId: string): Promise<string | null> => {
@@ -493,7 +498,39 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     ? new AirlineProfits({ store, account: aeroAccount, publicClient: aeroPublic, ...(fshub ? { fshub } : {}), onHeld: (panel, held) => tellDoubts({ store, send: async (discordId, content) => (await notifier?.dm(discordId, content)) === true, managers: managersOf, now: appNow, log }, panel, held), logger: log })
     : null;
 
-  const ctx: BotContext = { ...(sheetRetries ? { sheetRetries } : {}), config, store, jobs, panels, refresher, aerodaq, market, metar, weather, economy, hubs: hubBoards, banking, monitors, writeback, fshub, fshubSync, autoComplete, dailyNote, etas, numbers: aeroNumbers, slot, profits, payroll, managerCheck: async (panel) => (await notifier?.managerCheck(panel.guildId, managerRoles(store, panel))) ?? { ids: [], found: 0, readable: true }, log, now: appNow, fetchFn: fetch };
+  const ctx: BotContext = {
+    ...(sheetRetries ? { sheetRetries } : {}),
+    config,
+    store,
+    jobs,
+    panels,
+    refresher,
+    aerodaq,
+    market,
+    metar,
+    weather,
+    economy,
+    hubs: hubBoards,
+    banking,
+    monitors,
+    writeback,
+    fshub,
+    fshubSync,
+    autoComplete,
+    dailyNote,
+    etas,
+    numbers: aeroNumbers,
+    slot,
+    profits,
+    payroll,
+    live,
+    aero: aeroPublic,
+    airframe,
+    managerCheck: async (panel) => (await notifier?.managerCheck(panel.guildId, managerRoles(store, panel))) ?? { ids: [], found: 0, readable: true },
+    log,
+    now: appNow,
+    fetchFn: fetch,
+  };
 
   // Slash commands, buttons and the DM conversation need no privileged intents.
   const client = new Client({

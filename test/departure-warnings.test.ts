@@ -920,11 +920,20 @@ describe('warning a pilot before the latest take-off', () => {
     }
     let live: FakeLive;
 
-    const withLive = (): void => {
+    class FakeAero {
+      owners = new Map<number, { airlineId: number; businessId: number } | null>();
+      async pilotAircraftOwner(fshubId: number): Promise<{ airlineId: number; businessId: number } | null> {
+        return this.owners.get(fshubId) ?? null;
+      }
+    }
+    type Manifest = { kind: 'not_detected' | 'no_manifest' | 'not_assigned' } | { kind: 'wrong_aircraft'; manifestSerial: number } | 'ok';
+    const withLive = (extra: { aero?: FakeAero; airframe?: { statusFor(jobId: number): Manifest | null } } = {}): void => {
       live = new FakeLive();
       svc = new DepartureWarnings(h.store, h.jobs, { forLeg: async (_panel, dep, arr) => durations.get(`${dep}-${arr}`) ?? null }, async (id, content) => (sent.push({ to: id, content }), deliverable), {
         now: () => h.clock.now,
         live,
+        aero: extra.aero,
+        airframe: extra.airframe,
       });
     };
 
@@ -952,6 +961,48 @@ describe('warning a pilot before the latest take-off', () => {
       assert.equal(await run(), 2, 'the take-off warning and the radar-contact message, both to Alice');
       const radar = to(USER_A).find((s) => s.content.includes('📡'))!.content;
       assert.match(radar, /FsHub has radar contact with your aircraft/);
+    });
+
+    it('adds whether an aircraft is locked to the pilot and the leg\'s manifest is correct, from the same check the preflight checklist uses', async () => {
+      h.store.setPilotId(USER_A.discordId, 55, h.clock.now);
+      const aero = new FakeAero();
+      aero.owners.set(55, { airlineId: 9001, businessId: 1 });
+      const airframe = { statusFor: (jobId: number): Manifest | null => (jobId === view('a').job.id ? 'ok' : null) };
+      withLive({ aero, airframe });
+      h.store.updatePanel(pid(), { fshubAirlineId: 9001 });
+      taken();
+      live.statuses.set(USER_A.discordId, 'ground');
+      h.clock.now = at(4.5);
+      await run();
+      const radar = to(USER_A).find((s) => s.content.includes('📡'))!.content;
+      assert.match(radar, /An aircraft is locked to you on Aeroconomy/);
+      assert.match(radar, /Aeroconomy's manifest for this leg is correctly assigned/);
+    });
+
+    it('says when the locked aircraft is with a different airline, or when the manifest has a problem', async () => {
+      h.store.setPilotId(USER_A.discordId, 55, h.clock.now);
+      const aero = new FakeAero();
+      aero.owners.set(55, { airlineId: 1234, businessId: 1 });
+      const airframe = { statusFor: (jobId: number): Manifest | null => (jobId === view('a').job.id ? { kind: 'no_manifest' as const } : null) };
+      withLive({ aero, airframe });
+      h.store.updatePanel(pid(), { fshubAirlineId: 9001 });
+      taken();
+      live.statuses.set(USER_A.discordId, 'ground');
+      h.clock.now = at(4.5);
+      await run();
+      const radar = to(USER_A).find((s) => s.content.includes('📡'))!.content;
+      assert.match(radar, /different airline/);
+      assert.match(radar, /Aeroconomy has no manifest for this leg right now/);
+    });
+
+    it('leaves the extra lines out entirely when no Aeroconomy client or airframe monitor is wired up', async () => {
+      withLive();
+      taken();
+      live.statuses.set(USER_A.discordId, 'ground');
+      h.clock.now = at(4.5);
+      await run();
+      const radar = to(USER_A).find((s) => s.content.includes('📡'))!.content;
+      assert.doesNotMatch(radar, /locked to you|Aeroconomy's manifest/);
     });
 
     it('warns the pilot when FsHub shows them offline, or nothing at all', async () => {

@@ -82,6 +82,17 @@ export interface AirframeMonitorDeps {
   now?: () => number;
 }
 
+/** The problem itself, in words, with no heading: shared by `warningText` and the preflight checklist (preflightCheck.ts). */
+export function airframeProblemText(problem: AirframeProblem): string {
+  return problem.kind === 'not_detected'
+    ? "FsHub does not see you in one of the airline's own Aeroconomy aircraft right now. If you're in the right one, give it a minute to catch up; if not, this flight will not count towards the airline's economy as it stands."
+    : problem.kind === 'no_manifest'
+      ? "Aeroconomy has no manifest for this leg right now, so flying it will not count towards the airline's economy."
+      : problem.kind === 'not_assigned'
+        ? "Aeroconomy's manifest for this leg has not been assigned to an aircraft yet, so flying it will not count towards the airline's economy as it stands."
+        : `Aeroconomy's manifest for this leg is assigned to a different aircraft (serial ${problem.manifestSerial}), not the one FsHub sees you in, so flying it will not count towards the airline's economy as it stands.`;
+}
+
 /** What the bot says, DMed to whoever holds the leg. */
 export function warningText(panel: Pick<Panel, 'airlineName'>, code: string, callsign: string, dep: string, arr: string, problem: AirframeProblem): string {
   const airline = plainText(truncate(panel.airlineName, 60));
@@ -89,14 +100,7 @@ export function warningText(panel: Pick<Panel, 'airlineName'>, code: string, cal
   const flownAs = callsign !== code ? ` (flying as ${callsign})` : '';
   const head = `✈️ **${airline}**: **${code}** (${route})${flownAs} - `;
   const lines = [
-    head +
-      (problem.kind === 'not_detected'
-        ? "FsHub does not see you in one of the airline's own Aeroconomy aircraft right now. If you're in the right one, give it a minute to catch up; if not, this flight will not count towards the airline's economy as it stands."
-        : problem.kind === 'no_manifest'
-          ? "Aeroconomy has no manifest for this leg right now, so flying it will not count towards the airline's economy."
-          : problem.kind === 'not_assigned'
-            ? "Aeroconomy's manifest for this leg has not been assigned to an aircraft yet, so flying it will not count towards the airline's economy as it stands."
-            : `Aeroconomy's manifest for this leg is assigned to a different aircraft (serial ${problem.manifestSerial}), not the one FsHub sees you in, so flying it will not count towards the airline's economy as it stands.`),
+    head + airframeProblemText(problem),
     "This comes from FsHub's live feed and Aeroconomy's own manifest for the leg, not a measurement of anything in your sim - if it looks wrong, give it a minute, since either can lag a little right after a change.",
     'This is a mandatory safety check and cannot be switched off.',
   ];
@@ -112,7 +116,7 @@ export class AirframeMonitor {
   private readonly log: Logger;
   private readonly now: () => number;
   private lastPollAt: number | null = null;
-  private current = new Map<number, AirframeProblem>();
+  private current = new Map<number, AirframeProblem | 'ok'>();
   private readonly cache = new Map<number, Cached>();
   private readonly cacheRefreshedAt = new Map<number, number>();
   private readonly refreshing = new Map<number, Promise<void>>();
@@ -128,6 +132,16 @@ export class AirframeMonitor {
 
   /** This flight's problem right now, or null when none is live (not followed, or nothing wrong). */
   forJob(jobId: number): AirframeProblem | null {
+    const status = this.current.get(jobId);
+    return status && status !== 'ok' ? status : null;
+  }
+
+  /**
+   * This flight's full aircraft/manifest status, for the preflight checklist and the radar-contact message: the problem, `'ok'` once a
+   * poll has found the aircraft and manifest both correct, or null before anything is known at all (not followed, or this airline's
+   * manifest cache has not completed its first read yet - see `checkPanel`, which is also the only place that writes `'ok'`).
+   */
+  statusFor(jobId: number): AirframeProblem | 'ok' | null {
     return this.current.get(jobId) ?? null;
   }
 
@@ -150,7 +164,7 @@ export class AirframeMonitor {
       else byAirline.set(abbr, { abbr, airlineId: panel.fshubAirlineId, panels: [panel] });
     }
 
-    const next = new Map<number, AirframeProblem>();
+    const next = new Map<number, AirframeProblem | 'ok'>();
     const entries = [...byAirline.values()];
     const results = await Promise.allSettled(entries.map((e) => this.d.feed.airlineFlights(e.abbr)));
     for (const [i, entry] of entries.entries()) {
@@ -168,7 +182,7 @@ export class AirframeMonitor {
     return next.size;
   }
 
-  private async checkPanel(panel: Panel, airlineId: number, own: AirlineFlight[], now: number, next: Map<number, AirframeProblem>): Promise<void> {
+  private async checkPanel(panel: Panel, airlineId: number, own: AirlineFlight[], now: number, next: Map<number, AirframeProblem | 'ok'>): Promise<void> {
     const views = this.d.store.listOpenJobViews(panel.id);
     for (const flight of own) {
       const m = matchFlight(flight, views, now);
@@ -193,6 +207,7 @@ export class AirframeMonitor {
       const problem = airframeProblem(flight, manifest);
       if (!problem) {
         this.d.store.clearAirframeWarned(jobId);
+        next.set(jobId, 'ok');
         continue;
       }
       next.set(jobId, problem);

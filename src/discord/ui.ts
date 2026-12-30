@@ -697,6 +697,7 @@ export function panelRows(panelId: number): Array<ActionRowBuilder<MessageAction
     new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
       new ButtonBuilder().setCustomId(`panel:list:${panelId}`).setLabel('List view').setEmoji('📃').setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId(`panel:details:${panelId}`).setLabel('My details').setEmoji('🪪').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId(`panel:preflight:${panelId}`).setLabel('Preflight Checklist').setEmoji('🛫').setStyle(ButtonStyle.Secondary),
     ),
   ];
 }

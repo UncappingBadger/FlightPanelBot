@@ -1,12 +1,15 @@
+import type { AeroconomyClient } from '../aeroconomy/client.js';
 import type { JobView, Panel, Store } from '../db/store.js';
 import { durationText, mention, plainText, routeText, truncate, ts } from '../util/format.js';
 import { silentLogger, type Logger } from '../util/log.js';
+import type { AirframeMonitor } from './airframeMonitor.js';
 import { confirmationsFor } from './flightMatch.js';
 import type { FlightTime, FlightTimes } from './flightTime.js';
 import type { JobService } from './jobs.js';
 import type { LiveStatus, LiveTracker } from './liveTracker.js';
 import { NOTICE_HINT } from './notices.js';
 import { legHolderId } from './pilotNames.js';
+import { lockedLine, manifestLine, preflightStatus, type PreflightStatus } from './preflightCheck.js';
 import { appNow, since } from '../util/clock.js';
 
 /** How many minutes before the latest take-off a pilot is warned, when the server has not chosen. */
@@ -74,17 +77,27 @@ export class DepartureWarnings {
   private readonly radarFailedAt = new Map<string, number>();
   private lastPrune = 0;
   private readonly live: Pick<LiveTracker, 'statusOf'> | null;
+  private readonly aero: Pick<AeroconomyClient, 'pilotAircraftOwner'> | null;
+  private readonly airframe: Pick<AirframeMonitor, 'statusFor'> | null;
 
   constructor(
     private readonly store: Store,
     private readonly jobs: JobService,
     private readonly times: Pick<FlightTimes, 'forLeg'>,
     private readonly send: SendDm,
-    opts: { now?: () => number; logger?: Logger; live?: Pick<LiveTracker, 'statusOf'> } = {},
+    opts: {
+      now?: () => number;
+      logger?: Logger;
+      live?: Pick<LiveTracker, 'statusOf'>;
+      aero?: Pick<AeroconomyClient, 'pilotAircraftOwner'>;
+      airframe?: Pick<AirframeMonitor, 'statusFor'>;
+    } = {},
   ) {
     this.now = opts.now ?? appNow;
     this.log = opts.logger ?? silentLogger;
     this.live = opts.live ?? null;
+    this.aero = opts.aero ?? null;
+    this.airframe = opts.airframe ?? null;
   }
 
   /**
@@ -220,7 +233,8 @@ export class DepartureWarnings {
 
             const status = this.live!.statusOf(target.discordId);
             const confirmed = status !== null && status.state !== 'offline';
-            const content = confirmed ? radarContactConfirmed(panel, plan) : radarContactMissing(panel, plan);
+            const extra = await preflightStatus({ live: this.live, aero: this.aero, airframe: this.airframe }, panel, job.id, target.discordId, this.store.getPilotId(target.discordId));
+            const content = confirmed ? radarContactConfirmed(panel, plan, extra) : radarContactMissing(panel, plan, extra);
             let ok = false;
             try {
               ok = await this.send(target.discordId, content);
@@ -300,20 +314,29 @@ function radarHeadline(panel: Panel, plan: DeparturePlan): string {
   return `📡 **${airline}**: **${plan.view.job.code}** (${route})`;
 }
 
+/** The extra lines on whether an aircraft is locked to the pilot and the leg's manifest is correct, when there is anything to say. */
+function extraLines(extra?: Pick<PreflightStatus, 'locked' | 'manifest'>): string[] {
+  if (!extra) return [];
+  return [lockedLine(extra.locked), manifestLine(extra.manifest)].filter((l): l is string => l !== null);
+}
+
 /** What the pilot is told once FsHub is confirmed to have radar contact with their aircraft. Mandatory: no `NOTICE_HINT`, since
- *  there is nothing to switch off. */
-export function radarContactConfirmed(panel: Panel, plan: DeparturePlan): string {
+ *  there is nothing to switch off. `extra` adds whether an aircraft is locked to them and their manifest is correct, from the
+ *  same check the "Preflight Checklist" button runs on demand (preflightCheck.ts) - left out, those two lines are left out too. */
+export function radarContactConfirmed(panel: Panel, plan: DeparturePlan, extra?: Pick<PreflightStatus, 'locked' | 'manifest'>): string {
   return [
     `${radarHeadline(panel, plan)}: FsHub has radar contact with your aircraft, so this flight is being followed.`,
+    ...extraLines(extra),
     'This is a mandatory safety check and cannot be switched off.',
   ].join('\n');
 }
 
 /** What the pilot is told when FsHub cannot be confirmed to have radar contact with their aircraft. Mandatory: no `NOTICE_HINT`. */
-export function radarContactMissing(panel: Panel, plan: DeparturePlan): string {
+export function radarContactMissing(panel: Panel, plan: DeparturePlan, extra?: Pick<PreflightStatus, 'locked' | 'manifest'>): string {
   return [
     `${radarHeadline(panel, plan)}: FsHub does not have radar contact with your aircraft, so this flight will not track on Aeroconomy until it does.`,
     'Check the FsHub Lite Client is running and connected - your FsHub dashboard shows **Radar contact** once it has caught up with you.',
+    ...extraLines(extra),
     'This is a mandatory safety check and cannot be switched off.',
   ].join('\n');
 }

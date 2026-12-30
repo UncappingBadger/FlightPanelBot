@@ -22,7 +22,8 @@ import { andList, beyondDaysManyText, beyondDaysText, JobError, MAX_IDS_AT_ONCE,
 import { switchRemarks } from '../services/hardLanding.js';
 import { looksLikeMetar } from '../services/metar.js';
 import { parsePilotId } from '../services/pilotId.js';
-import { sheetNameOf, sheetNamesFor, usableSheetName } from '../services/pilotNames.js';
+import { legHolderId, sheetNameOf, sheetNamesFor, usableSheetName } from '../services/pilotNames.js';
+import { lockedLine, manifestLine, preflightStatus, radarLine } from '../services/preflightCheck.js';
 import { aliasNote, expandAircraftTypes } from '../services/aircraftAliases.js';
 import { availableFor } from '../services/availability.js';
 import { dayCode } from '../services/flightIds.js';
@@ -565,6 +566,33 @@ async function showMine(ctx: BotContext, interaction: ButtonInteraction, panelId
     return;
   }
   await interaction.editReply({ content: `${mine.content}${pilotIdNote(ctx, interaction.user.id)}`, components: mine.components, allowedMentions: noPings });
+}
+
+/**
+ * The Preflight Checklist button: a pilot can check, on demand, whether FsHub radar contact, an Aeroconomy lock and the leg's
+ * own manifest are all confirmed for every leg they are flying on this panel - the same three checks the mandatory
+ * radar-contact message makes automatically near departure (services/preflightCheck.ts), so nobody has to take off wondering
+ * whether that system is even working. "Flying" here is `legHolderId`: a real Discord reservation, or a sheet name the bot can
+ * tie to one Discord account - the same resolution the mandatory DMs themselves use.
+ */
+async function startPreflightCheck(ctx: BotContext, interaction: ButtonInteraction, panelId: number): Promise<void> {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const panel = panelFor(ctx, interaction, panelId);
+  const discordId = interaction.user.id;
+  const mine = ctx.store.listOpenJobViews(panel.id).flatMap((view) => view.legs.filter((leg) => legHolderId(ctx.store, leg) === discordId).map((leg) => ({ view, leg })));
+  if (mine.length === 0) {
+    await interaction.editReply({ content: "You aren't flying anything on this panel right now, so there's nothing to check. Press **Reserve** to pick a flight." });
+    return;
+  }
+  const fshubId = ctx.store.getPilotId(discordId);
+  const deps = { live: ctx.live ?? null, aero: ctx.aero ?? null, airframe: ctx.airframe ?? null };
+  const blocks: string[] = [];
+  for (const { view, leg } of mine) {
+    const status = await preflightStatus(deps, panel, view.job.id, discordId, fshubId);
+    const head = `🛫 **${plainText(truncate(panel.airlineName, 60))}**: **${view.job.code}** (${routeText([{ dep: leg.dep, arr: leg.arr }])})`;
+    blocks.push([head, radarLine(status), lockedLine(status.locked), manifestLine(status.manifest)].filter((l): l is string => l !== null).join('\n'));
+  }
+  await interaction.editReply({ content: blocks.join('\n\n'), allowedMentions: noPings });
 }
 
 /** At most this many panels' lists are sent in answer to one `flights` DM. */
@@ -2128,6 +2156,7 @@ export const panelHandler: ComponentHandler = {
       return interaction.showModal(pilotFormModal(ctx, panel, interaction, 'me')).then(() => undefined);
     }
     if (action === 'mine' && interaction.isButton()) return showMine(ctx, interaction, panelId);
+    if (action === 'preflight' && interaction.isButton()) return startPreflightCheck(ctx, interaction, panelId);
     if (action === 'list' && interaction.isButton()) return startList(ctx, interaction, panelId);
     if (action === 'unlist' && interaction.isButton()) return stopList(ctx, interaction, panelId);
     if (action === 'search' && interaction.isButton()) return startSearch(ctx, interaction, panelId);
