@@ -175,12 +175,19 @@ class FakeAero {
   contracts: AeroContract[] = [];
   manifestsByContract = new Map<number, AeroFlight[]>();
   manifestCalls: number[] = [];
+  /** `null` (no lock), an owner, or a function to throw/compute one - the same shapes the real client's own callers handle. */
+  lock: { airlineId: number; businessId: number } | null | (() => { airlineId: number; businessId: number } | null) = null;
+  lockCalls: number[] = [];
   async airlineContracts(_airlineId: number) {
     return this.contracts;
   }
   async manifests(contractId: number) {
     this.manifestCalls.push(contractId);
     return this.manifestsByContract.get(contractId) ?? [];
+  }
+  async pilotAircraftOwner(pilotId: number) {
+    this.lockCalls.push(pilotId);
+    return typeof this.lock === 'function' ? this.lock() : this.lock;
   }
 }
 
@@ -374,6 +381,80 @@ describe('AirframeMonitor: following the panels that follow flights live', () =>
     assert.equal(mon.statusFor(idOf('a')), 'detecting');
     await minute(5);
     assert.equal(mon.statusFor(idOf('a')), 'detecting', 'still well within the grace period');
+  });
+
+  it("confirms a not_detected miss straight away when Aeroconomy's own lock already has the pilot in one of this airline's aircraft, without waiting for the grace period", async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest()]);
+    aero.lock = { airlineId: AIRLINE, businessId: 1 };
+    feed.flights = [flight({ aeroconomyDetected: false, aeroconomySerial: null })];
+    await mon.run();
+    await mon.idle();
+    await minute(1);
+    assert.equal(mon.statusFor(idOf('a')), 'ok', "the lock stands in for the feed's own miss, so the rest of the check runs as usual");
+    assert.deepEqual(aero.lockCalls, [flight().pilotId]);
+  });
+
+  it('does not claim a confirmed lock also clears no_manifest: it only stands in for the feed\'s own miss, never for a missing manifest', async () => {
+    aero.contracts = [];
+    aero.lock = { airlineId: AIRLINE, businessId: 1 };
+    feed.flights = [flight({ aeroconomyDetected: false, aeroconomySerial: null })];
+    await mon.run();
+    await mon.idle();
+    await minute(1);
+    assert.deepEqual(mon.forJob(idOf('a')), { kind: 'no_manifest' });
+  });
+
+  it('does not claim a confirmed lock also clears not_assigned, since the lock says nothing about which aircraft', async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest({ aircraftSerial: undefined })]);
+    aero.lock = { airlineId: AIRLINE, businessId: 1 };
+    feed.flights = [flight({ aeroconomyDetected: false, aeroconomySerial: null })];
+    await mon.run();
+    await mon.idle();
+    await minute(1);
+    assert.deepEqual(mon.forJob(idOf('a')), { kind: 'not_assigned' }, 'this still needs the feed to say which aircraft it is');
+  });
+
+  it("does not let a lock with a DIFFERENT airline, or no lock at all, short-circuit a not_detected miss", async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest()]);
+    aero.lock = { airlineId: AIRLINE + 1, businessId: 1 };
+    feed.flights = [flight({ aeroconomyDetected: false, aeroconomySerial: null })];
+    await mon.run();
+    await mon.idle();
+    await minute(1);
+    assert.equal(mon.statusFor(idOf('a')), 'detecting', "someone else's lock is not this airline's lock");
+    aero.lock = null;
+    await minute();
+    assert.equal(mon.statusFor(idOf('a')), 'detecting', 'no lock at all is the same as not confirmed');
+  });
+
+  it('falls back to the grace period as before when the lock check itself fails, rather than erroring the whole poll out', async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest()]);
+    aero.lock = () => {
+      throw new Error('Aeroconomy is down');
+    };
+    feed.flights = [flight({ aeroconomyDetected: false, aeroconomySerial: null })];
+    await mon.run();
+    await mon.idle();
+    await minute(1);
+    assert.equal(mon.statusFor(idOf('a')), 'detecting', 'the grace period still applies');
+    await minute(DETECTION_GRACE_MS / MIN);
+    assert.deepEqual(mon.forJob(idOf('a')), { kind: 'not_detected' }, 'and the hard warning still fires once it passes');
+  });
+
+  it('does not try the lock check at all for a flight with no FsHub pilot ID to ask about', async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest()]);
+    aero.lock = { airlineId: AIRLINE, businessId: 1 };
+    feed.flights = [flight({ aeroconomyDetected: false, aeroconomySerial: null, pilotId: null })];
+    await mon.run();
+    await mon.idle();
+    await minute(1);
+    assert.equal(mon.statusFor(idOf('a')), 'detecting', 'nothing to ask Aeroconomy with, so the grace period alone applies');
+    assert.deepEqual(aero.lockCalls, []);
   });
 
   it('flags the wrong aircraft once the map shows the manifest assigned elsewhere', async () => {

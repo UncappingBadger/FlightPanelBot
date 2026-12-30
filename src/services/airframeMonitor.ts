@@ -48,7 +48,8 @@ const RETRY_AFTER_FAILURE_MS = 10 * MINUTE;
 /** The phase FsHub reports the moment a flight starts rolling for departure (liveFeed.ts's GROUND_PHASES): the trigger to bring a flight's own manifest data forward. */
 const TAXI_OUT_PHASE = 'taxiing_to_runway';
 
-/** How long a flight may read as `not_detected` before the mandatory warning actually fires. Confirmed against production logs
+/** How long a flight may read as `not_detected` before the mandatory warning actually fires, when nothing else has already
+ *  cleared it sooner (see `checkFlight`'s own call to `aero.pilotAircraftOwner`). Confirmed against production logs
  *  (2026-12-30, WolfAir Aviation) that FsHub's own `aeroconomy.detected` flag can lag well behind radar contact and the lock
  *  itself - anywhere from a few minutes to the better part of an hour - before resolving itself with no change on the pilot's
  *  end at all. So a flight that has only just started taxiing, and whose very first read since then is a miss, is not yet
@@ -119,7 +120,7 @@ interface Cached {
 export interface AirframeMonitorDeps {
   store: Store;
   feed: Pick<LiveFeed, 'airlineFlights'>;
-  aero: Pick<AeroconomyClient, 'airlineContracts' | 'manifests'>;
+  aero: Pick<AeroconomyClient, 'airlineContracts' | 'manifests' | 'pilotAircraftOwner'>;
   /** DMs the pilot holding the leg. Left out, problems are only computed and logged. */
   send?: SendDm;
   logger?: Logger;
@@ -318,7 +319,18 @@ export class AirframeMonitor {
     const manifests = namesOf(flight).flatMap((n) => this.cache.get(airlineId)?.byFlightNo.get(n) ?? []);
     const etaAt = flight.etaMinutes !== null ? now + flight.etaMinutes * MINUTE : null;
     const manifest = manifestForNow(manifests, now, etaAt);
-    const problem = airframeProblem(flight, manifest);
+    let problem = airframeProblem(flight, manifest);
+
+    // FsHub's own live feed can lag well behind Aeroconomy's actual lock (DETECTION_GRACE_MS's own doc) - so a `not_detected`
+    // miss is also checked directly against Aeroconomy's own per-pilot lock (the same public endpoint the "locked" preflight
+    // line already uses), which is not that feed and typically settles faster. Confirms sooner than the grace period alone
+    // would when it can; the grace period and the eventual hard warning both still stand as the fallback when it can't. The
+    // lock says nothing about which aircraft serial the pilot is in, only that it is one of this airline's - so it stands in
+    // for `aeroconomyDetected` alone, not for the serial-matching `wrong_aircraft` check below, which still needs the feed's
+    // own serial and so is left to catch up in its own time.
+    if (problem?.kind === 'not_detected' && flight.pilotId !== null && (await this.isLockedToThisAirline(flight.pilotId, airlineId))) {
+      problem = !manifest ? { kind: 'no_manifest' } : manifest.aircraftSerial === undefined ? { kind: 'not_assigned' } : null;
+    }
 
     if (!problem) {
       this.notDetectedSince.delete(jobId);
@@ -344,6 +356,20 @@ export class AirframeMonitor {
     next.set(jobId, problem);
     this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: ${problem.kind}`);
     if (leg && discordId) await this.tellPilot(panel, view, leg, jobId, discordId, now, flight, problem);
+  }
+
+  /** Whether Aeroconomy's own public per-pilot lock (not the live feed) already has this pilot in an aircraft of this airline's -
+   *  see `checkFlight`'s use of this against a `not_detected` miss. False on anything short of a clear yes: no lock at all, a
+   *  lock with a different airline, or the request itself failing - the existing grace period and warning are the fallback
+   *  either way, so there is nothing to tell apart here between "asked and the answer was no" and "could not ask". */
+  private async isLockedToThisAirline(pilotId: number, airlineId: number): Promise<boolean> {
+    try {
+      const owner = await this.d.aero.pilotAircraftOwner(pilotId);
+      return owner !== null && owner.airlineId === airlineId;
+    } catch (e) {
+      this.log.debug(`[airframeMonitor] Could not check Aeroconomy's own lock for pilot ${pilotId}`, e);
+      return false;
+    }
   }
 
   /** DMs whoever holds this leg, mandatorily: unless they have already been told about this episode, or a recent attempt to reach them already failed. */
