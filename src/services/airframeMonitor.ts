@@ -16,8 +16,16 @@
  * ~5 minutes for planning purposes. This is `cacheWarm()`'s own warm-up window, not `CACHE_REFRESH_MS`'s steady-state cadence: right
  * after a restart, `cacheWarm(airlineId)` reads false for roughly this long, and the Preflight Checklist/radar-contact DM say so
  * (preflightCheck.ts's `'warming_up'`) rather than staying silent. Scales with the airline's own contract count (one request every
- * couple of seconds each), not a fixed constant - a bigger airline's first read takes proportionally longer, a smaller one's less; a
- * future status-page timer for this should say so rather than promise one fixed number for every airline.
+ * couple of seconds each), not a fixed constant - a bigger airline's first read takes proportionally longer, a smaller one's less;
+ * the Status page's warm-up timer says so rather than promising one fixed number for every airline.
+ *
+ * The map itself is also persisted (db/store.ts's `replaceAirframeManifests`/`loadAirframeManifests`), so a restart is not blind for
+ * that whole warm-up window every single time: `ensureCacheFresh` loads back whatever was last read for an airline it has not
+ * touched yet this process, and treats it exactly as if the process had been running since its own `refreshedAt` - which, being
+ * more than `CACHE_REFRESH_MS` old after any real gap, still kicks off a real background reread right away. The loaded data is used
+ * immediately either way; this only ever shortens or removes the blind window, never adds one. There is still no way to ask
+ * Aeroconomy for only what changed - every full reread rereads every contract - this just means a routine restart does not have to
+ * pay for one before it can say anything.
  */
 import type { JobView, Panel, Store } from '../db/store.js';
 import { plainText, routeText, truncate } from '../util/format.js';
@@ -231,6 +239,7 @@ export class AirframeMonitor {
       }
       const own = r.value.filter((f) => isOwnFlightEarly(f, entry.abbr));
       this.log.debug(`[airframeMonitor] ${entry.abbr}: ${own.length} of ${r.value.length} live flight(s) are this airline's own`);
+      this.loadPersistedCacheIfNeeded(entry.airlineId);
       if (!this.cacheRefreshedAt.has(entry.airlineId) && !this.warmupStartedAt.has(entry.airlineId)) this.warmupStartedAt.set(entry.airlineId, now);
       this.ensureCacheFresh(entry.airlineId, now);
       for (const panel of entry.panels) await this.checkPanel(panel, entry.airlineId, own, now, next);
@@ -312,6 +321,24 @@ export class AirframeMonitor {
     this.log.info(`[airframeMonitor] Told ${discordId} about ${view.job.code}: ${problem.kind}`);
   }
 
+  /** The first time this process touches an airline, loads back whatever manifest map was last persisted for it (see the module
+   *  doc), so a routine restart can use known-good data right away instead of starting blind. Does nothing once this process has
+   *  either loaded or itself read something for this airline - never overwrites a fresher in-memory read with an older saved one. */
+  private loadPersistedCacheIfNeeded(airlineId: number): void {
+    if (this.cache.has(airlineId) || this.cacheRefreshedAt.has(airlineId)) return;
+    const persisted = this.d.store.loadAirframeManifests(airlineId);
+    if (!persisted) return;
+    const byFlightNo = new Map<string, AeroFlight[]>();
+    const contractOf = new Map<string, number>();
+    for (const m of persisted.manifests) {
+      byFlightNo.set(m.number, [...(byFlightNo.get(m.number) ?? []), m]);
+      contractOf.set(m.number, m.contractId);
+    }
+    this.cache.set(airlineId, { byFlightNo, contractOf });
+    this.cacheRefreshedAt.set(airlineId, persisted.refreshedAt);
+    this.log.debug(`[airframeMonitor] Loaded the manifest map for airline ${airlineId} from what was last persisted (${persisted.manifests.length} flight(s), as of ${new Date(persisted.refreshedAt).toISOString()})`);
+  }
+
   /** Kicks off a full rebuild of this airline's flight-number -> manifest map when it is due, without waiting for it: the next poll or two reads whatever is cached, stale or not. */
   private ensureCacheFresh(airlineId: number, now: number): void {
     if (this.refreshing.has(airlineId)) return;
@@ -327,14 +354,18 @@ export class AirframeMonitor {
     const contracts = await this.d.aero.airlineContracts(airlineId);
     const byFlightNo = new Map<string, AeroFlight[]>();
     const contractOf = new Map<string, number>();
+    const flat: Array<AeroFlight & { contractId: number }> = [];
     for (const contract of contracts) {
       for (const flight of await this.d.aero.manifests(contract.id)) {
         byFlightNo.set(flight.number, [...(byFlightNo.get(flight.number) ?? []), flight]);
         contractOf.set(flight.number, contract.id);
+        flat.push({ ...flight, contractId: contract.id });
       }
     }
     this.cache.set(airlineId, { byFlightNo, contractOf });
-    this.cacheRefreshedAt.set(airlineId, this.now());
+    const refreshedAt = this.now();
+    this.cacheRefreshedAt.set(airlineId, refreshedAt);
+    this.d.store.replaceAirframeManifests(airlineId, flat, refreshedAt);
     this.log.debug(`[airframeMonitor] Rebuilt the manifest map for airline ${airlineId}: ${contracts.length} contract(s), ${byFlightNo.size} flight number(s)`);
   }
 
@@ -347,6 +378,7 @@ export class AirframeMonitor {
       const cached = this.cache.get(airlineId);
       if (!cached) return;
       for (const [no, ms] of groupByFlightNo(manifests)) cached.byFlightNo.set(no, ms);
+      this.d.store.replaceAirframeManifestsForContract(airlineId, contractId, manifests);
       this.log.debug(`[airframeMonitor] Brought the manifest read for ${flightNo} forward (contract ${contractId}) after it started taxiing out`);
     } catch (e) {
       this.log.debug(`[airframeMonitor] Could not bring the manifest read for ${flightNo} forward`, e);

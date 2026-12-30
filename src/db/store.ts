@@ -4,6 +4,7 @@ import type { Logger } from '../util/log.js';
 import { ALL_TASKS, isTaskId, orderTasks, type TaskId } from '../services/roleTasks.js';
 import { safetyPolicyOf, type SafetyLimits, type SafetyPolicy } from '../services/safetyPay.js';
 import type { AirportEconomy } from '../aeroconomy/airports.js';
+import type { AeroFlight } from '../aeroconomy/client.js';
 import type { FlightHint } from '../services/writeback.js';
 import { installReservationAudit, type AuditRow } from './debugAudit.js';
 
@@ -1964,6 +1965,59 @@ export class Store {
   /** The flight is clear of the problem: anyone told about its last episode can be told again if it recurs. */
   clearAirframeWarned(jobId: number): void {
     this.run('DELETE FROM flight_airframe_warnings WHERE job_id = ?', jobId);
+  }
+
+  /** Replaces this airline's whole persisted manifest map (services/airframeMonitor.ts's cache) in one go, and records when it
+   *  was read - so a restart can load this straight back instead of starting blind while Aeroconomy is reread from scratch. */
+  replaceAirframeManifests(airlineId: number, manifests: readonly (AeroFlight & { contractId: number })[], refreshedAt: number): void {
+    this.tx(() => {
+      this.run('DELETE FROM airframe_manifests WHERE airline_id = ?', airlineId);
+      for (const m of manifests) {
+        this.run(
+          `INSERT INTO airframe_manifests(airline_id, contract_id, flight_number, dep, arr, starts_at, ends_at, status, aircraft_serial, payload_type, payload_units, payment)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+          airlineId, m.contractId, m.number, m.dep, m.arr, m.start, m.end, m.status,
+          m.aircraftSerial ?? null, m.payload?.type ?? null, m.payload?.units ?? null, m.payment ?? null,
+        );
+      }
+      this.run('INSERT INTO airframe_cache_refreshed(airline_id, refreshed_at) VALUES (?,?) ON CONFLICT(airline_id) DO UPDATE SET refreshed_at = excluded.refreshed_at', airlineId, refreshedAt);
+    });
+  }
+
+  /** Replaces just the persisted rows of this one contract - a hot re-read right as a flight starts taxiing (services/airframeMonitor.ts's
+   *  `refreshOneFlightNo`) - leaving the rest of the airline's persisted cache, and its own last-full-refresh timestamp, untouched. */
+  replaceAirframeManifestsForContract(airlineId: number, contractId: number, manifests: readonly AeroFlight[]): void {
+    this.tx(() => {
+      this.run('DELETE FROM airframe_manifests WHERE airline_id = ? AND contract_id = ?', airlineId, contractId);
+      for (const m of manifests) {
+        this.run(
+          `INSERT INTO airframe_manifests(airline_id, contract_id, flight_number, dep, arr, starts_at, ends_at, status, aircraft_serial, payload_type, payload_units, payment)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+          airlineId, contractId, m.number, m.dep, m.arr, m.start, m.end, m.status,
+          m.aircraftSerial ?? null, m.payload?.type ?? null, m.payload?.units ?? null, m.payment ?? null,
+        );
+      }
+    });
+  }
+
+  /** This airline's manifest map as last persisted, and when it was read - null if this install has never read it. For
+   *  `AirframeMonitor` to load back on start-up instead of beginning cold (services/airframeMonitor.ts). */
+  loadAirframeManifests(airlineId: number): { manifests: Array<AeroFlight & { contractId: number }>; refreshedAt: number } | null {
+    const row = this.get('SELECT refreshed_at FROM airframe_cache_refreshed WHERE airline_id = ?', airlineId);
+    if (!row) return null;
+    const manifests = this.all('SELECT * FROM airframe_manifests WHERE airline_id = ?', airlineId).map((r): AeroFlight & { contractId: number } => ({
+      number: s(r.flight_number),
+      dep: s(r.dep),
+      arr: s(r.arr),
+      start: n(r.starts_at),
+      end: n(r.ends_at),
+      status: s(r.status),
+      contractId: n(r.contract_id),
+      ...(r.aircraft_serial !== null ? { aircraftSerial: n(r.aircraft_serial) } : {}),
+      ...(r.payload_type !== null ? { payload: { type: r.payload_type as 'passengers' | 'cargo', units: n(r.payload_units) } } : {}),
+      ...(r.payment !== null ? { payment: n(r.payment) } : {}),
+    }));
+    return { manifests, refreshedAt: n(row.refreshed_at) };
   }
 
   /** The FsHub pilots who flew the airline's flights most recently (each once), newest first. */

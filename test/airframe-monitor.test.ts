@@ -4,6 +4,7 @@ import type { AeroContract, AeroFlight } from '../src/aeroconomy/client.js';
 import { LiveFeedError, type AirlineFlight } from '../src/fshub/liveFeed.js';
 import {
   AirframeMonitor,
+  CACHE_REFRESH_MS,
   airframeProblem,
   isOwnFlightEarly,
   manifestForNow,
@@ -234,6 +235,62 @@ describe('AirframeMonitor: following the panels that follow flights live', () =>
     assert.deepEqual(mon.warmupStatus(), []);
     await minute(16); // past CACHE_REFRESH_MS: a background refresh, not a first-ever read
     assert.deepEqual(mon.warmupStatus(), [], 'a routine refresh is not a warm-up');
+  });
+
+  it('loads back whatever was last persisted for an airline, so a restart starts warm instead of blind', async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest()]);
+    feed.flights = [flight()];
+    await mon.run();
+    await mon.idle(); // the full read finishes and is persisted (db/store.ts's replaceAirframeManifests)
+
+    // A brand new instance, sharing the same store as a restart would, with its own Aeroconomy client never yet asked anything.
+    const freshAero = new FakeAero();
+    const restarted = new AirframeMonitor({ store: h.store, feed, aero: freshAero, now: () => h.clock.now });
+    await restarted.run();
+    assert.equal(restarted.cacheWarm(AIRLINE), true, 'warm immediately, not blind for another ~5 minutes');
+    assert.deepEqual(restarted.warmupStatus(), []);
+    assert.equal(restarted.statusFor(idOf('a')), 'ok');
+    assert.equal(freshAero.manifestCalls.length, 0, "used what was persisted, rather than rereading anything itself yet");
+  });
+
+  it('still rereads for real once the persisted data is overdue, while using it right away in the meantime', async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest()]);
+    feed.flights = [flight()];
+    await mon.run();
+    await mon.idle();
+    h.clock.advance(CACHE_REFRESH_MS + MIN); // as if the bot had been off for a while
+
+    const freshAero = new FakeAero();
+    freshAero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    freshAero.manifestsByContract.set(1, [manifest({ aircraftSerial: 42 })]); // the real world moved on while it was off
+    const restarted = new AirframeMonitor({ store: h.store, feed, aero: freshAero, now: () => h.clock.now });
+    await restarted.run();
+    assert.equal(restarted.cacheWarm(AIRLINE), true, 'the stale data is used right away, not treated as cold');
+    assert.equal(restarted.statusFor(idOf('a')), 'ok', 'checked clean against the stale (but still correct) data meanwhile');
+    await restarted.idle();
+    assert.equal(freshAero.manifestCalls.length, 1, 'a real reread was overdue, and happened in the background');
+  });
+
+  it("persists a taxi-out refresh of one flight number's own contract, without touching another contract's own persisted rows", async () => {
+    aero.contracts = [
+      { id: 1, status: 'active', total: 1 },
+      { id: 2, status: 'active', total: 1 },
+    ];
+    aero.manifestsByContract.set(1, [manifest()]);
+    aero.manifestsByContract.set(2, [manifest({ number: 'TST002', aircraftSerial: 42 })]);
+    feed.flights = [flight()];
+    await mon.run();
+    await mon.idle();
+    aero.manifestsByContract.set(1, [manifest({ aircraftSerial: 777 })]); // changed since the full read, from contract 1 only
+    feed.flights = [flight({ phase: 'taxiing_to_runway' })];
+    await minute(2);
+    await mon.idle();
+
+    const persisted = h.store.loadAirframeManifests(AIRLINE);
+    assert.equal(persisted?.manifests.find((m) => m.number === 'TST001')?.aircraftSerial, 777, "contract 1's own rows caught up");
+    assert.equal(persisted?.manifests.find((m) => m.number === 'TST002')?.aircraftSerial, 42, "contract 2's own rows were left alone");
   });
 
   it('says nothing once the manifest map is read and the aircraft matches the assignment', async () => {

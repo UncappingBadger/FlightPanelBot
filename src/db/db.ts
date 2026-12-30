@@ -997,6 +997,33 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE pilot_ids ADD COLUMN simbrief_id INTEGER;
   `,
+  // v61: the airframe/manifest safety net's own flight-number -> manifest map (services/airframeMonitor.ts), persisted per airline
+  // so a restart can load back what it already knew instead of starting cold - Aeroconomy's API is too slow to reread on every
+  // launch. `airframe_cache_refreshed` is a separate table, not a column alongside the manifests, so an airline with no manifests
+  // at all (a new contract, say) can still record that its cache has been read, rather than reading as never warmed up.
+  `
+  CREATE TABLE airframe_manifests (
+    airline_id      INTEGER NOT NULL,
+    contract_id     INTEGER NOT NULL,
+    flight_number   TEXT NOT NULL,
+    dep             TEXT NOT NULL,
+    arr             TEXT NOT NULL,
+    starts_at       INTEGER NOT NULL,
+    ends_at         INTEGER NOT NULL,
+    status          TEXT NOT NULL,
+    aircraft_serial INTEGER,
+    payload_type    TEXT,
+    payload_units   REAL,
+    payment         REAL,
+    PRIMARY KEY (airline_id, flight_number, starts_at)
+  );
+  CREATE INDEX idx_airframe_manifests_airline ON airframe_manifests(airline_id);
+
+  CREATE TABLE airframe_cache_refreshed (
+    airline_id   INTEGER PRIMARY KEY,
+    refreshed_at INTEGER NOT NULL
+  );
+  `,
 ];
 
 export function openDatabase(path: string): DatabaseSync {
