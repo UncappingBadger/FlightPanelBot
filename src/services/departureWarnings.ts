@@ -6,6 +6,7 @@ import type { FlightTime, FlightTimes } from './flightTime.js';
 import type { JobService } from './jobs.js';
 import type { LiveStatus, LiveTracker } from './liveTracker.js';
 import { NOTICE_HINT } from './notices.js';
+import { legHolderId } from './pilotNames.js';
 import { appNow, since } from '../util/clock.js';
 
 /** How many minutes before the latest take-off a pilot is warned, when the server has not chosen. */
@@ -57,6 +58,10 @@ type Target = { discordId: string; kind: 'pilot' | 'backup'; fromLeg: number; fl
  * per flight, and not at all once the latest take-off has passed. A flight whose time cannot be worked out (an airport with no
  * known position and no flight of that route seen) is not warned about: the bot does not guess.
  *
+ * Who to warn is worked out by `pilotNames.ts`'s `legHolderId`: whoever holds the leg in Discord, or - for a flight nobody has
+ * reserved, only named in the airline's own sheet - whoever that name unambiguously belongs to. A flight only named in the sheet
+ * for someone the bot cannot tie to one Discord account is not warned about either, for the same reason: it does not guess.
+ *
  * At the same moment, on a panel with live tracking on, the pilot about to fly (never the backup, who isn't expected to be connected
  * yet) is also told whether FsHub actually has radar contact with their aircraft - a confirmation it does, or a warning it does not
  * and so the flight will not track on Aeroconomy until it does. This one is mandatory: it has no notice preference to turn off, since
@@ -103,9 +108,10 @@ export class DepartureWarnings {
     if (remaining.length === 0) return [];
     const out = new Map<string, Target>();
     for (const leg of remaining) {
-      if (leg.holder && !out.has(leg.holder.discordId)) out.set(leg.holder.discordId, { discordId: leg.holder.discordId, kind: 'pilot', fromLeg: leg.legNo, flownBy: [] });
+      const discordId = legHolderId(this.store, leg);
+      if (discordId && !out.has(discordId)) out.set(discordId, { discordId, kind: 'pilot', fromLeg: leg.legNo, flownBy: [] });
     }
-    const flyers = [...new Set(remaining.filter((l) => l.holder).map((l) => l.holder!.discordId))];
+    const flyers = [...new Set(remaining.flatMap((l) => { const id = legHolderId(this.store, l); return id ? [id] : []; }))];
     const backup = view.backup;
     if (backup && !out.has(backup.discordId) && flyers.length > 0) {
       out.set(backup.discordId, { discordId: backup.discordId, kind: 'backup', fromLeg: (remaining[0] as { legNo: number }).legNo, flownBy: flyers });

@@ -37,6 +37,20 @@ export function sheetNamesFor(store: Store, user: PilotPerson): string[] {
 }
 
 /**
+ * Who to DM about this leg: whoever actually holds it in Discord, or - when nobody does - whoever the airline's own sheet names
+ * for it, provided that name is unambiguously one Discord account's (`Store.discordIdsForSheetName`: what they told the bot
+ * themselves on My details, or a past reservation's own sheet name). Null, never a guess, when the sheet name matches more than
+ * one account or none at all: mandatory safety DMs (departureWarnings.ts, flightAdvisor.ts, airframeMonitor.ts) are only sent to
+ * someone the bot is sure of, and `liveTracker.ts` follows the same resolution so their live status can be found at all.
+ */
+export function legHolderId(store: Store, leg: Pick<JobView['legs'][number], 'holder' | 'sheetHolder'>): string | null {
+  if (leg.holder) return leg.holder.discordId;
+  if (!leg.sheetHolder) return null;
+  const ids = store.discordIdsForSheetName(leg.sheetHolder);
+  return ids.length === 1 ? (ids[0] as string) : null;
+}
+
+/**
  * Is the flight named, in the airline's sheet, for one of these names, with nobody holding it in Discord? Every leg must be
  * named for one of them and none held: a flight that is half taken, or named for someone else on one leg, is not theirs to
  * take. Returns the names the sheet has on its legs, in leg order, or null if the flight does not qualify.

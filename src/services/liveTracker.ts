@@ -3,6 +3,7 @@ import { isFlying, type AirlineFlight, type LiveFeed, type LivePilot } from '../
 import { silentLogger, type Logger } from '../util/log.js';
 import { trustedFshubId, type AutoCompleteResult, type AutoCompleteScope } from './autoComplete.js';
 import { callsignCode } from './flightEtas.js';
+import { legHolderId } from './pilotNames.js';
 import { appNow, since } from '../util/clock.js';
 
 /** Where a pilot is, as far as FsHub's live feed says. */
@@ -115,7 +116,10 @@ export class LiveTracker {
         if (fshubId === null) return;
         out.set(fshubId, [...(out.get(fshubId) ?? []), { panel, discordId: who }]);
       };
-      for (const view of this.d.store.listAllHeldJobViews(panel.id, now - 2 * 86_400_000)) for (const leg of view.legs) follow(leg.holder?.discordId);
+      for (const view of this.d.store.listAllHeldJobViews(panel.id, now - 2 * 86_400_000)) for (const leg of view.legs) follow(legHolderId(this.d.store, leg) ?? undefined);
+      // A flight nobody has reserved, only named in the airline's own sheet, is not in the above (it joins on an actual reservation) -
+      // followed here instead, when the name can be tied to one Discord account (legHolderId), so its live status can still be found.
+      for (const view of this.d.store.listNamedJobViews(panel.id, now - 2 * 86_400_000)) for (const leg of view.legs) follow(legHolderId(this.d.store, leg) ?? undefined);
       // A backup pilot may fly the flight in place of the pilot who holds it, so they are followed too.
       for (const view of this.d.store.listBackedJobViews(panel.id, now - 2 * 86_400_000)) follow(view.backup?.discordId);
     }

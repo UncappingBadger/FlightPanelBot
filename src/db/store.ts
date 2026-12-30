@@ -2802,6 +2802,23 @@ export class Store {
     ).map((r) => n(r.fshub_id));
   }
 
+  /** The Discord IDs the bot ties to a name written in a sheet: by what a pilot told it themselves (pilot_names, from the account
+   *  name on My details), or by a flight it wrote that name on for them before (a past reservation's own sheet_name). Used to find
+   *  who to DM for a flight nobody has reserved in Discord, only named in the airline's own sheet - see services/pilotNames.ts's
+   *  `legHolderId`, which never guesses when this comes back with more than one name, or none. */
+  discordIdsForSheetName(name: string): string[] {
+    return [
+      ...new Set(
+        this.all(
+          `SELECT discord_id FROM leg_reservations WHERE lower(sheet_name) = lower(?)
+           UNION SELECT discord_id FROM pilot_names WHERE lower(name) = lower(?)`,
+          name.trim(),
+          name.trim(),
+        ).map((r) => s(r.discord_id)),
+      ),
+    ];
+  }
+
   /** The names the bot has for a FsHub pilot: what FsHub calls them, and what they were called on the airline's flights it has read. */
   fshubNamesForId(panelId: number, fshubId: number): string[] {
     const out = new Set<string>();

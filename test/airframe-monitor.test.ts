@@ -340,6 +340,30 @@ describe('AirframeMonitor: telling the pilot', () => {
     assert.match(sent[0]!.content, /no manifest for this leg right now/);
   });
 
+  it('DMs a pilot named in the sheet who never reserved the flight, once the name is unambiguously theirs', async () => {
+    h.jobs.release(idOf('a'), USER_A.discordId, [1]);
+    h.store.setLegSheetHolder(idOf('a'), 1, 'Falcon');
+    h.store.setPilotName(USER_A.discordId, 'Falcon', h.clock.now);
+    aero.contracts = [];
+    feed.flights = [flight()];
+    await mon.run();
+    await mon.idle();
+    await minute(2);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0]!.to, USER_A.discordId);
+  });
+
+  it('does not DM a sheet name the bot cannot tie to one Discord account', async () => {
+    h.jobs.release(idOf('a'), USER_A.discordId, [1]);
+    h.store.setLegSheetHolder(idOf('a'), 1, 'Nobody Knows');
+    aero.contracts = [];
+    feed.flights = [flight()];
+    await mon.run();
+    await mon.idle();
+    await minute(2);
+    assert.equal(sent.length, 0, 'does not guess');
+  });
+
   it('does not DM twice for the same episode, even across many polls', async () => {
     aero.contracts = [];
     feed.flights = [flight()];

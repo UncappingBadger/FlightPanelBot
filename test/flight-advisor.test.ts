@@ -264,6 +264,25 @@ describe('FlightAdvisor: telling the pilot', () => {
     assert.equal(text, adviceText(h.panel, advisor.forJob(idOf('a'))!), 'the DM is exactly adviceText\'s own rendering of the live advisory');
   });
 
+  it('DMs a pilot named in the sheet who never reserved the flight, once the name is unambiguously theirs', async () => {
+    h.jobs.release(idOf('a'), USER_A.discordId, [1]);
+    h.store.setLegSheetHolder(idOf('a'), 1, 'Falcon');
+    h.store.setPilotName(USER_A.discordId, 'Falcon', h.clock.now);
+    feed.flights = [flight({ etaMinutes: 400 })];
+    await advisor.run();
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0]!.to, USER_A.discordId);
+  });
+
+  it('does not DM a sheet name the bot cannot tie to one Discord account', async () => {
+    h.jobs.release(idOf('a'), USER_A.discordId, [1]);
+    h.store.setLegSheetHolder(idOf('a'), 1, 'Nobody Knows');
+    feed.flights = [flight({ etaMinutes: 400 })];
+    await advisor.run();
+    assert.equal(sent.length, 0, 'does not guess');
+    assert.ok(advisor.forJob(idOf('a')), 'the advisory itself is still computed');
+  });
+
   it('does not DM twice for the same episode, even across many polls', async () => {
     feed.flights = [flight({ etaMinutes: 400 })];
     await advisor.run();
@@ -364,6 +383,19 @@ describe('FlightAdvisor: a leg holder\'s own SimBrief plan as a forecast wind so
     await advisor.run();
     const advisory = advisor.forJob(idOf('a')) as Advisory;
     assert.equal(advisory.forecastWindComponentKt, null);
+  });
+
+  it('uses the forecast wind from a plan filed by a pilot named in the sheet who never reserved the leg', async () => {
+    h.jobs.release(idOf('a'), USER_A.discordId, [1]);
+    h.store.setLegSheetHolder(idOf('a'), 1, 'Falcon');
+    h.store.setPilotName(USER_A.discordId, 'Falcon', NOW);
+    h.store.setPilotId(USER_A.discordId, 1, NOW);
+    h.store.setSimbriefId(USER_A.discordId, 54321, NOW);
+    simbrief.ofps.set(54321, egllEgkkOfp());
+    feed.flights = [flight({ etaMinutes: 400, altitudeFt: 35000 })];
+    await advisor.run();
+    const advisory = advisor.forJob(idOf('a')) as Advisory;
+    assert.equal(advisory.forecastWindComponentKt, 20);
   });
 
   it('does nothing when the holder has not given a SimBrief ID', async () => {

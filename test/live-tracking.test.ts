@@ -429,6 +429,26 @@ describe('following pilots live', () => {
       assert.deepEqual(feed.calls, []);
     });
 
+    it('follows a pilot named in the sheet who never reserved the flight, once the name is unambiguously theirs', async () => {
+      h.store.setPilotName(alice.id, 'Falcon', h.clock.now);
+      const named = windowed('named', 'EGLL-EGKK', { aircraft: 'A320' });
+      named.legs[0]!.heldBy = 'Falcon';
+      h.jobs.sync(pid, [named]);
+      await tracker.run();
+      assert.equal(tracker.statusOf(alice.id)!.state, 'offline', 'followed even without a real reservation');
+      feed.fly(1001, { dep: 'EGLL', arr: 'EGKK', phase: 'climbing' });
+      await minute();
+      assert.equal(tracker.statusOf(alice.id)!.state, 'airborne');
+    });
+
+    it('does not follow a sheet name the bot cannot tie to one Discord account', async () => {
+      const named = windowed('named', 'EGLL-EGKK', { aircraft: 'A320' });
+      named.legs[0]!.heldBy = 'Nobody Knows';
+      h.jobs.sync(pid, [named]);
+      await tracker.run();
+      assert.deepEqual(feed.calls, [], 'does not guess, so nobody is followed');
+    });
+
     it('does not follow a pilot whose FsHub ID is not known, or not trusted', async () => {
       const stranger = d.client.user(new FakeUser('555555555555555555', 'stranger'));
       h.jobs.reserve(jobId('t'), [1], { discordId: stranger.id, username: 'stranger' });

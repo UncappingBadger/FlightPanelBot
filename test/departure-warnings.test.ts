@@ -665,13 +665,34 @@ describe('warning a pilot before the latest take-off', () => {
       assert.doesNotMatch(backup, /My flights/);
     });
 
-    it('is nobody for a flight nobody holds, and for one the airline\'s sheet names a pilot for', async () => {
+    it('is nobody for a flight nobody holds, and for one the airline\'s sheet names a pilot the bot cannot tie to one Discord account', async () => {
       h.jobs.sync(pid(), [sj('open', 'EGLL-EGKK', { availableFrom: at(-2), deadline: at(7) })]);
       const named = sj('named', 'EGLL-EGKK', { availableFrom: at(-2), deadline: at(7) });
       named.legs[0]!.heldBy = 'Taylor';
       h.jobs.sync(pid(), [sj('open', 'EGLL-EGKK', { availableFrom: at(-2), deadline: at(7) }), named]);
       h.clock.now = at(4.5);
-      assert.equal(await run(), 0);
+      assert.equal(await run(), 0, '"Taylor" is nobody the bot has on record, so it does not guess');
+    });
+
+    it('is the pilot named in the sheet for a flight nobody has reserved, once the name is unambiguously theirs', async () => {
+      h.store.setPilotName(USER_A.discordId, 'Falcon', h.clock.now);
+      const named = sj('named', 'EGLL-EGKK', { availableFrom: at(-2), deadline: at(7) });
+      named.legs[0]!.heldBy = 'Falcon';
+      h.jobs.sync(pid(), [named]);
+      h.clock.now = at(4.5);
+      assert.equal(await run(), 1, 'nobody has reserved it, but the sheet names Alice and only Alice has that name on record');
+      assert.equal(sent[0]!.to, USER_A.discordId);
+      assert.match(sent[0]!.content, /you need to take off by/);
+    });
+
+    it('is nobody, still, when the name in the sheet is on record for more than one Discord account', async () => {
+      h.store.setPilotName(USER_A.discordId, 'Falcon', h.clock.now);
+      h.store.setPilotName(USER_C.discordId, 'Falcon', h.clock.now);
+      const named = sj('named', 'EGLL-EGKK', { availableFrom: at(-2), deadline: at(7) });
+      named.legs[0]!.heldBy = 'Falcon';
+      h.jobs.sync(pid(), [named]);
+      h.clock.now = at(4.5);
+      assert.equal(await run(), 0, 'two different people have called themselves Falcon, so it does not guess which one this is');
     });
 
     it('is the pilot, not the backup, when a pilot is also the backup of nothing else, and each pilot of a flight with two', async () => {
@@ -918,6 +939,19 @@ describe('warning a pilot before the latest take-off', () => {
       assert.match(radar, /FsHub has radar contact with your aircraft, so this flight is being followed/);
       assert.doesNotMatch(radar, /notifications` to switch them off/, 'mandatory: no opt-out hint');
       assert.equal(to(USER_B).length, 1, 'the backup only gets the take-off warning: no connection of their own to check');
+    });
+
+    it('checks radar contact for a pilot named in the sheet who never reserved the flight, once the name is unambiguously theirs', async () => {
+      withLive();
+      h.store.setPilotName(USER_A.discordId, 'Falcon', h.clock.now);
+      const named = sj('named', 'EGLL-EGKK', { availableFrom: at(-2), deadline: at(7) });
+      named.legs[0]!.heldBy = 'Falcon';
+      h.jobs.sync(pid(), [named]);
+      live.statuses.set(USER_A.discordId, 'ground');
+      h.clock.now = at(4.5);
+      assert.equal(await run(), 2, 'the take-off warning and the radar-contact message, both to Alice');
+      const radar = to(USER_A).find((s) => s.content.includes('📡'))!.content;
+      assert.match(radar, /FsHub has radar contact with your aircraft/);
     });
 
     it('warns the pilot when FsHub shows them offline, or nothing at all', async () => {

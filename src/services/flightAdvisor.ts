@@ -1,8 +1,10 @@
 /**
  * 1.0's flight-plan safety net: while a flight is in the air, compares FsHub's live feed against the panel's own landing window
  * and, when the trajectory would land meaningfully too early or too late, works out whether a speed change alone (within what the
- * aircraft can actually do) would fix it, and DMs whoever holds that leg once per such episode (see `Advisory` for exactly what
- * it does and does not know, and the altitude caveat in particular; see `adviceText` for exactly what the DM says).
+ * aircraft can actually do) would fix it, and DMs whoever holds that leg once per such episode - by a real Discord reservation, or
+ * (`pilotNames.ts`'s `legHolderId`) by the airline's own sheet when nobody has reserved it but the name on it is unambiguously
+ * theirs - (see `Advisory` for exactly what it does and does not know, and the altitude caveat in particular; see `adviceText`
+ * for exactly what the DM says).
  */
 import type { JobView, LegView, Panel, Store } from '../db/store.js';
 import { plainText, routeText, truncate, ts } from '../util/format.js';
@@ -14,6 +16,7 @@ import { NOTICE_HINT } from './notices.js';
 import { appNow, since } from '../util/clock.js';
 import { silentLogger, type Logger } from '../util/log.js';
 import type { SimbriefClient } from '../simbrief/client.js';
+import { legHolderId } from './pilotNames.js';
 import { matchesLeg, remainingWind } from './simbriefWind.js';
 
 const MINUTE = 60_000;
@@ -328,8 +331,10 @@ export class FlightAdvisor {
    *  that does not hold - nobody holds the leg, they gave no ID, SimBrief has nothing for it, it is for a different route, or
    *  the flight's own altitude/distance are not known yet - never guessed at. */
   private async forecastWind(leg: LegView, flight: AirlineFlight): Promise<number | null> {
-    if (!this.d.simbrief || !leg.holder) return null;
-    const simbriefId = this.d.store.getSimbriefId(leg.holder.discordId);
+    if (!this.d.simbrief) return null;
+    const discordId = legHolderId(this.d.store, leg);
+    if (!discordId) return null;
+    const simbriefId = this.d.store.getSimbriefId(discordId);
     if (simbriefId === null) return null;
     const ofp = await this.d.simbrief.latestOfp(simbriefId);
     if (!ofp || !matchesLeg(ofp, leg.dep, leg.arr)) return null;
@@ -341,7 +346,8 @@ export class FlightAdvisor {
    *  `send` wired up (log-only), or a recent attempt to reach them already failed. */
   private async tellPilot(panel: Panel, view: JobView, legNo: number, jobId: number, now: number, advisory: Advisory): Promise<void> {
     if (!this.d.send) return;
-    const discordId = view.legs.find((l) => l.legNo === legNo)?.holder?.discordId;
+    const leg = view.legs.find((l) => l.legNo === legNo);
+    const discordId = leg ? legHolderId(this.d.store, leg) : null;
     if (!discordId) {
       this.log.debug(`[flightAdvisor] ${panel.airlineName} ${advisory.code}: nobody holds this leg, nothing to DM`);
       return;

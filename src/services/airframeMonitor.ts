@@ -2,8 +2,9 @@
  * 1.0's airframe/manifest safety net: while a pilot is on one of the airline's own flights (from taxi-out onward), checks that FsHub's
  * live feed actually sees them in one of the airline's registered Aeroconomy aircraft, and that Aeroconomy's own manifest for that leg
  * right now is assigned to that same aircraft - so a pilot never flies a leg that will not count towards the airline's economy without
- * being told while there is still time to fix it. DMs whoever holds the leg once per such episode, the same way flightAdvisor.ts does -
- * mandatorily, since this exists to catch the very case an opt-out could itself cause.
+ * being told while there is still time to fix it. DMs whoever holds the leg once per such episode - by a real Discord reservation, or
+ * by the airline's own sheet when the name on it is unambiguously theirs (`pilotNames.ts`'s `legHolderId`) - the same way
+ * flightAdvisor.ts does; mandatorily, since this exists to catch the very case an opt-out could itself cause.
  *
  * Aeroconomy's contracts/manifests API is deliberately slow (a request every couple of seconds, so reading every one of an airline's
  * active contracts takes minutes), so the full flight-number -> manifest map is rebuilt in the background every `CACHE_REFRESH_MS`
@@ -17,6 +18,7 @@ import type { SendDm } from './departureWarnings.js';
 import { callsignCode, matchFlight, namesOf } from './flightEtas.js';
 import type { AirlineFlight, LiveFeed } from '../fshub/liveFeed.js';
 import type { AeroconomyClient, AeroFlight } from '../aeroconomy/client.js';
+import { legHolderId } from './pilotNames.js';
 import { appNow, since } from '../util/clock.js';
 import { silentLogger, type Logger } from '../util/log.js';
 
@@ -203,7 +205,7 @@ export class AirframeMonitor {
   private async tellPilot(panel: Panel, view: JobView, legNo: number, jobId: number, now: number, flight: AirlineFlight, problem: AirframeProblem): Promise<void> {
     if (!this.d.send) return;
     const leg = view.legs.find((l) => l.legNo === legNo);
-    const discordId = leg?.holder?.discordId;
+    const discordId = leg ? legHolderId(this.d.store, leg) : null;
     if (!discordId || !leg) return;
     if (this.d.store.wasAirframeWarned(jobId, discordId)) return;
     const failed = this.failedAt.get(`${jobId}:${discordId}`);
