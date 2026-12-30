@@ -25,6 +25,9 @@ export interface SimbriefReminderDeps {
  */
 export async function sendSimbriefReminders(d: SimbriefReminderDeps): Promise<number> {
   if (d.store.getKv(KV_SENT) !== null) return 0;
+  // Marked done before the DMs go out, not after: a restart while this very loop is still sending (many pilots on file, or a
+  // slow DM round-trip) must not see the flag still unset and start a second, duplicate round of the same one-time nudge.
+  d.store.setKv(KV_SENT, '0');
   let sent = 0;
   for (const discordId of d.store.listPilotIdsMissingSimbrief()) {
     try {

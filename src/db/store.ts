@@ -1973,8 +1973,12 @@ export class Store {
     this.tx(() => {
       this.run('DELETE FROM airframe_manifests WHERE airline_id = ?', airlineId);
       for (const m of manifests) {
+        // OR REPLACE: the primary key is (airline_id, flight_number, starts_at), without contract_id, so two of the airline's
+        // own contracts could in principle both produce a row for the same flight number and the same landing window. A plain
+        // INSERT would then throw and silently break persistence for the whole airline every refresh; replacing instead just
+        // keeps whichever of the two was read last, same as the in-memory cache already does for a repeated flight number.
         this.run(
-          `INSERT INTO airframe_manifests(airline_id, contract_id, flight_number, dep, arr, starts_at, ends_at, status, aircraft_serial, payload_type, payload_units, payment)
+          `INSERT OR REPLACE INTO airframe_manifests(airline_id, contract_id, flight_number, dep, arr, starts_at, ends_at, status, aircraft_serial, payload_type, payload_units, payment)
            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
           airlineId, m.contractId, m.number, m.dep, m.arr, m.start, m.end, m.status,
           m.aircraftSerial ?? null, m.payload?.type ?? null, m.payload?.units ?? null, m.payment ?? null,
@@ -1990,8 +1994,10 @@ export class Store {
     this.tx(() => {
       this.run('DELETE FROM airframe_manifests WHERE airline_id = ? AND contract_id = ?', airlineId, contractId);
       for (const m of manifests) {
+        // OR REPLACE: see replaceAirframeManifests above - the primary key doesn't include contract_id, so this keeps the
+        // same "never throws on a cross-contract flight-number collision" guarantee.
         this.run(
-          `INSERT INTO airframe_manifests(airline_id, contract_id, flight_number, dep, arr, starts_at, ends_at, status, aircraft_serial, payload_type, payload_units, payment)
+          `INSERT OR REPLACE INTO airframe_manifests(airline_id, contract_id, flight_number, dep, arr, starts_at, ends_at, status, aircraft_serial, payload_type, payload_units, payment)
            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
           airlineId, contractId, m.number, m.dep, m.arr, m.start, m.end, m.status,
           m.aircraftSerial ?? null, m.payload?.type ?? null, m.payload?.units ?? null, m.payment ?? null,

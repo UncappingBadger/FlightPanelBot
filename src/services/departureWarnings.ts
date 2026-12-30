@@ -10,7 +10,8 @@ import type { LiveStatus, LiveTracker } from './liveTracker.js';
 import { NOTICE_HINT } from './notices.js';
 import { legHolderId } from './pilotNames.js';
 import { lockedLine, manifestLine, preflightStatus, type PreflightStatus } from './preflightCheck.js';
-import { appNow, since } from '../util/clock.js';
+import { appNow } from '../util/clock.js';
+import { RetryGate } from '../util/retryGate.js';
 
 /** How many minutes before the latest take-off a pilot is warned, when the server has not chosen. */
 export const DEPART_WARNING_DEFAULT_MINUTES = 30;
@@ -73,8 +74,8 @@ type Target = { discordId: string; kind: 'pilot' | 'backup'; fromLeg: number; fl
 export class DepartureWarnings {
   private readonly now: () => number;
   private readonly log: Logger;
-  private readonly failedAt = new Map<string, number>();
-  private readonly radarFailedAt = new Map<string, number>();
+  private readonly failedAt = new RetryGate(RETRY_AFTER_FAILURE_MS);
+  private readonly radarFailedAt = new RetryGate(RETRY_AFTER_FAILURE_MS);
   private lastPrune = 0;
   private readonly live: Pick<LiveTracker, 'statusOf'> | null;
   private readonly aero: Pick<AeroconomyClient, 'pilotAircraftOwner'> | null;
@@ -195,8 +196,7 @@ export class DepartureWarnings {
             // latest take-off, they are still warned in time.
             if (!this.store.wantsNotice(t.discordId, 'takeoff')) return false;
             if (this.store.wasWarned(job.id, t.discordId)) return false;
-            const failed = this.failedAt.get(`${job.id}:${t.discordId}`);
-            return failed === undefined || since(failed, now) >= RETRY_AFTER_FAILURE_MS;
+            return this.failedAt.ready(`${job.id}:${t.discordId}`, now);
           });
           // Only whoever is about to fly it themselves has a connection of their own to check - a backup isn't expected to be
           // sitting in a cockpit yet. Mandatory, so no notice-preference filter here, unlike `pending` above.
@@ -204,8 +204,7 @@ export class DepartureWarnings {
             ? all.filter((t) => {
                 if (t.kind !== 'pilot') return false;
                 if (this.store.wasRadarChecked(job.id, t.discordId)) return false;
-                const failed = this.radarFailedAt.get(`${job.id}:${t.discordId}`);
-                return failed === undefined || since(failed, now) >= RETRY_AFTER_FAILURE_MS;
+                return this.radarFailedAt.ready(`${job.id}:${t.discordId}`, now);
               })
             : [];
           if (pending.length === 0 && pendingRadar.length === 0) continue;
@@ -230,10 +229,10 @@ export class DepartureWarnings {
               this.log.debug(`Could not send a departure warning to ${target.discordId}`, e);
             }
             if (!ok) {
-              this.failedAt.set(`${job.id}:${target.discordId}`, now);
+              this.failedAt.fail(`${job.id}:${target.discordId}`, now);
               continue;
             }
-            this.failedAt.delete(`${job.id}:${target.discordId}`);
+            this.failedAt.clear(`${job.id}:${target.discordId}`);
             this.store.markWarned(job.id, target.discordId, now);
             this.log.info(`Warned a ${target.kind} that ${job.code} must take off by ${new Date(plan.latest).toISOString()}`);
             sent++;
@@ -254,10 +253,10 @@ export class DepartureWarnings {
               this.log.debug(`Could not send a radar-contact ${confirmed ? 'confirmation' : 'warning'} to ${target.discordId}`, e);
             }
             if (!ok) {
-              this.radarFailedAt.set(`${job.id}:${target.discordId}`, now);
+              this.radarFailedAt.fail(`${job.id}:${target.discordId}`, now);
               continue;
             }
-            this.radarFailedAt.delete(`${job.id}:${target.discordId}`);
+            this.radarFailedAt.clear(`${job.id}:${target.discordId}`);
             this.store.markRadarChecked(job.id, target.discordId, now);
             this.log.info(`Told ${target.discordId} that ${job.code} ${confirmed ? 'has' : 'does not have'} radar contact`);
             sent++;

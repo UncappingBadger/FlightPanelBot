@@ -18,6 +18,7 @@ import { silentLogger, type Logger } from '../util/log.js';
 import type { SimbriefClient } from '../simbrief/client.js';
 import { legHolderId } from './pilotNames.js';
 import { matchesLeg, remainingWind } from './simbriefWind.js';
+import { RetryGate } from '../util/retryGate.js';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -166,9 +167,11 @@ export function correctionFor(i: CorrectionInputs): Omit<Advisory, 'jobId' | 'co
 
 interface MatchedFlight {
   flight: AirlineFlight;
-  jobId: number;
-  code: string;
+  view: JobView;
   legNo: number;
+  leg: LegView;
+  windowFrom: number;
+  windowTo: number;
 }
 
 /** What the DM says. Always hedges: this is FsHub's live feed turned into an estimate, never a measurement, and the pilot's own
@@ -234,7 +237,7 @@ export class FlightAdvisor {
   private lastPollAt: number | null = null;
   /** The advisories from the most recent pass, by job ID (one leg flown at a time, so one advisory per job is enough). */
   private current = new Map<number, Advisory>();
-  private readonly failedAt = new Map<string, number>();
+  private readonly failedAt = new RetryGate(RETRY_AFTER_FAILURE_MS);
 
   constructor(private readonly d: FlightAdvisorDeps) {
     this.now = d.now ?? appNow;
@@ -294,26 +297,31 @@ export class FlightAdvisor {
     const matched: MatchedFlight[] = [];
     for (const flight of own) {
       const m = matchFlight(flight, views, now);
-      if (m) matched.push({ flight, jobId: m.view.job.id, code: m.view.job.code, legNo: m.legNo });
-    }
-
-    for (const { flight, jobId, code, legNo } of matched) {
-      const view = views.find((v) => v.job.id === jobId) as JobView;
-      const windowFrom = view.job.availableFrom;
-      const windowTo = view.job.deadline;
+      if (!m) continue;
+      const windowFrom = m.view.job.availableFrom;
+      const windowTo = m.view.job.deadline;
       if (windowFrom === null || windowTo === null || flight.etaMinutes === null) {
-        this.log.debug(`[flightAdvisor] ${panel.airlineName} ${code}: no window or no ETA yet, nothing to check`);
+        this.log.debug(`[flightAdvisor] ${panel.airlineName} ${m.view.job.code}: no window or no ETA yet, nothing to check`);
         continue;
       }
-      const leg = view.legs.find((l) => l.legNo === legNo)!;
-      const liveEtaAt = now + flight.etaMinutes * MINUTE;
+      const leg = m.view.legs.find((l) => l.legNo === m.legNo)!;
+      matched.push({ flight, view: m.view, legNo: m.legNo, leg, windowFrom, windowTo });
+    }
+
+    // Each flight's SimBrief lookup is independent of every other's, so they are worth asking for together rather than
+    // one at a time - this is the only await in the loop below that isn't already resolved.
+    const forecasts = await Promise.all(matched.map((m) => this.forecastWind(m.leg, m.flight)));
+
+    for (const [i, { flight, view, legNo, leg, windowFrom, windowTo }] of matched.entries()) {
+      const jobId = view.job.id;
+      const code = view.job.code;
+      const liveEtaAt = now + flight.etaMinutes! * MINUTE;
       const impliedGs = impliedGroundspeed(flight.distanceToGoNm ?? null, flight.etaMinutes);
       const envelope = envelopeFor(flight.aircraftIcao ?? null);
-      const forecastWindComponentKt = await this.forecastWind(leg, flight);
       const result = correctionFor({
         now, liveEtaAt, windowFrom, windowTo,
         distanceToGoNm: flight.distanceToGoNm ?? null, tasKt: flight.speedKts ?? null,
-        impliedGroundspeedKt: impliedGs, forecastWindComponentKt, envelope, graceMs: this.graceMs,
+        impliedGroundspeedKt: impliedGs, forecastWindComponentKt: forecasts[i]!, envelope, graceMs: this.graceMs,
       });
       if (!result) {
         this.log.debug(`[flightAdvisor] ${panel.airlineName} ${code}: ETA ${new Date(liveEtaAt).toISOString()} is within grace of the window ${new Date(windowFrom).toISOString()}-${new Date(windowTo).toISOString()}`);
@@ -362,8 +370,7 @@ export class FlightAdvisor {
     }
     if (!this.d.store.wantsNotice(discordId, 'advisory')) return;
     if (this.d.store.wasAdvised(jobId, discordId)) return;
-    const failed = this.failedAt.get(`${jobId}:${discordId}`);
-    if (failed !== undefined && since(failed, now) < RETRY_AFTER_FAILURE_MS) return;
+    if (!this.failedAt.ready(`${jobId}:${discordId}`, now)) return;
 
     let ok = false;
     try {
@@ -372,10 +379,10 @@ export class FlightAdvisor {
       this.log.debug(`[flightAdvisor] Could not send an advisory to ${discordId}`, e);
     }
     if (!ok) {
-      this.failedAt.set(`${jobId}:${discordId}`, now);
+      this.failedAt.fail(`${jobId}:${discordId}`, now);
       return;
     }
-    this.failedAt.delete(`${jobId}:${discordId}`);
+    this.failedAt.clear(`${jobId}:${discordId}`);
     this.d.store.markAdvised(jobId, discordId, now);
     this.log.info(`[flightAdvisor] Told ${discordId} that ${advisory.code} is trending ${advisory.early ? 'early' : 'late'} by ${Math.abs(advisory.deviationMinutes)} min`);
   }

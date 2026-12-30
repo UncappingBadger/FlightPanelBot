@@ -991,9 +991,9 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (job_id, discord_id)
   );
   `,
-  // v60: an optional SimBrief pilot ID, alongside the FsHub one, on the My details form - a future advisory could read a pilot's
-  // own filed flight plan (SimBrief's dispatch API) for real wind-aloft data, rather than only what FsHub's live feed implies.
-  // Nothing reads it yet; this just gives pilots somewhere to put it ahead of that.
+  // v60: an optional SimBrief pilot ID, alongside the FsHub one, on the My details form, so an advisory can read a pilot's own
+  // filed flight plan (SimBrief's dispatch API) for real wind-aloft data, rather than only what FsHub's live feed implies - see
+  // services/flightAdvisor.ts's `forecastWind`, services/preflightCheck.ts's `activeJobIds`, and services/simbriefReminder.ts.
   `
   ALTER TABLE pilot_ids ADD COLUMN simbrief_id INTEGER;
   `,

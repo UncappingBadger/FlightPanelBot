@@ -36,6 +36,7 @@ import type { AeroconomyClient, AeroFlight } from '../aeroconomy/client.js';
 import { legHolderId } from './pilotNames.js';
 import { appNow, since } from '../util/clock.js';
 import { silentLogger, type Logger } from '../util/log.js';
+import { RetryGate } from '../util/retryGate.js';
 
 const MINUTE = 60_000;
 /** How often the whole flight-number -> manifest map is rebuilt from Aeroconomy, per airline. */
@@ -160,7 +161,7 @@ export class AirframeMonitor {
   private readonly refreshing = new Map<number, Promise<void>>();
   /** The last phase seen for each job, to catch the moment a flight first starts taxiing out rather than every poll while it does. */
   private readonly lastPhase = new Map<number, string | null>();
-  private readonly failedAt = new Map<string, number>();
+  private readonly failedAt = new RetryGate(RETRY_AFTER_FAILURE_MS);
 
   constructor(deps: AirframeMonitorDeps) {
     this.d = deps;
@@ -251,13 +252,17 @@ export class AirframeMonitor {
 
   private async checkPanel(panel: Panel, airlineId: number, own: AirlineFlight[], now: number, next: Map<number, AirframeProblem | 'ok'>): Promise<void> {
     const views = this.d.store.listOpenJobViews(panel.id);
-    for (const flight of own) {
-      try {
-        await this.checkFlight(panel, airlineId, flight, views, now, next);
-      } catch (e) {
-        this.log.debug(`[airframeMonitor] ${panel.airlineName}: checking ${namesOf(flight).join('/')} failed, leaving the rest of this poll's flights alone`, e);
-      }
-    }
+    // Each flight's own check (manifest lookup, maybe a DM) is independent of every other's, so they run together rather than
+    // one at a time; the per-flight try/catch already keeps one flight's failure from stopping the rest.
+    await Promise.all(
+      own.map(async (flight) => {
+        try {
+          await this.checkFlight(panel, airlineId, flight, views, now, next);
+        } catch (e) {
+          this.log.debug(`[airframeMonitor] ${panel.airlineName}: checking ${namesOf(flight).join('/')} failed, leaving the rest of this poll's flights alone`, e);
+        }
+      }),
+    );
   }
 
   private async checkFlight(panel: Panel, airlineId: number, flight: AirlineFlight, views: JobView[], now: number, next: Map<number, AirframeProblem | 'ok'>): Promise<void> {
@@ -273,7 +278,7 @@ export class AirframeMonitor {
     if (flight.phase === TAXI_OUT_PHASE && lastPhase !== TAXI_OUT_PHASE) {
       // Tried under both names: a pilot may file the airline's own flight number while flying under a callsign of their own, and
       // Aeroconomy's manifest is numbered by the airline's flight number, not necessarily whichever name FsHub lists first.
-      for (const name of namesOf(flight)) await this.refreshOneFlightNo(airlineId, name);
+      await Promise.all(namesOf(flight).map((name) => this.refreshOneFlightNo(airlineId, name)));
     }
     this.lastPhase.set(jobId, flight.phase ?? null);
 
@@ -303,8 +308,7 @@ export class AirframeMonitor {
     const discordId = leg ? legHolderId(this.d.store, leg) : null;
     if (!discordId || !leg) return;
     if (this.d.store.wasAirframeWarned(jobId, discordId)) return;
-    const failed = this.failedAt.get(`${jobId}:${discordId}`);
-    if (failed !== undefined && since(failed, now) < RETRY_AFTER_FAILURE_MS) return;
+    if (!this.failedAt.ready(`${jobId}:${discordId}`, now)) return;
 
     let ok = false;
     try {
@@ -313,10 +317,10 @@ export class AirframeMonitor {
       this.log.debug(`[airframeMonitor] Could not send a warning to ${discordId}`, e);
     }
     if (!ok) {
-      this.failedAt.set(`${jobId}:${discordId}`, now);
+      this.failedAt.fail(`${jobId}:${discordId}`, now);
       return;
     }
-    this.failedAt.delete(`${jobId}:${discordId}`);
+    this.failedAt.clear(`${jobId}:${discordId}`);
     this.d.store.markAirframeWarned(jobId, discordId, now);
     this.log.info(`[airframeMonitor] Told ${discordId} about ${view.job.code}: ${problem.kind}`);
   }

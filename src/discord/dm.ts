@@ -612,11 +612,10 @@ async function startPreflightCheck(ctx: BotContext, interaction: ButtonInteracti
  */
 async function listMyPreflight(ctx: BotContext, user: Message['author']): Promise<void> {
   const panels = ctx.store.listAllPanels().sort((a, b) => a.airlineName.localeCompare(b.airlineName));
-  const lists: Array<{ panel: Panel; blocks: string[] }> = [];
-  for (const panel of panels) {
-    const blocks = await preflightBlocksFor(ctx, panel, user.id);
-    if (blocks.length > 0) lists.push({ panel, blocks });
-  }
+  // Each panel's own check is independent of every other's, so they are worth asking for together rather than one at a
+  // time - this can touch live tracking, Aeroconomy and the airframe cache once per panel.
+  const checked = await Promise.all(panels.map(async (panel) => ({ panel, blocks: await preflightBlocksFor(ctx, panel, user.id) })));
+  const lists = checked.filter((l) => l.blocks.length > 0);
   if (lists.length === 0) {
     await say(user, "You aren't flying anything right now, so there's nothing to check. Press **Reserve** on a flight panel in your server to pick one.");
     return;
