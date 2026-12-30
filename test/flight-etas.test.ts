@@ -561,6 +561,53 @@ describe('when the flights in the air are expected to land', () => {
     assert.equal(feed.calls.length, calls, 'and the feed is not asked about it');
   });
 
+  it('picks up a mid-flight refile under a new callsign/number straight away, even with a one-poll gap', async () => {
+    h.store.setPilotId(USER_A.discordId, 7001, NOW);
+    h.jobs.reserve(idOf('a'), [1], USER_A);
+    feed.flights = [flight({ flightId: 'f1', pilotId: 7001, callsign: 'TST576', flightNo: 'TST576' })];
+    await etas.run();
+    assert.equal(shown('a')!.callsign, 'TST576');
+    feed.flights = []; // FsHub briefly shows neither, mid-refile
+    await minute();
+    assert.equal(shown('a')!.callsign, 'TST576', 'one missed look is not enough to drop it');
+    feed.flights = [flight({ flightId: 'f2', pilotId: 7001, callsign: 'TST1984', flightNo: 'TST1984' })];
+    await minute();
+    assert.equal(shown('a')!.callsign, 'TST1984');
+  });
+
+  it("does not stay stuck on a stale callsign when FsHub's feed lists the old and new record together while a mid-flight refile settles (KNOWN-ISSUES.md's WLF576/WLF1984 case)", async () => {
+    h.store.setPilotId(USER_A.discordId, 7001, NOW);
+    h.jobs.reserve(idOf('a'), [1], USER_A);
+    feed.flights = [flight({ flightId: 'f1', pilotId: 7001, callsign: 'TST576', flightNo: 'TST576', lastSeenAt: NOW })];
+    await etas.run();
+    assert.equal(shown('a')!.callsign, 'TST576');
+    redraws.length = 0;
+    // Both the old and the brand new record are listed together for this one poll - the same real pilot, same job - with the
+    // new one the one FsHub most recently saw.
+    feed.flights = [
+      flight({ flightId: 'f1', pilotId: 7001, callsign: 'TST576', flightNo: 'TST576', lastSeenAt: NOW }),
+      flight({ flightId: 'f2', pilotId: 7001, callsign: 'TST1984', flightNo: 'TST1984', lastSeenAt: NOW + MIN }),
+    ];
+    await minute();
+    assert.equal(shown('a')!.callsign, 'TST1984', 'the freshest of the two is used straight away, not left on the stale one');
+    assert.deepEqual(redraws, [pid()]);
+  });
+
+  it('guesses neither, as before, when two live records for the same already-identified holder cannot be told apart by recency either', async () => {
+    h.store.setPilotId(USER_A.discordId, 7001, NOW);
+    h.jobs.reserve(idOf('a'), [1], USER_A);
+    feed.flights = [flight({ flightId: 'f1', pilotId: 7001, callsign: 'TST576' })];
+    await etas.run();
+    redraws.length = 0;
+    feed.flights = [
+      flight({ flightId: 'f1', pilotId: 7001, callsign: 'TST576' }), // neither has a last-seen/last-moved time
+      flight({ flightId: 'f2', pilotId: 7001, callsign: 'TST1984' }),
+    ];
+    await minute();
+    assert.equal(shown('a')!.callsign, 'TST576', 'left as it was, same as when neither could be told apart at all');
+    assert.deepEqual(redraws, [], 'not counted as a change either');
+  });
+
   it('uses neither of two flights in the air that could be the same panel flight, unless one is its pilot\'s', async () => {
     h.jobs.sync(pid(), [sj('a', 'EGLL-EGKK', { availableFrom: NOW, deadline: NOW + 6 * HOUR })]);
     feed.flights = [flight({ flightId: 'f1', pilotId: 7001, callsign: 'TST1' }), flight({ flightId: 'f2', pilotId: 7002, callsign: 'TST2', etaMinutes: 90 })];

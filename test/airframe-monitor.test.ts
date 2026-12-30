@@ -5,9 +5,11 @@ import { LiveFeedError, type AirlineFlight } from '../src/fshub/liveFeed.js';
 import {
   AirframeMonitor,
   CACHE_REFRESH_MS,
+  DETECTION_GRACE_MS,
   airframeProblem,
   isOwnFlightEarly,
   manifestForNow,
+  resolvedText,
   warningText,
   type AirframeProblem,
 } from '../src/services/airframeMonitor.js';
@@ -137,6 +139,23 @@ describe('what the warning DM says', () => {
 
   it('names the callsign too when it differs from the flight number', () => {
     const text = warningText(panel, 'WLF480', 'MYMATE', 'KORD', 'KLAX', { kind: 'not_detected' });
+    assert.match(text, /flying as MYMATE/);
+  });
+});
+
+/* ------------------------------------------------------------------ resolvedText */
+
+describe('what the all-clear DM says', () => {
+  const panel = { airlineName: 'WolfAir Aviation' };
+
+  it('says the problem has cleared', () => {
+    const text = resolvedText(panel, 'WLF480', 'WLF480', 'KORD', 'KLAX');
+    assert.match(text, /has cleared/);
+    assert.match(text, /counting towards the airline's economy normally/);
+  });
+
+  it('names the callsign too when it differs from the flight number', () => {
+    const text = resolvedText(panel, 'WLF480', 'MYMATE', 'KORD', 'KLAX');
     assert.match(text, /flying as MYMATE/);
   });
 });
@@ -333,14 +352,28 @@ describe('AirframeMonitor: following the panels that follow flights live', () =>
     assert.deepEqual(mon.forJob(idOf('a')), { kind: 'no_manifest' });
   });
 
-  it("flags not detected even before the manifest map is read: FsHub's own view of the aircraft needs no cache", async () => {
+  it("flags not detected, once past its own catch-up grace period, even before the manifest map is read: FsHub's own view of the aircraft needs no cache", async () => {
     aero.contracts = [{ id: 1, status: 'active', total: 1 }];
     aero.manifestsByContract.set(1, [manifest()]);
     feed.flights = [flight({ aeroconomyDetected: false, aeroconomySerial: null })];
     await mon.run();
     await mon.idle();
     await minute(2);
-    assert.deepEqual(mon.forJob(idOf('a')), { kind: 'not_detected' });
+    assert.equal(mon.statusFor(idOf('a')), 'detecting', 'a fresh miss, still within the grace period');
+    assert.equal(mon.forJob(idOf('a')), null, "not yet a problem worth reporting");
+    await minute(DETECTION_GRACE_MS / MIN);
+    assert.deepEqual(mon.forJob(idOf('a')), { kind: 'not_detected' }, 'past the grace period, with no change in between');
+  });
+
+  it("reads 'detecting', not a problem, for a not_detected miss still within DETECTION_GRACE_MS of when it was first seen", async () => {
+    aero.contracts = [];
+    feed.flights = [flight({ aeroconomyDetected: false, aeroconomySerial: null })];
+    await mon.run();
+    await mon.idle();
+    await minute(1);
+    assert.equal(mon.statusFor(idOf('a')), 'detecting');
+    await minute(5);
+    assert.equal(mon.statusFor(idOf('a')), 'detecting', 'still well within the grace period');
   });
 
   it('flags the wrong aircraft once the map shows the manifest assigned elsewhere', async () => {
@@ -545,7 +578,7 @@ describe('AirframeMonitor: telling the pilot', () => {
     assert.equal(h.store.wasAirframeWarned(idOf('a'), USER_A.discordId), true);
   });
 
-  it('DMs again once the episode clears and a new one starts', async () => {
+  it('DMs again once the episode clears and a new one starts, with an all-clear DM in between', async () => {
     aero.contracts = [];
     feed.flights = [flight()];
     await mon.run();
@@ -558,11 +591,23 @@ describe('AirframeMonitor: telling the pilot', () => {
     await mon.idle();
     await minute(2);
     assert.equal(h.store.wasAirframeWarned(idOf('a'), USER_A.discordId), false, 'cleared');
+    assert.equal(sent.length, 2, 'the all-clear DM, since this pilot had been warned');
+    assert.match(sent[1]!.content, /has cleared/);
     aero.contracts = [];
     await minute(16);
     await mon.idle();
     await minute(2);
-    assert.equal(sent.length, 2);
+    assert.equal(sent.length, 3);
+  });
+
+  it('sends no all-clear DM when the problem clears without this pilot ever having been warned', async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest()]);
+    feed.flights = [flight()];
+    await mon.run();
+    await mon.idle();
+    await minute(2);
+    assert.equal(sent.length, 0, 'never had a problem to begin with');
   });
 
   it('does not mark it warned when delivery fails, and tries again after the retry window, not before', async () => {
@@ -580,6 +625,31 @@ describe('AirframeMonitor: telling the pilot', () => {
     await minute(9); // past it
     assert.equal(sent.length, 2, 'retried once the window has passed');
     assert.equal(h.store.wasAirframeWarned(idOf('a'), USER_A.discordId), true);
+  });
+
+  it('does not DM a not_detected miss while still within its catch-up grace period, then does once it passes', async () => {
+    aero.contracts = [];
+    feed.flights = [flight({ aeroconomyDetected: false, aeroconomySerial: null })];
+    await mon.run();
+    await mon.idle();
+    await minute(2);
+    assert.equal(sent.length, 0, 'still within the grace period');
+    await minute(DETECTION_GRACE_MS / MIN);
+    assert.equal(sent.length, 1, 'past it now');
+    assert.match(sent[0]!.content, /does not see you in one of the airline/);
+  });
+
+  it('never DMs at all for a not_detected miss that resolves within its grace period', async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest()]);
+    feed.flights = [flight({ aeroconomyDetected: false, aeroconomySerial: null })];
+    await mon.run();
+    await mon.idle();
+    await minute(2);
+    assert.equal(sent.length, 0);
+    feed.flights = [flight()]; // FsHub catches up before the grace period is out
+    await minute(2);
+    assert.equal(sent.length, 0, 'resolved before ever being warned, so nothing to DM about either way');
   });
 
   it('is only computed and logged, never sent, when no `send` is wired up', async () => {

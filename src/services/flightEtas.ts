@@ -218,8 +218,21 @@ export class FlightEtas {
         continue;
       }
       const theirs = list.filter(({ flight, match }) => flight.pilotId !== null && match.view.legs.some((l) => l.holder?.fshubId === flight.pilotId));
-      if (theirs.length === 1) chosen.set(jobId, theirs[0] as (typeof theirs)[number]);
-      else this.log.debug(`Live feed: ${list.length} flights in the air could each be ${match0(list)}, so none is used`);
+      if (theirs.length === 1) {
+        chosen.set(jobId, theirs[0] as (typeof theirs)[number]);
+      } else if (theirs.length > 1) {
+        // More than one live record for the one already-identified holder at once is not really ambiguous about WHO is flying
+        // it - every one of them is, by construction, flown by the pilot who holds this very leg - only about which
+        // simultaneous record is the live truth: FsHub's own feed settling a mid-flight refile under a new callsign or flight
+        // number, say, can list the old and new record together for a poll or more. Preferring whichever FsHub itself most
+        // recently reported on fixes a flight staying shown under a stale callsign for as long as that settling takes, rather
+        // than giving up on it (see docs/KNOWN-ISSUES.md's WLF576/WLF1984 case).
+        const freshest = freshestOf(theirs);
+        if (freshest) chosen.set(jobId, freshest);
+        else this.log.debug(`Live feed: ${list.length} flights in the air could each be ${match0(list)}, so none is used`);
+      } else {
+        this.log.debug(`Live feed: ${list.length} flights in the air could each be ${match0(list)}, so none is used`);
+      }
     }
 
     const current = this.shown.get(panel.id) ?? new Map<number, Entry>();
@@ -274,3 +287,24 @@ export class FlightEtas {
 }
 
 const match0 = (list: Array<{ match: Match }>): string => (list[0] ? list[0].match.view.job.code : 'the same flight');
+
+/** Of several live-flight candidates for the same job, all already confirmed flown by the one pilot who holds it, the one
+ *  FsHub itself most recently reported on - `lastSeenAt`, falling back to `lastMovedAt`. Null when neither has a usable
+ *  timestamp, or two are tied, so nothing is guessed either way. */
+function freshestOf<T extends { flight: Pick<AirlineFlight, 'lastSeenAt' | 'lastMovedAt'> }>(list: readonly T[]): T | null {
+  let best: T | null = null;
+  let bestAt: number | null = null;
+  let tie = false;
+  for (const item of list) {
+    const at = item.flight.lastSeenAt ?? item.flight.lastMovedAt ?? null;
+    if (at === null) continue;
+    if (bestAt === null || at > bestAt) {
+      best = item;
+      bestAt = at;
+      tie = false;
+    } else if (at === bestAt) {
+      tie = true;
+    }
+  }
+  return tie ? null : best;
+}
