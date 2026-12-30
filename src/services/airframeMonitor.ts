@@ -11,6 +11,13 @@
  * rather than on every poll. The one thing that cannot wait that long is a flight that has just started moving: the moment a tracked
  * flight's phase first becomes `taxiing_to_runway`, this re-reads just that one flight's own contract (a couple of requests, not the
  * whole list) so the check has fresh data right when it matters most, without paying for a full rescan.
+ *
+ * Measured against WolfAir's own live bot (88 contracts) on 2026-12-30: two fresh-restart full reads took 4m15s and 4m13s - call it
+ * ~5 minutes for planning purposes. This is `cacheWarm()`'s own warm-up window, not `CACHE_REFRESH_MS`'s steady-state cadence: right
+ * after a restart, `cacheWarm(airlineId)` reads false for roughly this long, and the Preflight Checklist/radar-contact DM say so
+ * (preflightCheck.ts's `'warming_up'`) rather than staying silent. Scales with the airline's own contract count (one request every
+ * couple of seconds each), not a fixed constant - a bigger airline's first read takes proportionally longer, a smaller one's less; a
+ * future status-page timer for this should say so rather than promise one fixed number for every airline.
  */
 import type { JobView, Panel, Store } from '../db/store.js';
 import { plainText, routeText, truncate } from '../util/format.js';
