@@ -48,8 +48,9 @@ export type AirframeProblem =
 
 /**
  * The pure decision: given what FsHub's live feed says about the aircraft a pilot is actually in, and the manifest (if any) Aeroconomy
- * has for this leg's window right now, is something wrong. `manifest` should already be narrowed to the one instance (if any) whose
- * window covers now and that is not finished or dead (see `manifestForNow`): a flight number can recur weekly, each with its own manifest.
+ * has for this leg right now, is something wrong. `manifest` should already be narrowed to the one instance (if any) that applies to
+ * this flight - not finished or dead, and either already in its own landing window or, for a long-haul flight checked before its
+ * window opens, due to open before this flight lands (see `manifestForNow`): a flight number can recur weekly, each with its own manifest.
  */
 export function airframeProblem(flight: Pick<AirlineFlight, 'aeroconomyDetected' | 'aeroconomySerial'>, manifest: AeroFlight | null): AirframeProblem | null {
   if (!flight.aeroconomyDetected) return { kind: 'not_detected' };
@@ -62,9 +63,23 @@ export function airframeProblem(flight: Pick<AirlineFlight, 'aeroconomyDetected'
 /** Statuses that are not a live claim on this window: a manifest that failed, was cancelled, or is already flown is the same as none. */
 const DEAD_STATUSES = new Set(['completed', 'cancelled', 'failed']);
 
-/** Of every manifest Aeroconomy has ever had for a flight number (it recurs, one instance per window), the one covering `now`, if any. */
-export function manifestForNow(manifests: readonly AeroFlight[], now: number): AeroFlight | null {
-  return manifests.find((m) => !DEAD_STATUSES.has(m.status) && m.start <= now && now <= m.end) ?? null;
+/**
+ * Of every manifest Aeroconomy has ever had for a flight number (it recurs, one instance per landing window), the one that
+ * applies right now: whichever one's own landing window already covers `now`, or - for a flight already under way whose
+ * window has not opened yet (a long-haul flight checked soon after departure can easily be hours from its own landing
+ * window) - the very next upcoming one, as long as it will open before `etaAt`, the flight's own expected landing time:
+ * the window not being open *yet* is not the same as this flight having no manifest at all. Capping it at `etaAt` (rather
+ * than taking whichever window is soonest regardless) keeps a flight number's next weekly occurrence from being picked up
+ * early. `etaAt` is left out (or null) before FsHub has an ETA for this flight, such as while it is still on the ground;
+ * only the strict same-moment match applies then.
+ */
+export function manifestForNow(manifests: readonly AeroFlight[], now: number, etaAt: number | null = null): AeroFlight | null {
+  const live = manifests.filter((m) => !DEAD_STATUSES.has(m.status));
+  const open = live.find((m) => m.start <= now && now <= m.end);
+  if (open) return open;
+  if (etaAt === null) return null;
+  const upcoming = live.filter((m) => now < m.start && m.start <= etaAt).sort((a, b) => a.start - b.start);
+  return upcoming[0] ?? null;
 }
 
 /** Whether this live flight is one of the airline's own, before `isOwnFlight` would count it: no requirement to be flying or to have an ETA yet, since the whole point is to catch it from taxi-out. Still needs a filed route. */
@@ -258,7 +273,8 @@ export class AirframeMonitor {
     if (!this.cacheRefreshedAt.has(airlineId)) return;
 
     const manifests = namesOf(flight).flatMap((n) => this.cache.get(airlineId)?.byFlightNo.get(n) ?? []);
-    const manifest = manifestForNow(manifests, now);
+    const etaAt = flight.etaMinutes !== null ? now + flight.etaMinutes * MINUTE : null;
+    const manifest = manifestForNow(manifests, now, etaAt);
     const problem = airframeProblem(flight, manifest);
     if (!problem) {
       this.d.store.clearAirframeWarned(jobId);

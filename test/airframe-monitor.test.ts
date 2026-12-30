@@ -67,6 +67,29 @@ describe("which of a flight number's manifests (it recurs weekly) covers right n
     assert.equal(manifestForNow([], 50), null);
     assert.equal(manifestForNow([m({ start: 200, end: 300 })], 50), null);
   });
+
+  it('picks the next upcoming window once given an ETA, for a long-haul flight checked before its own window opens', () => {
+    const notYetOpen = m({ start: 200, end: 300, aircraftSerial: 619 });
+    assert.equal(manifestForNow([notYetOpen], 50), null, 'without an ETA, still strictly by the clock');
+    assert.deepEqual(manifestForNow([notYetOpen], 50, 250), notYetOpen, "with one, and it'll open before landing");
+  });
+
+  it('never reaches past the ETA into a later, unrelated weekly occurrence', () => {
+    const tooFarOut = m({ start: 10_000, end: 10_100, aircraftSerial: 619 });
+    assert.equal(manifestForNow([tooFarOut], 50, 500), null, 'ETA is long before this window would even open');
+  });
+
+  it('with several upcoming windows, picks the soonest one that will open before landing', () => {
+    const soon = m({ start: 200, end: 300, aircraftSerial: 1 });
+    const later = m({ start: 280, end: 380, aircraftSerial: 2 });
+    assert.deepEqual(manifestForNow([later, soon], 50, 290), soon);
+  });
+
+  it('still prefers a window that already covers now over any upcoming one, ETA or not', () => {
+    const live = m({ start: 100, end: 200, aircraftSerial: 619 });
+    const upcoming = m({ start: 200, end: 300, aircraftSerial: 42 });
+    assert.deepEqual(manifestForNow([upcoming, live], 150, 280), live);
+  });
 });
 
 /* ------------------------------------------------------------------ isOwnFlightEarly */
@@ -226,6 +249,27 @@ describe('AirframeMonitor: following the panels that follow flights live', () =>
   it('flags no manifest once the map is read and none covers this flight', async () => {
     aero.contracts = [];
     feed.flights = [flight()];
+    await mon.run();
+    await mon.idle();
+    await minute(2);
+    assert.deepEqual(mon.forJob(idOf('a')), { kind: 'no_manifest' });
+  });
+
+  it("locks a long-haul flight's manifest even though its landing window has not opened yet, as long as this flight's own ETA reaches it", async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    // The window opens 150 minutes from now; this flight (KORD-EGLL, say) is not due to land for another 400.
+    aero.manifestsByContract.set(1, [manifest({ start: NOW + 150 * MIN, end: NOW + 160 * MIN })]);
+    feed.flights = [flight({ etaMinutes: 400 })];
+    await mon.run();
+    await mon.idle();
+    await minute(2);
+    assert.equal(mon.statusFor(idOf('a')), 'ok', "not 'no manifest': this flight will still be in the air when the window opens");
+  });
+
+  it("does not lock a landing window that will not open before this flight is due to land", async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest({ start: NOW + 150 * MIN, end: NOW + 160 * MIN })]);
+    feed.flights = [flight({ etaMinutes: 30 })]; // lands long before the window would even open
     await mon.run();
     await mon.idle();
     await minute(2);
