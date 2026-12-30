@@ -435,6 +435,22 @@ export function renderPage(version: string): string {
     <div class="msg hidden" id="doris-msg"></div>
   </section>
 
+  <section data-pane="preflight">
+    <h2>Preflight</h2>
+    <p class="muted">Before a pilot departs, the bot can check three things and tell them (and remind them again, in the mandatory radar-contact DM, once they taxi out): that FsHub has radar contact with their aircraft, that an aircraft is locked to them on Aeroconomy, and that Aeroconomy's manifest for the leg is correctly assigned. All three are on by default. Turning one off drops it from the Preflight Checklist and the radar-contact DM alike; it does not touch FsHub live tracking itself, which keeps running for ETAs and landing detection.</p>
+    <label class="check"><input type="checkbox" id="preflight-radar-on"> <span>Check FsHub radar contact</span></label>
+    <label class="check"><input type="checkbox" id="preflight-locked-on"> <span>Check the Aeroconomy lock</span></label>
+    <label class="check"><input type="checkbox" id="preflight-manifest-on"> <span>Check the Aeroconomy manifest</span></label>
+    <div class="msg hidden" id="preflight-msg"></div>
+  </section>
+
+  <section data-pane="flight-monitoring">
+    <h2>Flight monitoring</h2>
+    <p class="muted">While a flight is live, the bot can watch its ETA against the leg's own deadline and warn the pilot by DM when it is trending well early or late. On by default.</p>
+    <label class="check"><input type="checkbox" id="flight-advisory-on"> <span>Early/late landing alerts</span></label>
+    <div class="msg hidden" id="flight-advisory-msg"></div>
+  </section>
+
   <section data-pane="updates">
     <h2>Updates</h2>
     <p id="update-state" class="muted">Checking…</p>
@@ -502,6 +518,8 @@ export function renderPage(version: string): string {
     } else { t.className = 'hidden'; }
     renderUpdate(s.update);
     renderBackup(s.backup);
+    renderPreflight(s.preflight);
+    renderFlightAdvisory(s.flightAdvisory);
     var g = s.configured.google;
     $('google-state').textContent = g.present ? (g.email ? 'Key saved. Share your sheet with ' + g.email + ' as an Editor.' : (g.problem || 'A key is saved but unusable.')) : 'No key saved: the bot only reads your sheet.';
     $('google-remove').style.display = g.present ? '' : 'none';
@@ -591,7 +609,7 @@ export function renderPage(version: string): string {
     }, Math.max(intervalSec, 3) * 1000);
   }
   /* ---- Tabs. The host's own settings come first; every /setup command is a tab of its own, made from the command's definition. ---- */
-  var HOST_TABS = [['status', 'Status'], ['bot', 'Discord bot'], ['google', 'Google Sheets key'], ['fshub-token', 'FsHub token'], ['twitch', 'Twitch chat'], ['doris', 'Doris'], ['updates', 'Updates'], ['backups', 'Backups']];
+  var HOST_TABS = [['status', 'Status'], ['bot', 'Discord bot'], ['google', 'Google Sheets key'], ['fshub-token', 'FsHub token'], ['twitch', 'Twitch chat'], ['doris', 'Doris'], ['preflight', 'Preflight'], ['flight-monitoring', 'Flight monitoring'], ['updates', 'Updates'], ['backups', 'Backups']];
   /* Doris has a tab only where she has a channel (or has been switched off, so she can be switched back on). */
   var dorisShown = false;
   /* Send diagnostics has a tab only where this copy of the program has someone built in to send it to. */
@@ -648,6 +666,16 @@ export function renderPage(version: string): string {
     if (c) line = c.canPost ? 'Her channel is #' + c.name + '.' : 'The bot cannot write in #' + c.name + '. Give it View Channel and Send Messages there, or she stays quiet.';
     tagLine($('doris-state'), d.on ? 'ON DUTY' : 'OFF DUTY', d.on ? 'ok' : 'off', (d.on ? '' : 'Doris is switched off. ') + line);
     if (document.activeElement !== $('doris-on')) $('doris-on').checked = !!d.on;
+  }
+  function renderPreflight(p) {
+    if (!p) return;
+    if (document.activeElement !== $('preflight-radar-on')) $('preflight-radar-on').checked = !!p.radar;
+    if (document.activeElement !== $('preflight-locked-on')) $('preflight-locked-on').checked = !!p.locked;
+    if (document.activeElement !== $('preflight-manifest-on')) $('preflight-manifest-on').checked = !!p.manifest;
+  }
+  function renderFlightAdvisory(on) {
+    if (typeof on !== 'boolean') return;
+    if (document.activeElement !== $('flight-advisory-on')) $('flight-advisory-on').checked = on;
   }
   function dorisPoll() { api('/api/doris').then(renderDoris).catch(function () {}); }
   /* Why a tab cannot be used yet, or empty when it can. */
@@ -1287,6 +1315,20 @@ export function renderPage(version: string): string {
   };
   $('update-auto').onchange = function () {
     api('/api/update/auto', { enabled: $('update-auto').checked }).then(renderUpdate).catch(function (e) { show($('update-msg'), e.message, true); });
+  };
+  [['preflight-radar-on', 'radar', 'FsHub radar contact check'], ['preflight-locked-on', 'locked', 'Aeroconomy lock check'], ['preflight-manifest-on', 'manifest', 'Aeroconomy manifest check']].forEach(function (row) {
+    var id = row[0], key = row[1], label = row[2];
+    $(id).onchange = function () {
+      var on = $(id).checked, body = {};
+      body[key] = on;
+      api('/api/preflight', body).then(function (p) { renderPreflight(p); show($('preflight-msg'), 'Saved. The ' + label + ' is ' + (on ? 'back on' : 'switched off') + '.', false); })
+        .catch(function (e) { $(id).checked = !on; show($('preflight-msg'), e.message, true); });
+    };
+  });
+  $('flight-advisory-on').onchange = function () {
+    var on = $('flight-advisory-on').checked;
+    api('/api/flight-advisory', { enabled: on }).then(function (r) { renderFlightAdvisory(r.on); show($('flight-advisory-msg'), 'Saved. Early/late landing alerts are ' + (r.on ? 'back on' : 'switched off') + '.', false); })
+      .catch(function (e) { $('flight-advisory-on').checked = !on; show($('flight-advisory-msg'), e.message, true); });
   };
   $('fshub-save').onclick = function () {
     $('fshub-save').disabled = true; show($('fshub-msg'), 'Checking with FsHub\\u2026', false);

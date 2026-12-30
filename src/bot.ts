@@ -118,6 +118,14 @@ export interface StartOptions {
   onWarning?: () => void;
   /** Whether Doris is switched on, asked each time she would post. Absent: she is on. */
   dorisOn?: () => boolean;
+  /** Whether each of the three preflight checks (services/preflightCheck.ts) is switched on, asked live so a flip on the
+   *  Preflight options page takes effect without a restart. Absent, or returning anything but `false`: it is on. */
+  preflightRadarOn?: () => boolean;
+  preflightLockedOn?: () => boolean;
+  preflightManifestOn?: () => boolean;
+  /** Whether the early/late landing-time advisory (services/flightAdvisor.ts) is switched on, same idiom. Absent, or
+   *  returning anything but `false`: it is on. */
+  flightAdvisoryOn?: () => boolean;
   /** How long to wait for Discord to finish connecting after logging in. */
   readyTimeoutMs?: number;
 }
@@ -318,15 +326,18 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   let twitch: TwitchBridge | null = null;
   panels.etas = etas;
   // 1.0's airframe/manifest safety net, still being checked against real flights: see services/airframeMonitor.ts.
-  const airframe = new AirframeMonitor({ store, feed: liveFeed, aero: aeroPublic, send: sendDm, logger: log });
+  const airframe = new AirframeMonitor({ store, feed: liveFeed, aero: aeroPublic, send: sendDm, logger: log, enabled: () => opts.preflightManifestOn?.() !== false });
   const departures = new DepartureWarnings(store, jobs, new FlightTimes(store, airports), async (discordId, content) => (await notifier?.dm(discordId, content)) === true, {
     logger: log,
     live,
     aero: aeroPublic,
     airframe,
+    radarOn: () => opts.preflightRadarOn?.() !== false,
+    lockedOn: () => opts.preflightLockedOn?.() !== false,
+    manifestOn: () => opts.preflightManifestOn?.() !== false,
   });
   // 1.0's flight-plan advisory, still being checked against real flights: see services/flightAdvisor.ts.
-  const advisor = new FlightAdvisor({ store, feed: liveFeed, send: sendDm, simbrief, logger: log });
+  const advisor = new FlightAdvisor({ store, feed: liveFeed, send: sendDm, simbrief, logger: log, enabled: () => opts.flightAdvisoryOn?.() !== false });
   // A short note once a day to one person, when a host has named them (nothing is sent otherwise).
   let airlineSeen: { at: number; name: string | null } | null = null;
   const airlineOf = async (userId: string): Promise<string | null> => {
@@ -528,6 +539,9 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     airframe,
     feed: liveFeed,
     simbrief,
+    radarOn: () => opts.preflightRadarOn?.() !== false,
+    lockedOn: () => opts.preflightLockedOn?.() !== false,
+    manifestOn: () => opts.preflightManifestOn?.() !== false,
     managerCheck: async (panel) => (await notifier?.managerCheck(panel.guildId, managerRoles(store, panel))) ?? { ids: [], found: 0, readable: true },
     log,
     now: appNow,

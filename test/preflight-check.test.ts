@@ -12,7 +12,7 @@ const noDeps: PreflightDeps = { live: null, aero: null, airframe: null };
 describe('preflightStatus', () => {
   it('is null throughout with nothing wired up', async () => {
     const s = await preflightStatus(noDeps, PANEL, 1, 'd1', 55);
-    assert.deepEqual(s, { radar: null, trackingOn: true, locked: 'unknown', manifest: null });
+    assert.deepEqual(s, { radar: null, trackingOn: true, radarOn: true, locked: 'unknown', manifest: null });
   });
 
   it('reads radar straight from the live tracker, but only when live tracking is on', async () => {
@@ -56,14 +56,38 @@ describe('preflightStatus', () => {
     const airframe = { statusFor: () => null, cacheWarm: () => false };
     assert.equal((await preflightStatus({ ...noDeps, airframe }, { ...PANEL, fshubAirlineId: null }, 7, 'd1', null)).manifest, null);
   });
+
+  it('skips each check, and reads as off, once the server owner has switched it off - radar, lock and manifest independently', async () => {
+    const status: LiveStatus = { state: 'airborne', phase: null, dep: null, arr: null, flightId: null, checkedAt: 0 };
+    const live = { statusOf: () => status };
+    const aero = { pilotAircraftOwner: async () => ({ airlineId: 9001, businessId: 1 }) };
+    const airframe = { statusFor: () => 'ok' as const, cacheWarm: () => true };
+    const allOn = await preflightStatus({ live, aero, airframe }, PANEL, 7, 'd1', 55);
+    assert.deepEqual(allOn, { radar: status, trackingOn: true, radarOn: true, locked: 'this_airline', manifest: 'ok' });
+
+    const radarOff = await preflightStatus({ live, aero, airframe, radarOn: () => false }, PANEL, 7, 'd1', 55);
+    assert.equal(radarOff.radar, null);
+    assert.equal(radarOff.radarOn, false);
+    assert.equal(radarOff.locked, 'this_airline', 'the other two checks are unaffected');
+    assert.equal(radarOff.manifest, 'ok');
+
+    const lockedOff = await preflightStatus({ live, aero, airframe, lockedOn: () => false }, PANEL, 7, 'd1', 55);
+    assert.equal(lockedOff.locked, 'unknown');
+    assert.deepEqual(lockedOff.radar, status, 'unaffected');
+
+    const manifestOff = await preflightStatus({ live, aero, airframe, manifestOn: () => false }, PANEL, 7, 'd1', 55);
+    assert.equal(manifestOff.manifest, null);
+    assert.equal(manifestOff.locked, 'this_airline', 'unaffected');
+  });
 });
 
 describe('the lines a preflight check (or the radar-contact DM) can say', () => {
-  it('radarLine: off, not checked yet, missing, or confirmed', () => {
-    assert.match(radarLine({ radar: null, trackingOn: false }), /isn't checked/);
-    assert.match(radarLine({ radar: null, trackingOn: true }), /hasn't been checked yet/);
-    assert.match(radarLine({ radar: { state: 'offline', phase: null, dep: null, arr: null, flightId: null, checkedAt: 0 }, trackingOn: true }), /does not have radar contact/);
-    assert.match(radarLine({ radar: { state: 'ground', phase: null, dep: null, arr: null, flightId: null, checkedAt: 0 }, trackingOn: true }), /has radar contact/);
+  it('radarLine: off, not checked yet, missing, confirmed, or nothing when the owner switched the check off', () => {
+    assert.match(radarLine({ radar: null, trackingOn: false })!, /isn't checked/);
+    assert.match(radarLine({ radar: null, trackingOn: true })!, /hasn't been checked yet/);
+    assert.match(radarLine({ radar: { state: 'offline', phase: null, dep: null, arr: null, flightId: null, checkedAt: 0 }, trackingOn: true })!, /does not have radar contact/);
+    assert.match(radarLine({ radar: { state: 'ground', phase: null, dep: null, arr: null, flightId: null, checkedAt: 0 }, trackingOn: true })!, /has radar contact/);
+    assert.equal(radarLine({ radar: null, trackingOn: true, radarOn: false }), null);
   });
 
   it('lockedLine: a line for each known state, and null when unknown (nothing to say)', () => {

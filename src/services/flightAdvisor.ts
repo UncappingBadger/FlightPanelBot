@@ -216,6 +216,10 @@ export interface FlightAdvisorDeps {
   now?: () => number;
   /** How far outside the window counts as worth an advisory, in ms; `ADVISORY_GRACE_DEFAULT_MS` when left out. */
   graceMs?: number;
+  /** The server owner's own on/off switch for the early/late landing-time advisory (the Flight monitoring options page), read
+   *  live so a flip takes effect without a restart. Left out, or returning anything but `false`, means on. Off, `run()` does no
+   *  feed reads at all and clears whatever it last knew, rather than leaving stale advisories behind. */
+  enabled?: () => boolean;
 }
 
 /**
@@ -251,6 +255,10 @@ export class FlightAdvisor {
   /** One pass over every panel that follows flights live. Returns how many advisories are live after this pass (not how many
    *  are new: see the debug log for that, while 1.0 is still being checked against real flights). */
   async run(): Promise<number> {
+    if (this.d.enabled?.() === false) {
+      this.current = new Map();
+      return 0;
+    }
     const now = this.now();
     if (this.lastPollAt !== null && since(this.lastPollAt, now) < POLL_MS) return this.current.size;
     this.lastPollAt = now;

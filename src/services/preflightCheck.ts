@@ -22,12 +22,16 @@ import { matchesLeg } from './simbriefWind.js';
 export type LockStatus = 'this_airline' | 'other_airline' | 'none' | 'unknown';
 
 export interface PreflightStatus {
-  /** Null when live tracking is off for the panel, or nothing has been seen of this pilot yet. */
+  /** Null when the owner has switched this check off, live tracking is off for the panel, or nothing has been seen of this pilot yet. */
   radar: LiveStatus | null;
   trackingOn: boolean;
+  /** False when the server owner has switched the "FsHub radar contact" check off on the Preflight options page: `radarLine`
+   *  says nothing at all in that case, rather than the "live tracking is off" line `trackingOn: false` otherwise shows. */
+  radarOn: boolean;
   locked: LockStatus;
   /** `'warming_up'` right after a restart, before this airline's manifest cache has completed its first read (which takes a
-   *  few minutes - see airframeMonitor.ts); null when nothing is known for some other reason (not followed, say). */
+   *  few minutes - see airframeMonitor.ts); null when nothing is known for some other reason (not followed, or the owner has
+   *  switched the manifest check off, say). */
   manifest: AirframeProblem | 'ok' | 'warming_up' | null;
 }
 
@@ -35,6 +39,12 @@ export interface PreflightDeps {
   live: Pick<LiveTracker, 'statusOf'> | null;
   aero: Pick<AeroconomyClient, 'pilotAircraftOwner'> | null;
   airframe: Pick<AirframeMonitor, 'statusFor' | 'cacheWarm'> | null;
+  /** The server owner's own on/off switch for each check (the Preflight options page), read live so a flip takes effect
+   *  without a restart - same idiom as Doris's and the daily backup's own switches. Left out, or returning anything but
+   *  `false`, means on: that is how every install before this page existed keeps behaving. */
+  radarOn?: () => boolean;
+  lockedOn?: () => boolean;
+  manifestOn?: () => boolean;
 }
 
 export async function preflightStatus(
@@ -44,9 +54,12 @@ export async function preflightStatus(
   discordId: string,
   fshubId: number | null,
 ): Promise<PreflightStatus> {
-  const radar = panel.liveTracking && deps.live ? deps.live.statusOf(discordId) : null;
+  const radarOn = deps.radarOn?.() !== false;
+  const lockedOn = deps.lockedOn?.() !== false;
+  const manifestOn = deps.manifestOn?.() !== false;
+  const radar = radarOn && panel.liveTracking && deps.live ? deps.live.statusOf(discordId) : null;
   let locked: LockStatus = 'unknown';
-  if (deps.aero && fshubId !== null) {
+  if (lockedOn && deps.aero && fshubId !== null) {
     try {
       const owner = await deps.aero.pilotAircraftOwner(fshubId);
       locked = owner === null ? 'none' : owner.airlineId === panel.fshubAirlineId ? 'this_airline' : 'other_airline';
@@ -54,15 +67,17 @@ export async function preflightStatus(
       locked = 'unknown';
     }
   }
-  let manifest: PreflightStatus['manifest'] = deps.airframe ? deps.airframe.statusFor(jobId) : null;
-  if (manifest === null && deps.airframe && panel.fshubAirlineId !== null && !deps.airframe.cacheWarm(panel.fshubAirlineId)) {
+  let manifest: PreflightStatus['manifest'] = manifestOn && deps.airframe ? deps.airframe.statusFor(jobId) : null;
+  if (manifest === null && manifestOn && deps.airframe && panel.fshubAirlineId !== null && !deps.airframe.cacheWarm(panel.fshubAirlineId)) {
     manifest = 'warming_up';
   }
-  return { radar, trackingOn: panel.liveTracking, locked, manifest };
+  return { radar, trackingOn: panel.liveTracking, radarOn, locked, manifest };
 }
 
-/** The radar-contact line: a plain statement, not the confirmed/missing split departureWarnings.ts's own DM uses. */
-export function radarLine(status: Pick<PreflightStatus, 'radar' | 'trackingOn'>): string {
+/** The radar-contact line: a plain statement, not the confirmed/missing split departureWarnings.ts's own DM uses. Null when
+ *  the owner has switched this check off. */
+export function radarLine(status: Pick<PreflightStatus, 'radar' | 'trackingOn'> & Partial<Pick<PreflightStatus, 'radarOn'>>): string | null {
+  if (status.radarOn === false) return null;
   if (!status.trackingOn) return "ℹ️ Live tracking is off for this airline, so FsHub radar contact isn't checked.";
   if (!status.radar) return "ℹ️ FsHub radar contact hasn't been checked yet - give it a minute after taxiing out.";
   return status.radar.state === 'offline' ? '⚠️ FsHub does not have radar contact with your aircraft.' : '✅ FsHub has radar contact with your aircraft.';

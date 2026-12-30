@@ -23,6 +23,15 @@ export interface HostSettings {
   dailyBackup?: boolean;
   /** False when the owner has switched Doris, the flight attendant, off (services/doris.ts). Absent (and not written) otherwise: she is on. */
   doris?: boolean;
+  /** False when the owner has switched off the "FsHub radar contact" preflight check (services/preflightCheck.ts), in the mandatory
+   *  radar-contact DM and the Preflight Checklist alike. Absent (and not written) otherwise: it is on. */
+  preflightRadar?: boolean;
+  /** False when the owner has switched off the "Aeroconomy lock" preflight check. Absent (and not written) otherwise: it is on. */
+  preflightLocked?: boolean;
+  /** False when the owner has switched off the "Aeroconomy manifest" preflight check. Absent (and not written) otherwise: it is on. */
+  preflightManifest?: boolean;
+  /** False when the owner has switched off the early/late landing-time advisory (services/flightAdvisor.ts). Absent (and not written) otherwise: it is on. */
+  flightAdvisory?: boolean;
   /**
    * Optional: the host's FsHub personal access token. With it the bot checks the pilot IDs people type and
    * can read an airline's FsHub roster. Empty means the bot never contacts FsHub. (Older versions kept a
@@ -69,6 +78,10 @@ const FileSchema = z.object({
   logLevel: z.enum(['debug', 'info', 'warn', 'error']).default('info').catch('info'),
   dailyBackup: z.boolean().default(true).catch(true),
   doris: z.boolean().default(true).catch(true),
+  preflightRadar: z.boolean().default(true).catch(true),
+  preflightLocked: z.boolean().default(true).catch(true),
+  preflightManifest: z.boolean().default(true).catch(true),
+  flightAdvisory: z.boolean().default(true).catch(true),
   fshubAccessToken: z.string().default('').catch(''),
   dailyNoteUserId: z.string().default('').catch(''),
   dailyNoteFromHour: z.number().int().min(0).max(23).default(14).catch(14),
@@ -135,6 +148,10 @@ export function loadSettings(paths: HostPaths): HostSettings {
     logLevel: parsed.logLevel,
     ...(parsed.dailyBackup ? {} : { dailyBackup: false }),
     ...(parsed.doris ? {} : { doris: false }),
+    ...(parsed.preflightRadar ? {} : { preflightRadar: false }),
+    ...(parsed.preflightLocked ? {} : { preflightLocked: false }),
+    ...(parsed.preflightManifest ? {} : { preflightManifest: false }),
+    ...(parsed.flightAdvisory ? {} : { flightAdvisory: false }),
     fshubAccessToken: normalizeFsHubToken(parsed.fshubAccessToken),
     ...(/^\d{15,21}$/.test(noteUser) ? { dailyNote: { userId: noteUser, ...dailyHours(parsed.dailyNoteFromHour, parsed.dailyNoteToHour) } } : {}),
     ...(channel || clientId

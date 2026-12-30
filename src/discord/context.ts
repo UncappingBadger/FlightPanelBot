@@ -105,6 +105,11 @@ export interface BotContext {
   feed?: Pick<LiveFeed, 'airlineFlights'> | null;
   /** Reads a pilot's own filed SimBrief plan, for the same "which held leg is this" question before they are airborne (services/preflightCheck.ts's `activeJobIds`); absent or null in tests that do not use it. */
   simbrief?: Pick<SimbriefClient, 'latestOfp'> | null;
+  /** The server owner's own on/off switches for the three preflight checks (the Preflight options page), read live so a flip takes
+   *  effect without a restart; left out, or returning anything but `false`, means on. */
+  radarOn?: () => boolean;
+  lockedOn?: () => boolean;
+  manifestOn?: () => boolean;
   /** The one moment each hour at which all the hourly checks happen; absent in tests that do not use it. */
   slot?: HourlySlot;
   /** Keeps each role's task menu posted in its channel; absent in tests that do not use it. */

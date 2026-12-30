@@ -79,6 +79,9 @@ export class DepartureWarnings {
   private readonly live: Pick<LiveTracker, 'statusOf'> | null;
   private readonly aero: Pick<AeroconomyClient, 'pilotAircraftOwner'> | null;
   private readonly airframe: Pick<AirframeMonitor, 'statusFor' | 'cacheWarm'> | null;
+  private readonly radarOn?: () => boolean;
+  private readonly lockedOn?: () => boolean;
+  private readonly manifestOn?: () => boolean;
 
   constructor(
     private readonly store: Store,
@@ -91,6 +94,12 @@ export class DepartureWarnings {
       live?: Pick<LiveTracker, 'statusOf'>;
       aero?: Pick<AeroconomyClient, 'pilotAircraftOwner'>;
       airframe?: Pick<AirframeMonitor, 'statusFor' | 'cacheWarm'>;
+      /** The server owner's own on/off switches for the three preflight checks (the Preflight options page), read live so a
+       *  flip takes effect without a restart; left out, or returning anything but `false`, means on. `radarOn` gates the whole
+       *  mandatory radar-contact DM, since that message exists to report radar contact in the first place. */
+      radarOn?: () => boolean;
+      lockedOn?: () => boolean;
+      manifestOn?: () => boolean;
     } = {},
   ) {
     this.now = opts.now ?? appNow;
@@ -98,6 +107,9 @@ export class DepartureWarnings {
     this.live = opts.live ?? null;
     this.aero = opts.aero ?? null;
     this.airframe = opts.airframe ?? null;
+    this.radarOn = opts.radarOn;
+    this.lockedOn = opts.lockedOn;
+    this.manifestOn = opts.manifestOn;
   }
 
   /**
@@ -165,7 +177,7 @@ export class DepartureWarnings {
       const lead = panel.departWarningMinutes * MINUTE;
       // The radar-contact check needs a real live tracker to tell offline from on: without one there is nothing to check, so it is
       // left out entirely rather than warning everyone on the panel that nothing can be seen.
-      const radarEnabled = panel.liveTracking && this.live !== null;
+      const radarEnabled = panel.liveTracking && this.live !== null && this.radarOn?.() !== false;
       // Shared by every flight of this panel checked below, rather than read again for each one (neither depends on which flight
       // it is). Worked out at most once, and only if a flight of this panel actually needs it.
       let panelLookups: { ferryFlightIds: Set<number>; used: Map<number, number> } | undefined;
@@ -233,7 +245,7 @@ export class DepartureWarnings {
 
             const status = this.live!.statusOf(target.discordId);
             const confirmed = status !== null && status.state !== 'offline';
-            const extra = await preflightStatus({ live: this.live, aero: this.aero, airframe: this.airframe }, panel, job.id, target.discordId, this.store.getPilotId(target.discordId));
+            const extra = await preflightStatus({ live: this.live, aero: this.aero, airframe: this.airframe, radarOn: this.radarOn, lockedOn: this.lockedOn, manifestOn: this.manifestOn }, panel, job.id, target.discordId, this.store.getPilotId(target.discordId));
             const content = confirmed ? radarContactConfirmed(panel, plan, extra) : radarContactMissing(panel, plan, extra);
             let ok = false;
             try {

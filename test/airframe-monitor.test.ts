@@ -252,6 +252,24 @@ describe('AirframeMonitor: following the panels that follow flights live', () =>
     assert.equal(mon.forJob(idOf('a')), null);
   });
 
+  it('does nothing at all, and clears what it knew, once the server owner switches the manifest check off', async () => {
+    let on = true;
+    const switchable = new AirframeMonitor({ store: h.store, feed, aero, now: () => h.clock.now, enabled: () => on });
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest()]);
+    feed.flights = [flight()];
+    await switchable.run();
+    await switchable.idle();
+    h.clock.advance(2 * MIN);
+    await switchable.run();
+    assert.equal(switchable.statusFor(idOf('a')), 'ok', 'checked clean before the switch');
+    on = false;
+    aero.manifestCalls = [];
+    await switchable.run();
+    assert.deepEqual(aero.manifestCalls, [], 'no Aeroconomy read at all while off');
+    assert.equal(switchable.statusFor(idOf('a')), null, 'the stale status from before the switch is cleared, not left showing');
+  });
+
   it('does not throw, and keeps nothing live, when the feed is down', async () => {
     feed.failing = true;
     await assert.doesNotReject(() => mon.run());

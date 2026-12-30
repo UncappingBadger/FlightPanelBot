@@ -243,7 +243,17 @@ export async function startWebServer(opts: WebOptions): Promise<WebServer> {
     }
 
     if (req.method === 'GET' && url.pathname === '/') return send(res, 200, renderPage(opts.version), 'text/html; charset=utf-8');
-    if (req.method === 'GET' && url.pathname === '/api/state') return json(res, 200, { ...opts.supervisor.state(), update: opts.updates.status(), ...(opts.backups ? { backup: opts.backups.status() } : {}), sponsor: BUILT_IN_SPONSOR });
+    if (req.method === 'GET' && url.pathname === '/api/state') {
+      const s = loadSettings(opts.paths);
+      return json(res, 200, {
+        ...opts.supervisor.state(),
+        update: opts.updates.status(),
+        ...(opts.backups ? { backup: opts.backups.status() } : {}),
+        preflight: { radar: s.preflightRadar !== false, locked: s.preflightLocked !== false, manifest: s.preflightManifest !== false },
+        flightAdvisory: s.flightAdvisory !== false,
+        sponsor: BUILT_IN_SPONSOR,
+      });
+    }
     // Every scheduled check's and outside connection's last outcome, for the Status tab. Empty while the bot is not running.
     if (req.method === 'GET' && url.pathname === '/api/status') {
       const health = opts.supervisor.health();
@@ -392,6 +402,32 @@ export async function startWebServer(opts: WebOptions): Promise<WebServer> {
         else current.doris = false;
         saveSettings(opts.paths, current);
         return json(res, 200, dorisView());
+      }
+
+      // Switch any of the three preflight checks on or off; only the ones named in the body change. Works at once: the bot asks
+      // live each time it would check (preflightCheck.ts's preflightStatus, departureWarnings.ts, airframeMonitor.ts).
+      case '/api/preflight': {
+        for (const key of ['radar', 'locked', 'manifest']) {
+          const v = body[key];
+          if (v !== undefined && typeof v !== 'boolean') throw new HttpError(400, `Say whether the ${key} check is on.`);
+        }
+        const current = loadSettings(opts.paths);
+        const { radar, locked, manifest } = body as { radar?: boolean; locked?: boolean; manifest?: boolean };
+        if (radar !== undefined) { if (radar) delete current.preflightRadar; else current.preflightRadar = false; }
+        if (locked !== undefined) { if (locked) delete current.preflightLocked; else current.preflightLocked = false; }
+        if (manifest !== undefined) { if (manifest) delete current.preflightManifest; else current.preflightManifest = false; }
+        saveSettings(opts.paths, current);
+        return json(res, 200, { radar: current.preflightRadar !== false, locked: current.preflightLocked !== false, manifest: current.preflightManifest !== false });
+      }
+
+      // Switch the early/late landing-time advisory on or off. Works at once: the bot asks live each poll (flightAdvisor.ts).
+      case '/api/flight-advisory': {
+        if (typeof body.enabled !== 'boolean') throw new HttpError(400, 'Say whether the early/late landing advisory is on.');
+        const current = loadSettings(opts.paths);
+        if (body.enabled) delete current.flightAdvisory;
+        else current.flightAdvisory = false;
+        saveSettings(opts.paths, current);
+        return json(res, 200, { on: current.flightAdvisory !== false });
       }
 
       case '/api/google-key': {

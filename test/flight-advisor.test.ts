@@ -199,6 +199,19 @@ describe('FlightAdvisor: following the panels that follow flights live', () => {
     assert.deepEqual(advisor.all(), []);
   });
 
+  it('does nothing at all, and clears what it knew, once the server owner switches the advisory off', async () => {
+    let on = true;
+    const switchable = new FlightAdvisor({ store: h.store, feed, now: () => h.clock.now, enabled: () => on });
+    feed.flights = [flight({ etaMinutes: 400 })];
+    await switchable.run();
+    assert.ok(switchable.forJob(idOf('a')), 'an advisory is live before the switch');
+    on = false;
+    feed.calls = [];
+    await switchable.run();
+    assert.deepEqual(feed.calls, [], 'no feed read at all while off');
+    assert.equal(switchable.forJob(idOf('a')), null, 'the stale advisory from before the switch is cleared, not left showing');
+  });
+
   it('does not ask the feed again inside its own poll interval, but does once enough time has passed', async () => {
     feed.flights = [flight({ etaMinutes: 400 })];
     await advisor.run();

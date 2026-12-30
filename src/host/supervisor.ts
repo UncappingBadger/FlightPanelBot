@@ -214,6 +214,10 @@ export class Supervisor {
         log: this.o.log,
         registerCommands: true,
         dorisOn: () => loadSettings(this.o.paths).doris !== false,
+        preflightRadarOn: () => loadSettings(this.o.paths).preflightRadar !== false,
+        preflightLockedOn: () => loadSettings(this.o.paths).preflightLocked !== false,
+        preflightManifestOn: () => loadSettings(this.o.paths).preflightManifest !== false,
+        flightAdvisoryOn: () => loadSettings(this.o.paths).flightAdvisory !== false,
         onServers: (servers) => {
           if (generation !== this.generation) return;
           this.servers = servers;

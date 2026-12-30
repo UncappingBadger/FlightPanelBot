@@ -87,6 +87,10 @@ export interface AirframeMonitorDeps {
   send?: SendDm;
   logger?: Logger;
   now?: () => number;
+  /** The server owner's own on/off switch for the manifest check (the Preflight options page), read live so a flip takes effect
+   *  without a restart. Left out, or returning anything but `false`, means on. Off, `run()` does no feed or Aeroconomy reads at
+   *  all for this check and clears whatever it last knew, rather than leaving stale statuses behind. */
+  enabled?: () => boolean;
 }
 
 /** The problem itself, in words, with no heading: shared by `warningText` and the preflight checklist (preflightCheck.ts). */
@@ -165,6 +169,10 @@ export class AirframeMonitor {
   }
 
   async run(): Promise<number> {
+    if (this.d.enabled?.() === false) {
+      this.current = new Map();
+      return 0;
+    }
     const now = this.now();
     if (this.lastPollAt !== null && since(this.lastPollAt, now) < POLL_MS) return this.current.size;
     this.lastPollAt = now;

@@ -927,13 +927,14 @@ describe('warning a pilot before the latest take-off', () => {
       }
     }
     type Manifest = { kind: 'not_detected' | 'no_manifest' | 'not_assigned' } | { kind: 'wrong_aircraft'; manifestSerial: number } | 'ok';
-    const withLive = (extra: { aero?: FakeAero; airframe?: { statusFor(jobId: number): Manifest | null; cacheWarm(airlineId: number): boolean } } = {}): void => {
+    const withLive = (extra: { aero?: FakeAero; airframe?: { statusFor(jobId: number): Manifest | null; cacheWarm(airlineId: number): boolean }; radarOn?: () => boolean } = {}): void => {
       live = new FakeLive();
       svc = new DepartureWarnings(h.store, h.jobs, { forLeg: async (_panel, dep, arr) => durations.get(`${dep}-${arr}`) ?? null }, async (id, content) => (sent.push({ to: id, content }), deliverable), {
         now: () => h.clock.now,
         live,
         aero: extra.aero,
         airframe: extra.airframe,
+        radarOn: extra.radarOn,
       });
     };
 
@@ -1003,6 +1004,15 @@ describe('warning a pilot before the latest take-off', () => {
       await run();
       const radar = to(USER_A).find((s) => s.content.includes('📡'))!.content;
       assert.doesNotMatch(radar, /locked to you|Aeroconomy's manifest/);
+    });
+
+    it('sends no radar-contact message at all once the server owner switches that check off', async () => {
+      withLive({ radarOn: () => false });
+      taken();
+      live.statuses.set(USER_A.discordId, 'ground');
+      h.clock.now = at(4.5);
+      await run();
+      assert.equal(sent.find((s) => s.content.includes('📡')), undefined, 'no radar-contact message of either kind, to anyone');
     });
 
     it('warns the pilot when FsHub shows them offline, or nothing at all', async () => {
