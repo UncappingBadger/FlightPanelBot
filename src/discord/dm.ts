@@ -23,7 +23,7 @@ import { switchRemarks } from '../services/hardLanding.js';
 import { looksLikeMetar } from '../services/metar.js';
 import { parsePilotId } from '../services/pilotId.js';
 import { legHolderId, sheetNameOf, sheetNamesFor, usableSheetName } from '../services/pilotNames.js';
-import { lockedLine, manifestLine, preflightStatus, radarLine } from '../services/preflightCheck.js';
+import { activeJobIds, lockedLine, manifestLine, preflightStatus, radarLine } from '../services/preflightCheck.js';
 import { aliasNote, expandAircraftTypes } from '../services/aircraftAliases.js';
 import { availableFor } from '../services/availability.js';
 import { dayCode } from '../services/flightIds.js';
@@ -570,18 +570,22 @@ async function showMine(ctx: BotContext, interaction: ButtonInteraction, panelId
 
 /**
  * The Preflight Checklist, for one panel: whether FsHub radar contact, an Aeroconomy lock and a leg's own manifest are all
- * confirmed, for every leg of this panel the pilot is flying - the same three checks the mandatory radar-contact message
- * makes automatically near departure (services/preflightCheck.ts), so nobody has to take off wondering whether that system
- * is even working. "Flying" here is `legHolderId`: a real Discord reservation, or a sheet name the bot can tie to one
- * Discord account - the same resolution the mandatory DMs themselves use. Returns `[]` when the pilot is flying nothing here.
+ * confirmed, for the leg of this panel the pilot is actually flying right now - the same three checks the mandatory
+ * radar-contact message makes automatically near departure (services/preflightCheck.ts), so nobody has to take off
+ * wondering whether that system is even working. "Flying" here is `legHolderId`: a real Discord reservation, or a sheet
+ * name the bot can tie to one Discord account - the same resolution the mandatory DMs themselves use. When the pilot holds
+ * more than one leg here (their next one already, say), `activeJobIds` narrows this down to the one actually in progress,
+ * rather than reporting on a flight they have not started yet. Returns `[]` when the pilot is flying nothing here.
  */
 async function preflightBlocksFor(ctx: BotContext, panel: Panel, discordId: string): Promise<string[]> {
-  const mine = ctx.store.listOpenJobViews(panel.id).flatMap((view) => view.legs.filter((leg) => legHolderId(ctx.store, leg) === discordId).map((leg) => ({ view, leg })));
+  const views = ctx.store.listOpenJobViews(panel.id);
+  const mine = views.flatMap((view) => view.legs.filter((leg) => legHolderId(ctx.store, leg) === discordId).map((leg) => ({ view, leg })));
   if (mine.length === 0) return [];
   const fshubId = ctx.store.getPilotId(discordId);
   const deps = { live: ctx.live ?? null, aero: ctx.aero ?? null, airframe: ctx.airframe ?? null };
+  const activeIds = await activeJobIds({ feed: ctx.feed ?? null, simbrief: ctx.simbrief ?? null }, panel, views, mine, ctx.now(), ctx.store.getSimbriefId(discordId));
   const blocks: string[] = [];
-  for (const { view, leg } of mine) {
+  for (const { view, leg } of mine.filter((m) => activeIds.has(m.view.job.id))) {
     const status = await preflightStatus(deps, panel, view.job.id, discordId, fshubId);
     const head = `🛫 **${plainText(truncate(panel.airlineName, 60))}**: **${view.job.code}** (${routeText([{ dep: leg.dep, arr: leg.arr }])})`;
     blocks.push([head, radarLine(status), lockedLine(status.locked), manifestLine(status.manifest)].filter((l): l is string => l !== null).join('\n'));

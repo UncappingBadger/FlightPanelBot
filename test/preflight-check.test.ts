@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
-import { lockedLine, manifestLine, preflightStatus, radarLine, type PreflightDeps } from '../src/services/preflightCheck.js';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { activeJobIds, lockedLine, manifestLine, preflightStatus, radarLine, type PreflightDeps } from '../src/services/preflightCheck.js';
 import type { LiveStatus } from '../src/services/liveTracker.js';
+import type { AirlineFlight } from '../src/fshub/liveFeed.js';
+import type { SimbriefOfp } from '../src/simbrief/client.js';
+import { makeHarness, sj, T0, type Harness } from './helpers.js';
 
 const PANEL = { liveTracking: true, fshubAirlineId: 9001 };
 const noDeps: PreflightDeps = { live: null, aero: null, airframe: null };
@@ -65,5 +68,86 @@ describe('the lines a preflight check (or the radar-contact DM) can say', () => 
     assert.match(manifestLine({ kind: 'no_manifest' })!, /Aeroconomy has no manifest for this leg right now/);
     assert.match(manifestLine({ kind: 'wrong_aircraft', manifestSerial: 42 })!, /serial 42/);
     assert.equal(manifestLine(null), null);
+  });
+});
+
+/**
+ * `activeJobIds`: of several legs a pilot holds on one panel, which is the one actually being flown right now, so the
+ * Preflight Checklist does not report on a flight they have reserved but not yet started (see preflightCheck.ts's own doc).
+ */
+describe('activeJobIds: telling a pilot\'s current leg apart from one they only hold for later', () => {
+  let h: Harness;
+  const noDeps = { feed: null, simbrief: null };
+
+  beforeEach(async () => {
+    h = await makeHarness();
+  });
+  afterEach(async () => {
+    await h.close();
+  });
+
+  const flight = (over: Partial<AirlineFlight> = {}): AirlineFlight => ({
+    flightId: 'f1', pilotId: null, callsign: 'TST123', dep: 'EGLL', arr: 'EGKK', phase: 'cruise', onGround: false, etaMinutes: 37,
+    ...over,
+  });
+  const ofp = (over: Partial<SimbriefOfp> = {}): SimbriefOfp => ({ originIcao: 'EGLL', originLatDeg: 0, originLonDeg: 0, destinationIcao: 'EGKK', flightNumber: null, fixes: [], ...over });
+
+  it('returns every held leg unchanged when there is only one, without asking feed or simbrief at all', async () => {
+    h.jobs.sync(h.panel.id, [sj('a', 'EGLL-EGKK')]);
+    const views = h.store.listOpenJobViews(h.panel.id);
+    const mine = [{ view: views[0]!, leg: views[0]!.legs[0]! }];
+    const ids = await activeJobIds(noDeps, h.panel, views, mine, T0, null);
+    assert.deepEqual(ids, new Set([views[0]!.job.id]));
+  });
+
+  it('narrows to the leg a live flight of the airline matches, among several held', async () => {
+    h.jobs.sync(h.panel.id, [sj('a', 'EGLL-EGKK'), sj('b', 'EGKK-EGCC')]);
+    const views = h.store.listOpenJobViews(h.panel.id);
+    const mine = views.map((view) => ({ view, leg: view.legs[0]! }));
+    const b = views.find((v) => v.job.code.includes('002'))!;
+    const feed = { airlineFlights: async () => [flight({ dep: 'EGKK', arr: 'EGCC' })] };
+    const ids = await activeJobIds({ feed, simbrief: null }, h.panel, views, mine, T0, null);
+    assert.deepEqual(ids, new Set([b.job.id]));
+  });
+
+  it('falls back to the filed SimBrief plan once nothing is airborne yet', async () => {
+    h.jobs.sync(h.panel.id, [sj('a', 'EGLL-EGKK'), sj('b', 'EGKK-EGCC')]);
+    const views = h.store.listOpenJobViews(h.panel.id);
+    const mine = views.map((view) => ({ view, leg: view.legs[0]! }));
+    const b = views.find((v) => v.job.code.includes('002'))!;
+    const simbrief = { latestOfp: async () => ofp({ originIcao: 'EGKK', destinationIcao: 'EGCC' }) };
+    const ids = await activeJobIds({ feed: null, simbrief }, h.panel, views, mine, T0, 32411);
+    assert.deepEqual(ids, new Set([b.job.id]));
+  });
+
+  it('prefers a live match over the filed plan when both are there', async () => {
+    h.jobs.sync(h.panel.id, [sj('a', 'EGLL-EGKK'), sj('b', 'EGKK-EGCC')]);
+    const views = h.store.listOpenJobViews(h.panel.id);
+    const mine = views.map((view) => ({ view, leg: view.legs[0]! }));
+    const a = views.find((v) => v.job.code.includes('001'))!;
+    const feed = { airlineFlights: async () => [flight({ dep: 'EGLL', arr: 'EGKK' })] };
+    const simbrief = { latestOfp: async () => ofp({ originIcao: 'EGKK', destinationIcao: 'EGCC' }) };
+    const ids = await activeJobIds({ feed, simbrief }, h.panel, views, mine, T0, 32411);
+    assert.deepEqual(ids, new Set([a.job.id]));
+  });
+
+  it('shows every held leg rather than none, when nothing is airborne and nothing is filed either', async () => {
+    h.jobs.sync(h.panel.id, [sj('a', 'EGLL-EGKK'), sj('b', 'EGKK-EGCC')]);
+    const views = h.store.listOpenJobViews(h.panel.id);
+    const mine = views.map((view) => ({ view, leg: view.legs[0]! }));
+    const feed = { airlineFlights: async () => [] };
+    const simbrief = { latestOfp: async () => null };
+    const ids = await activeJobIds({ feed, simbrief }, h.panel, views, mine, T0, 32411);
+    assert.deepEqual(ids, new Set(mine.map((m) => m.view.job.id)));
+  });
+
+  it('falls back the same way when the feed or simbrief itself fails, rather than throwing', async () => {
+    h.jobs.sync(h.panel.id, [sj('a', 'EGLL-EGKK'), sj('b', 'EGKK-EGCC')]);
+    const views = h.store.listOpenJobViews(h.panel.id);
+    const mine = views.map((view) => ({ view, leg: view.legs[0]! }));
+    const feed = { airlineFlights: async () => Promise.reject(new Error('down')) };
+    const simbrief = { latestOfp: async () => Promise.reject(new Error('down')) };
+    const ids = await activeJobIds({ feed, simbrief }, h.panel, views, mine, T0, 32411);
+    assert.deepEqual(ids, new Set(mine.map((m) => m.view.job.id)));
   });
 });

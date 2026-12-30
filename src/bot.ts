@@ -526,6 +526,8 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     live,
     aero: aeroPublic,
     airframe,
+    feed: liveFeed,
+    simbrief,
     managerCheck: async (panel) => (await notifier?.managerCheck(panel.guildId, managerRoles(store, panel))) ?? { ids: [], found: 0, readable: true },
     log,
     now: appNow,

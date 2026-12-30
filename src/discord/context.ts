@@ -11,7 +11,9 @@ import type { AeroconomyClient } from '../aeroconomy/client.js';
 import type { Config } from '../config.js';
 import type { Panel, Store } from '../db/store.js';
 import type { FsHubApi } from '../fshub/client.js';
+import type { LiveFeed } from '../fshub/liveFeed.js';
 import type { MetarClient } from '../metar/client.js';
+import type { SimbriefClient } from '../simbrief/client.js';
 import type { AirframeMonitor } from '../services/airframeMonitor.js';
 import type { AutoCompleter } from '../services/autoComplete.js';
 import type { BankingService } from '../services/banking.js';
@@ -99,6 +101,10 @@ export interface BotContext {
   aero?: Pick<AeroconomyClient, 'pilotAircraftOwner'> | null;
   /** 1.0's airframe/manifest safety net, for the "is the manifest correct" question (services/preflightCheck.ts); absent or null in tests that do not use it. */
   airframe?: Pick<AirframeMonitor, 'statusFor'> | null;
+  /** FsHub's live feed, for telling which of several held legs is the one actually being flown right now (services/preflightCheck.ts's `activeJobIds`); absent or null in tests that do not use it. */
+  feed?: Pick<LiveFeed, 'airlineFlights'> | null;
+  /** Reads a pilot's own filed SimBrief plan, for the same "which held leg is this" question before they are airborne (services/preflightCheck.ts's `activeJobIds`); absent or null in tests that do not use it. */
+  simbrief?: Pick<SimbriefClient, 'latestOfp'> | null;
   /** The one moment each hour at which all the hourly checks happen; absent in tests that do not use it. */
   slot?: HourlySlot;
   /** Keeps each role's task menu posted in its channel; absent in tests that do not use it. */

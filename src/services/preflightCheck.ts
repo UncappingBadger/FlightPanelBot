@@ -9,9 +9,13 @@
  * should have to take off wondering whether the first is even working.
  */
 import type { AeroconomyClient } from '../aeroconomy/client.js';
-import type { Panel } from '../db/store.js';
+import type { JobView, LegView, Panel } from '../db/store.js';
+import type { LiveFeed } from '../fshub/liveFeed.js';
+import type { SimbriefClient } from '../simbrief/client.js';
 import { airframeProblemText, type AirframeMonitor, type AirframeProblem } from './airframeMonitor.js';
+import { callsignCode, isOwnFlight, matchFlight } from './flightEtas.js';
 import type { LiveStatus, LiveTracker } from './liveTracker.js';
+import { matchesLeg } from './simbriefWind.js';
 
 /** Whether an aircraft is locked to the pilot on Aeroconomy right now: for this airline, a different one, none at all, or
  *  unknown (no Aeroconomy client wired up, no FsHub ID on file to ask with, or the request itself failed). */
@@ -73,4 +77,64 @@ export function manifestLine(manifest: AirframeProblem | 'ok' | null): string | 
   if (manifest === null) return null;
   if (manifest === 'ok') return "✅ Aeroconomy's manifest for this leg is correctly assigned to your aircraft.";
   return `⚠️ ${airframeProblemText(manifest)}`;
+}
+
+export interface ActiveLegDeps {
+  feed: Pick<LiveFeed, 'airlineFlights'> | null;
+  simbrief: Pick<SimbriefClient, 'latestOfp'> | null;
+}
+
+/**
+ * Of a pilot's own held legs on one panel, which one(s) they are actually flying right now, rather than just holding for
+ * later - so a pilot who already holds their next leg too is not told about it before they have even started this one
+ * (the "Preflight Checklist" is meant to be about the flight at hand).
+ *
+ * Picked by, in order: a live flight of the airline's own that matches it - the same route, callsign/flight number and
+ * landing-window matching the mandatory radar-contact and flight-advisor checks already use (flightEtas.ts's
+ * `matchFlight`); failing that (nothing is airborne yet), the pilot's own latest filed SimBrief plan, when it is for one
+ * of these legs (simbriefWind.ts's `matchesLeg`, the same plan `flightAdvisor.ts` reads for wind). When there is only one
+ * held leg to begin with, or neither signal picks anything out, every held leg is returned rather than none: showing too
+ * much beats wrongly showing nothing at all.
+ */
+export async function activeJobIds(
+  deps: ActiveLegDeps,
+  panel: Pick<Panel, 'airlineAbbr' | 'prefix'>,
+  views: JobView[],
+  candidates: Array<{ view: JobView; leg: LegView }>,
+  now: number,
+  simbriefId: number | null,
+): Promise<Set<number>> {
+  const all = new Set(candidates.map((c) => c.view.job.id));
+  if (all.size <= 1) return all;
+
+  if (deps.feed) {
+    const abbr = callsignCode(panel);
+    if (abbr) {
+      try {
+        const flights = await deps.feed.airlineFlights(abbr);
+        const live = new Set<number>();
+        for (const f of flights.filter((x) => isOwnFlight(x, abbr))) {
+          const m = matchFlight(f, views, now);
+          if (m && all.has(m.view.job.id)) live.add(m.view.job.id);
+        }
+        if (live.size > 0) return live;
+      } catch {
+        // Nothing live to go on; fall through to the filed plan, then the "show everything" default.
+      }
+    }
+  }
+
+  if (deps.simbrief && simbriefId !== null) {
+    try {
+      const ofp = await deps.simbrief.latestOfp(simbriefId);
+      if (ofp) {
+        const filed = new Set(candidates.filter((c) => matchesLeg(ofp, c.leg.dep, c.leg.arr)).map((c) => c.view.job.id));
+        if (filed.size > 0) return filed;
+      }
+    } catch {
+      // Nothing filed to go on either; fall through to the "show everything" default.
+    }
+  }
+
+  return all;
 }

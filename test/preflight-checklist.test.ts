@@ -74,12 +74,21 @@ describe('the Preflight Checklist button', () => {
     assert.doesNotMatch(text, /locked to you|manifest for this leg/);
   });
 
-  it('lists every leg the pilot is flying, one block each', async () => {
+  it('lists every held leg when it cannot tell which one is current (no feed or SimBrief wired up)', async () => {
     h.jobs.sync(pid, [sj('a', 'EGLL-EGKK'), sj('b', 'EGKK-EGCC')]);
     for (const v of h.jobs.open(pid)) h.jobs.reserve(v.job.id, [1], { discordId: alice.id, username: alice.username });
     const text = (await checklist()).edits[0].content;
     assert.match(text, /TST-001/);
     assert.match(text, /TST-002/);
+  });
+
+  it('reports only the leg actually being flown, once FsHub\'s live feed says which, leaving a later held leg out', async () => {
+    h.jobs.sync(pid, [sj('a', 'EGLL-EGKK'), sj('b', 'EGKK-EGCC')]);
+    for (const v of h.jobs.open(pid)) h.jobs.reserve(v.job.id, [1], { discordId: alice.id, username: alice.username });
+    d.ctx.feed = { airlineFlights: async () => [{ flightId: 'f1', pilotId: null, callsign: 'TST001', dep: 'EGLL', arr: 'EGKK', phase: 'cruise', onGround: false, etaMinutes: 20 }] };
+    const text = (await checklist()).edits[0].content;
+    assert.match(text, /TST-001/);
+    assert.doesNotMatch(text, /TST-002/);
   });
 });
 
