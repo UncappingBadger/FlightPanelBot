@@ -897,6 +897,13 @@ describe('the local setup page', () => {
     });
   });
 
+  describe('the Status tab\'s check list', () => {
+    it('lists the airframe/manifest safety net under Flights & rosters, so a VA can see it is running', async () => {
+      const html = await (await fetch(url('/'))).text();
+      assert.match(html, /\['airframe', 'Airframe\/manifest safety net'\]/);
+    });
+  });
+
   describe("the Status tab's own data (/api/status)", () => {
     it('is empty, and no start-up test is said to be running, while the bot is not running', async () => {
       assert.deepEqual(await (await fetch(url('/api/status'))).json(), { entries: {}, bitInProgress: false });

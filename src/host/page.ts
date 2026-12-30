@@ -1165,7 +1165,7 @@ export function renderPage(version: string): string {
     { name: 'Flights & rosters', items: [
       ['fshub', 'FsHub rosters & flights'], ['autoComplete', 'Auto-complete flown flights'], ['live', 'Live flight tracking'],
       ['etas', 'Expected landing times'], ['monitors', 'Flight monitors (/monitor)'], ['departures', 'Departure warnings'],
-      ['advisor', 'Flight-plan advisory'], ['numbers', "Aeroconomy's flight numbers"],
+      ['advisor', 'Flight-plan advisory'], ['airframe', 'Airframe/manifest safety net'], ['numbers', "Aeroconomy's flight numbers"],
     ] },
     { name: 'Reports', items: [
       ['service', 'Aircraft that need servicing'], ['fleetUpdate', 'Fleet Update'], ['operations', 'Operations Update'],
