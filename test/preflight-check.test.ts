@@ -97,11 +97,12 @@ describe('the lines a preflight check (or the radar-contact DM) can say', () => 
     assert.equal(lockedLine('unknown'), null);
   });
 
-  it('manifestLine: ok, a problem in words, warming up, or null when not checked yet', () => {
+  it('manifestLine: ok, a problem in words, warming up, detecting, or null when not checked yet', () => {
     assert.match(manifestLine('ok')!, /correctly assigned/);
     assert.match(manifestLine({ kind: 'no_manifest' })!, /Aeroconomy has no manifest for this leg right now/);
     assert.match(manifestLine({ kind: 'wrong_aircraft', manifestSerial: 42 })!, /serial 42/);
     assert.match(manifestLine('warming_up')!, /hasn't finished its first read yet/);
+    assert.match(manifestLine('detecting')!, /isn't instant/);
     assert.equal(manifestLine(null), null);
   });
 });

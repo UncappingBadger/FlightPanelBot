@@ -27,7 +27,7 @@
  * Aeroconomy for only what changed - every full reread rereads every contract - this just means a routine restart does not have to
  * pay for one before it can say anything.
  */
-import type { JobView, Panel, Store } from '../db/store.js';
+import type { JobView, LegView, Panel, Store } from '../db/store.js';
 import { plainText, routeText, truncate } from '../util/format.js';
 import type { SendDm } from './departureWarnings.js';
 import { callsignCode, matchFlight, namesOf } from './flightEtas.js';
@@ -48,12 +48,25 @@ const RETRY_AFTER_FAILURE_MS = 10 * MINUTE;
 /** The phase FsHub reports the moment a flight starts rolling for departure (liveFeed.ts's GROUND_PHASES): the trigger to bring a flight's own manifest data forward. */
 const TAXI_OUT_PHASE = 'taxiing_to_runway';
 
+/** How long a flight may read as `not_detected` before the mandatory warning actually fires. Confirmed against production logs
+ *  (2026-12-30, WolfAir Aviation) that FsHub's own `aeroconomy.detected` flag can lag well behind radar contact and the lock
+ *  itself - anywhere from a few minutes to the better part of an hour - before resolving itself with no change on the pilot's
+ *  end at all. So a flight that has only just started taxiing, and whose very first read since then is a miss, is not yet
+ *  treated as a problem worth a DM; see `checkFlight`'s use of `notDetectedSince`. Scoped to `not_detected` alone: the other
+ *  problem kinds come from Aeroconomy's own manifest data, already sitting in the cache, not a live feed signal still catching
+ *  up - there is no equivalent evidence those ones are transient the same way. */
+export const DETECTION_GRACE_MS = 10 * MINUTE;
+
 /** What is wrong, if anything: never more than one of these for a flight at once. */
 export type AirframeProblem =
   | { kind: 'not_detected' }
   | { kind: 'no_manifest' }
   | { kind: 'not_assigned' }
   | { kind: 'wrong_aircraft'; manifestSerial: number };
+
+/** `current`'s own value for a flight: a real problem, `'ok'`, or `'detecting'` - a `not_detected` miss still within
+ *  `DETECTION_GRACE_MS` of when it was first seen, so FsHub's own detection has not yet had a fair chance to catch up. */
+export type AirframeStatus = AirframeProblem | 'ok' | 'detecting';
 
 /**
  * The pure decision: given what FsHub's live feed says about the aircraft a pilot is actually in, and the manifest (if any) Aeroconomy
@@ -142,6 +155,15 @@ export function warningText(panel: Pick<Panel, 'airlineName'>, code: string, cal
   return lines.join('\n');
 }
 
+/** What the bot says, DMed to whoever was warned, once the problem that triggered it has cleared - so nobody is left wondering
+ *  whether a flight they were told about ended up counting after all. */
+export function resolvedText(panel: Pick<Panel, 'airlineName'>, code: string, callsign: string, dep: string, arr: string): string {
+  const airline = plainText(truncate(panel.airlineName, 60));
+  const route = routeText([{ dep, arr }]);
+  const flownAs = callsign !== code ? ` (flying as ${callsign})` : '';
+  return `✈️ **${airline}**: **${code}** (${route})${flownAs} - the aircraft/manifest problem flagged earlier for this leg has cleared; it's back to counting towards the airline's economy normally.`;
+}
+
 /**
  * Follows the same airlines' own in-air flights flightAdvisor.ts does, and for each checks the aircraft/manifest problem above. See the
  * module doc for the caching strategy; `forJob`/`run` otherwise mirror flightAdvisor.ts's own shape.
@@ -151,7 +173,7 @@ export class AirframeMonitor {
   private readonly log: Logger;
   private readonly now: () => number;
   private lastPollAt: number | null = null;
-  private current = new Map<number, AirframeProblem | 'ok'>();
+  private current = new Map<number, AirframeStatus>();
   private readonly cache = new Map<number, Cached>();
   private readonly cacheRefreshedAt = new Map<number, number>();
   /** When each airline was first polled while its manifest cache was not yet warm - for `warmupStatus()`. Left in place once an
@@ -161,6 +183,9 @@ export class AirframeMonitor {
   private readonly refreshing = new Map<number, Promise<void>>();
   /** The last phase seen for each job, to catch the moment a flight first starts taxiing out rather than every poll while it does. */
   private readonly lastPhase = new Map<number, string | null>();
+  /** When each flight first started reading `not_detected` since its current episode began - see `DETECTION_GRACE_MS`. Cleared
+   *  once a flight reads anything else (ok, or a different problem kind). */
+  private readonly notDetectedSince = new Map<number, number>();
   private readonly failedAt = new RetryGate(RETRY_AFTER_FAILURE_MS);
 
   constructor(deps: AirframeMonitorDeps) {
@@ -169,18 +194,20 @@ export class AirframeMonitor {
     this.now = deps.now ?? appNow;
   }
 
-  /** This flight's problem right now, or null when none is live (not followed, or nothing wrong). */
+  /** This flight's problem right now, or null when none is live (not followed, nothing wrong, or a `not_detected` miss still
+   *  within its grace period). */
   forJob(jobId: number): AirframeProblem | null {
     const status = this.current.get(jobId);
-    return status && status !== 'ok' ? status : null;
+    return status && status !== 'ok' && status !== 'detecting' ? status : null;
   }
 
   /**
    * This flight's full aircraft/manifest status, for the preflight checklist and the radar-contact message: the problem, `'ok'` once a
-   * poll has found the aircraft and manifest both correct, or null before anything is known at all (not followed, or this airline's
-   * manifest cache has not completed its first read yet - see `checkPanel`, which is also the only place that writes `'ok'`).
+   * poll has found the aircraft and manifest both correct, `'detecting'` for a fresh `not_detected` miss still within its grace
+   * period (see `DETECTION_GRACE_MS`), or null before anything is known at all (not followed, or this airline's manifest cache
+   * has not completed its first read yet - see `checkPanel`, which is also the only place that writes `'ok'`).
    */
-  statusFor(jobId: number): AirframeProblem | 'ok' | null {
+  statusFor(jobId: number): AirframeStatus | null {
     return this.current.get(jobId) ?? null;
   }
 
@@ -229,7 +256,7 @@ export class AirframeMonitor {
       else byAirline.set(abbr, { abbr, airlineId: panel.fshubAirlineId, panels: [panel] });
     }
 
-    const next = new Map<number, AirframeProblem | 'ok'>();
+    const next = new Map<number, AirframeStatus>();
     const entries = [...byAirline.values()];
     const results = await Promise.allSettled(entries.map((e) => this.d.feed.airlineFlights(e.abbr)));
     for (const [i, entry] of entries.entries()) {
@@ -250,7 +277,7 @@ export class AirframeMonitor {
     return next.size;
   }
 
-  private async checkPanel(panel: Panel, airlineId: number, own: AirlineFlight[], now: number, next: Map<number, AirframeProblem | 'ok'>): Promise<void> {
+  private async checkPanel(panel: Panel, airlineId: number, own: AirlineFlight[], now: number, next: Map<number, AirframeStatus>): Promise<void> {
     const views = this.d.store.listOpenJobViews(panel.id);
     // Each flight's own check (manifest lookup, maybe a DM) is independent of every other's, so they run together rather than
     // one at a time; the per-flight try/catch already keeps one flight's failure from stopping the rest.
@@ -265,7 +292,7 @@ export class AirframeMonitor {
     );
   }
 
-  private async checkFlight(panel: Panel, airlineId: number, flight: AirlineFlight, views: JobView[], now: number, next: Map<number, AirframeProblem | 'ok'>): Promise<void> {
+  private async checkFlight(panel: Panel, airlineId: number, flight: AirlineFlight, views: JobView[], now: number, next: Map<number, AirframeStatus>): Promise<void> {
     const m = matchFlight(flight, views, now);
     if (!m) {
       this.log.debug(`[airframeMonitor] ${panel.airlineName}: ${namesOf(flight).join('/')} matches no open flight of this panel`);
@@ -273,6 +300,8 @@ export class AirframeMonitor {
     }
     const { view, legNo } = m;
     const jobId = view.job.id;
+    const leg = view.legs.find((l) => l.legNo === legNo);
+    const discordId = leg ? legHolderId(this.d.store, leg) : null;
 
     const lastPhase = this.lastPhase.get(jobId) ?? null;
     if (flight.phase === TAXI_OUT_PHASE && lastPhase !== TAXI_OUT_PHASE) {
@@ -290,23 +319,36 @@ export class AirframeMonitor {
     const etaAt = flight.etaMinutes !== null ? now + flight.etaMinutes * MINUTE : null;
     const manifest = manifestForNow(manifests, now, etaAt);
     const problem = airframeProblem(flight, manifest);
+
     if (!problem) {
+      this.notDetectedSince.delete(jobId);
+      if (leg && discordId) await this.tellResolved(panel, view, leg, jobId, discordId, flight, now);
       this.d.store.clearAirframeWarned(jobId);
       next.set(jobId, 'ok');
       this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: ok`);
       return;
     }
+
+    if (problem.kind === 'not_detected') {
+      const firstSeenAt = this.notDetectedSince.get(jobId) ?? now;
+      this.notDetectedSince.set(jobId, firstSeenAt);
+      if (since(firstSeenAt, now) < DETECTION_GRACE_MS) {
+        next.set(jobId, 'detecting');
+        this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: not_detected, still within the catch-up grace period`);
+        return;
+      }
+    } else {
+      this.notDetectedSince.delete(jobId);
+    }
+
     next.set(jobId, problem);
     this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: ${problem.kind}`);
-    await this.tellPilot(panel, view, legNo, jobId, now, flight, problem);
+    if (leg && discordId) await this.tellPilot(panel, view, leg, jobId, discordId, now, flight, problem);
   }
 
   /** DMs whoever holds this leg, mandatorily: unless they have already been told about this episode, or a recent attempt to reach them already failed. */
-  private async tellPilot(panel: Panel, view: JobView, legNo: number, jobId: number, now: number, flight: AirlineFlight, problem: AirframeProblem): Promise<void> {
+  private async tellPilot(panel: Panel, view: JobView, leg: LegView, jobId: number, discordId: string, now: number, flight: AirlineFlight, problem: AirframeProblem): Promise<void> {
     if (!this.d.send) return;
-    const leg = view.legs.find((l) => l.legNo === legNo);
-    const discordId = leg ? legHolderId(this.d.store, leg) : null;
-    if (!discordId || !leg) return;
     if (this.d.store.wasAirframeWarned(jobId, discordId)) return;
     if (!this.failedAt.ready(`${jobId}:${discordId}`, now)) return;
 
@@ -323,6 +365,24 @@ export class AirframeMonitor {
     this.failedAt.clear(`${jobId}:${discordId}`);
     this.d.store.markAirframeWarned(jobId, discordId, now);
     this.log.info(`[airframeMonitor] Told ${discordId} about ${view.job.code}: ${problem.kind}`);
+  }
+
+  /** DMs whoever was warned about this leg's last episode, once it clears, so they are not left wondering whether it ended up
+   *  counting - mirrors `tellPilot`'s own once-per-episode and retry-after-failure gating, under its own key so the two never
+   *  interfere with each other. Does nothing if this pilot was never warned to begin with (nothing to say "never mind" about). */
+  private async tellResolved(panel: Panel, view: JobView, leg: LegView, jobId: number, discordId: string, flight: AirlineFlight, now: number): Promise<void> {
+    if (!this.d.send) return;
+    if (!this.d.store.wasAirframeWarned(jobId, discordId)) return;
+    if (!this.failedAt.ready(`resolved:${jobId}:${discordId}`, now)) return;
+
+    let ok = false;
+    try {
+      ok = await this.d.send(discordId, resolvedText(panel, view.job.code, flight.callsign ?? view.job.code, leg.dep, leg.arr));
+    } catch (e) {
+      this.log.debug(`[airframeMonitor] Could not send the all-clear to ${discordId}`, e);
+    }
+    if (ok) this.failedAt.clear(`resolved:${jobId}:${discordId}`);
+    else this.failedAt.fail(`resolved:${jobId}:${discordId}`, now);
   }
 
   /** The first time this process touches an airline, loads back whatever manifest map was last persisted for it (see the module

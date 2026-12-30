@@ -12,7 +12,7 @@ import type { AeroconomyClient } from '../aeroconomy/client.js';
 import type { JobView, LegView, Panel } from '../db/store.js';
 import type { LiveFeed } from '../fshub/liveFeed.js';
 import type { SimbriefClient } from '../simbrief/client.js';
-import { airframeProblemText, type AirframeMonitor, type AirframeProblem } from './airframeMonitor.js';
+import { airframeProblemText, type AirframeMonitor, type AirframeStatus } from './airframeMonitor.js';
 import { callsignCode, isOwnFlight, matchFlight } from './flightEtas.js';
 import type { LiveStatus, LiveTracker } from './liveTracker.js';
 import { matchesLeg } from './simbriefWind.js';
@@ -30,9 +30,10 @@ export interface PreflightStatus {
   radarOn: boolean;
   locked: LockStatus;
   /** `'warming_up'` right after a restart, before this airline's manifest cache has completed its first read (which takes a
-   *  few minutes - see airframeMonitor.ts); null when nothing is known for some other reason (not followed, or the owner has
-   *  switched the manifest check off, say). */
-  manifest: AirframeProblem | 'ok' | 'warming_up' | null;
+   *  few minutes - see airframeMonitor.ts); `'detecting'` for a fresh miss on FsHub's own aircraft detection that is still
+   *  within its own catch-up grace period (airframeMonitor.ts's `DETECTION_GRACE_MS`); null when nothing is known for some
+   *  other reason (not followed, or the owner has switched the manifest check off, say). */
+  manifest: AirframeStatus | 'warming_up' | null;
 }
 
 export interface PreflightDeps {
@@ -92,9 +93,10 @@ export function lockedLine(locked: LockStatus): string | null {
 }
 
 /** The manifest-status line, or null when nothing can be said yet because this leg simply isn't followed. */
-export function manifestLine(manifest: AirframeProblem | 'ok' | 'warming_up' | null): string | null {
+export function manifestLine(manifest: AirframeStatus | 'warming_up' | null): string | null {
   if (manifest === null) return null;
   if (manifest === 'warming_up') return "ℹ️ Aeroconomy's manifest check just restarted and hasn't finished its first read yet - give it a few minutes and try again.";
+  if (manifest === 'detecting') return "ℹ️ FsHub hasn't confirmed you're in one of the airline's own Aeroconomy aircraft yet. Unlike radar contact and the Aeroconomy lock, this one isn't instant - it can take several minutes (occasionally longer) right after taxiing out, so it may not finish confirming until after you're airborne. Try again in a bit.";
   if (manifest === 'ok') return "✅ Aeroconomy's manifest for this leg is correctly assigned to your aircraft.";
   return `⚠️ ${airframeProblemText(manifest)}`;
 }
