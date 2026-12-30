@@ -174,6 +174,7 @@ export class AirframeMonitor {
         continue;
       }
       const own = r.value.filter((f) => isOwnFlightEarly(f, entry.abbr));
+      this.log.debug(`[airframeMonitor] ${entry.abbr}: ${own.length} of ${r.value.length} live flight(s) are this airline's own`);
       this.ensureCacheFresh(entry.airlineId, now);
       for (const panel of entry.panels) await this.checkPanel(panel, entry.airlineId, own, now, next);
     }
@@ -186,7 +187,10 @@ export class AirframeMonitor {
     const views = this.d.store.listOpenJobViews(panel.id);
     for (const flight of own) {
       const m = matchFlight(flight, views, now);
-      if (!m) continue;
+      if (!m) {
+        this.log.debug(`[airframeMonitor] ${panel.airlineName}: ${namesOf(flight).join('/')} matches no open flight of this panel`);
+        continue;
+      }
       const { view, legNo } = m;
       const jobId = view.job.id;
 
@@ -208,6 +212,7 @@ export class AirframeMonitor {
       if (!problem) {
         this.d.store.clearAirframeWarned(jobId);
         next.set(jobId, 'ok');
+        this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: ok`);
         continue;
       }
       next.set(jobId, problem);
