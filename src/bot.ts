@@ -83,6 +83,7 @@ import { tellCoverTeam } from './discord/coverNotice.js';
 import { postServiceNotice, removeServiceNotice, serviceChannels } from './discord/serviceNotice.js';
 import { askManagers, canAskManagers } from './discord/opsReferral.js';
 import { ServiceWatch } from './services/serviceWatch.js';
+import { sendSimbriefReminders } from './services/simbriefReminder.js';
 import { ManagerNoticeCleanup, rememberNotice } from './discord/managerNotices.js';
 import { taskChannels } from './discord/taskChannels.js';
 import { ACK_LOG_NAME, AckLog } from './services/ackLog.js';
@@ -690,6 +691,8 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
       // Bring every panel up to date after a restart, then start background work.
       for (const p of store.listAllPanels()) panels.schedule(p.id);
       void menus.restore().catch((e) => log.warn('Could not check the task menus', e));
+      // Once ever, not on every restart (see services/simbriefReminder.ts): nudge existing pilots with no SimBrief ID on file.
+      void sendSimbriefReminders({ store, send: sendDm, logger: log }).catch((e) => log.warn('The SimBrief reminder DM failed', e));
       // scheduler.start() runs its first pass at once, so every configured check is reached (and the Status page's
       // "late" detection satisfied) the moment the bot is up, whatever it had due that pass (see services/scheduler.ts's
       // `step`/`aside`, and HealthLog's `seen`): together with the connection test below, that is the bot's whole

@@ -27,7 +27,8 @@ export interface FormValues {
   fshub: string;
   name: string;
   account: string;
-  /** Optional: a SimBrief pilot ID, for a future feature that would read a pilot's own filed flight plan. Nothing reads it yet. */
+  /** Optional: a SimBrief pilot ID. Lets the preflight checklist (services/preflightCheck.ts's activeJobIds) and the
+   *  early/late landing advisory (services/flightAdvisor.ts) use a pilot's own filed flight plan as a fallback. */
   simbrief: string;
 }
 
@@ -45,7 +46,7 @@ export function formModal(panelId: number, origin: FormOrigin, values: FormValue
       input('fshub', 'FsHub pilot ID or profile link', '1234, or the link to your FsHub profile', true, 120),
       input('name', 'Your name, as the schedule should show it', 'Alex Smith', true, 40),
       input('account', 'Pay account (empty keeps the one on file)', '9954-0000123', false, 40),
-      input('simbrief', 'SimBrief pilot ID (optional, not used yet)', 'From SimBrief Account Settings', false, 20),
+      input('simbrief', 'SimBrief pilot ID (optional)', 'From SimBrief Account Settings', false, 20),
     );
 }
 

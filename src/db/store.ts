@@ -1585,6 +1585,12 @@ export class Store {
     this.run('UPDATE pilot_ids SET simbrief_id = ?, updated_at = ? WHERE discord_id = ?', simbriefId, now, discordId);
   }
 
+  /** Every pilot already on file (has saved an FsHub pilot ID) with no SimBrief pilot ID saved - the one-time reminder
+   *  DM (services/simbriefReminder.ts) uses this to find who to nudge. */
+  listPilotIdsMissingSimbrief(): string[] {
+    return this.all('SELECT discord_id FROM pilot_ids WHERE simbrief_id IS NULL').map((r) => s(r.discord_id));
+  }
+
   /**
    * Take what an airline's FsHub roster says about who is who. Someone with no saved ID gets the
    * roster's; one whose ID came from a roster before is brought up to date. An ID a pilot typed
