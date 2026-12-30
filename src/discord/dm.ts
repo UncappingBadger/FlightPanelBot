@@ -569,21 +569,15 @@ async function showMine(ctx: BotContext, interaction: ButtonInteraction, panelId
 }
 
 /**
- * The Preflight Checklist button: a pilot can check, on demand, whether FsHub radar contact, an Aeroconomy lock and the leg's
- * own manifest are all confirmed for every leg they are flying on this panel - the same three checks the mandatory
- * radar-contact message makes automatically near departure (services/preflightCheck.ts), so nobody has to take off wondering
- * whether that system is even working. "Flying" here is `legHolderId`: a real Discord reservation, or a sheet name the bot can
- * tie to one Discord account - the same resolution the mandatory DMs themselves use.
+ * The Preflight Checklist, for one panel: whether FsHub radar contact, an Aeroconomy lock and a leg's own manifest are all
+ * confirmed, for every leg of this panel the pilot is flying - the same three checks the mandatory radar-contact message
+ * makes automatically near departure (services/preflightCheck.ts), so nobody has to take off wondering whether that system
+ * is even working. "Flying" here is `legHolderId`: a real Discord reservation, or a sheet name the bot can tie to one
+ * Discord account - the same resolution the mandatory DMs themselves use. Returns `[]` when the pilot is flying nothing here.
  */
-async function startPreflightCheck(ctx: BotContext, interaction: ButtonInteraction, panelId: number): Promise<void> {
-  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-  const panel = panelFor(ctx, interaction, panelId);
-  const discordId = interaction.user.id;
+async function preflightBlocksFor(ctx: BotContext, panel: Panel, discordId: string): Promise<string[]> {
   const mine = ctx.store.listOpenJobViews(panel.id).flatMap((view) => view.legs.filter((leg) => legHolderId(ctx.store, leg) === discordId).map((leg) => ({ view, leg })));
-  if (mine.length === 0) {
-    await interaction.editReply({ content: "You aren't flying anything on this panel right now, so there's nothing to check. Press **Reserve** to pick a flight." });
-    return;
-  }
+  if (mine.length === 0) return [];
   const fshubId = ctx.store.getPilotId(discordId);
   const deps = { live: ctx.live ?? null, aero: ctx.aero ?? null, airframe: ctx.airframe ?? null };
   const blocks: string[] = [];
@@ -592,7 +586,45 @@ async function startPreflightCheck(ctx: BotContext, interaction: ButtonInteracti
     const head = `🛫 **${plainText(truncate(panel.airlineName, 60))}**: **${view.job.code}** (${routeText([{ dep: leg.dep, arr: leg.arr }])})`;
     blocks.push([head, radarLine(status), lockedLine(status.locked), manifestLine(status.manifest)].filter((l): l is string => l !== null).join('\n'));
   }
-  await interaction.editReply({ content: blocks.join('\n\n'), allowedMentions: noPings });
+  return blocks;
+}
+
+/** The Preflight Checklist button: the panel this was pressed on, as the one leg-set to check. */
+async function startPreflightCheck(ctx: BotContext, interaction: ButtonInteraction, panelId: number): Promise<void> {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const panel = panelFor(ctx, interaction, panelId);
+  const blocks = await preflightBlocksFor(ctx, panel, interaction.user.id);
+  await interaction.editReply({
+    content: blocks.length === 0 ? "You aren't flying anything on this panel right now, so there's nothing to check. Press **Reserve** to pick a flight." : blocks.join('\n\n'),
+    allowedMentions: noPings,
+  });
+}
+
+/**
+ * `preflight` in a DM: the Preflight Checklist for every leg the pilot has reserved (or is backup for), on every panel of
+ * this bot - the DM equivalent of the button, for a grid-layout panel that has no room left on its own messages for one.
+ * Unlike the button, this only reaches a real Discord reservation (`listPanelIdsHeldBy`/`listPanelIdsBackedBy`), not a
+ * sheet name nobody has reserved - finding every panel a sheet name might resolve to would mean scanning every panel the
+ * bot knows of, not just the ones this pilot actually holds something on.
+ */
+async function listMyPreflight(ctx: BotContext, user: Message['author']): Promise<void> {
+  const ids = new Set([...ctx.store.listPanelIdsHeldBy(user.id), ...ctx.store.listPanelIdsBackedBy(user.id)]);
+  const panels = [...ids]
+    .map((id) => ctx.store.getPanel(id))
+    .filter((p): p is Panel => p !== null)
+    .sort((a, b) => a.airlineName.localeCompare(b.airlineName));
+  const lists: Array<{ panel: Panel; blocks: string[] }> = [];
+  for (const panel of panels) {
+    const blocks = await preflightBlocksFor(ctx, panel, user.id);
+    if (blocks.length > 0) lists.push({ panel, blocks });
+  }
+  if (lists.length === 0) {
+    await say(user, "You aren't flying anything right now, so there's nothing to check. Press **Reserve** on a flight panel in your server to pick one.");
+    return;
+  }
+  const shown = lists.slice(0, MAX_PANELS_LISTED);
+  for (const { blocks } of shown) await say(user, blocks.join('\n\n'));
+  if (lists.length > shown.length) await say(user, `…and flights on ${lists.length - shown.length} more panel${lists.length - shown.length === 1 ? '' : 's'}.`);
 }
 
 /** At most this many panels' lists are sent in answer to one `flights` DM. */
@@ -627,6 +659,9 @@ async function listMyFlights(ctx: BotContext, user: Message['author']): Promise<
 
 /** What people type to ask for their flights: `flights`, `my flights`, `list`, `show my flights`, `my reservations`... */
 const LIST_REQUEST = /^(?:(?:show|list|get|send)\s+(?:me\s+)?)?(?:my\s+)?(?:flights?|reservations?|bookings?)(?:\s+list)?\s*[?!.]*$|^(?:list|mine|my\s+list)\s*[?!.]*$/i;
+
+/** What people type to ask for their Preflight Checklist: `preflight`, `preflight checklist`, `pre-flight check`... */
+const PREFLIGHT_REQUEST = /^(?:pre-?flight)(?:\s+check(?:list)?)?\s*[?!.]*$/i;
 
 /* ------------------------------------------------------------------ search */
 
@@ -1321,6 +1356,13 @@ async function handleDm(ctx: BotContext, message: Message): Promise<void> {
   // `flights`: the pilot's own flights, on every panel. Also works whether or not a conversation is open (it leaves one alone).
   if (LIST_REQUEST.test(text)) {
     await listMyFlights(ctx, user);
+    return;
+  }
+
+  // `preflight`: the Preflight Checklist button, by text - for a grid-layout panel with no room on its own messages for the
+  // button itself. Also works whether or not a conversation is open (it leaves one alone).
+  if (PREFLIGHT_REQUEST.test(text)) {
+    await listMyPreflight(ctx, user);
     return;
   }
 

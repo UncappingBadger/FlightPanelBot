@@ -118,6 +118,7 @@ const DM_COMMANDS: string[] = [
   "• `reserve <flight ID>`, or just the ID: reserve a flight. Several at once: `<ID>, <ID>`.",
   '• `backup <flight ID>`: stand by as the backup for a flight that is already taken.',
   '• `flights`: the flights you hold, with a menu to give any back.',
+  '• `preflight`: the Preflight Checklist for everything you hold, like the **Preflight Checklist** button on a panel.',
   '• `my contributions`: what the flights you completed in the last 7 days made for the airline.',
   '• `metar EGLL`: the weather at an airport in plain language (up to three airports, or paste a METAR).',
   '• `ferry`: take a ferry flight your managers have left open on the Ferry Flights tab, or ask for one that is not there (a manager approves it); `ferry cancel` gives one back.',

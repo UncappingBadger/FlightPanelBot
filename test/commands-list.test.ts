@@ -261,7 +261,7 @@ describe('asking for the commands', () => {
       const f = fakeInteraction({ guild: guild() });
       await commandsCommand.execute(d.ctx, f.i);
       assert.deepEqual(f.calls.defers, [{ flags: 64 }]);
-      const text = String(f.calls.edits[0].content);
+      const text = all([String(f.calls.edits[0].content), ...f.calls.followUps.map((m) => String(m.content))]);
       assert.match(text, /\*\*What you can do with me\*\*/);
       assert.match(text, /\*\*This server\*\*\nYou are a member\. You can reserve and back up flights for \*\*Test Air\*\*\./);
       assert.ok(!text.includes('/setup'));

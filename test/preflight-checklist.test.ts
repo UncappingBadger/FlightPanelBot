@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { componentHandlers } from '../src/discord/commands/index.js';
+import { handleDmMessage } from '../src/discord/dm.js';
 import { HOUR, makeHarness, sj, USER_A, type Harness } from './helpers.js';
-import { fakeComponent, FakeUser, makeDiscordHarness, settle, type DiscordHarness } from './discord-helpers.js';
+import { fakeComponent, fakeDm, FakeUser, makeDiscordHarness, settle, type DiscordHarness } from './discord-helpers.js';
 
 /**
  * The "Preflight Checklist" button: a pilot can check, on demand, whether FsHub radar contact, an Aeroconomy lock and a leg's
@@ -79,5 +80,68 @@ describe('the Preflight Checklist button', () => {
     const text = (await checklist()).edits[0].content;
     assert.match(text, /TST-001/);
     assert.match(text, /TST-002/);
+  });
+});
+
+/**
+ * The `preflight` DM command: the same checklist as the button, said by text instead, for every panel the pilot holds a real
+ * reservation on. Exists because a grid-layout panel can be too full of its own flight buttons to add the button itself.
+ */
+describe('the `preflight` DM command', () => {
+  let h: Harness;
+  let d: DiscordHarness;
+  let alice: FakeUser;
+  let pid: number;
+
+  beforeEach(async () => {
+    h = await makeHarness();
+    d = makeDiscordHarness(h);
+    alice = d.client.user(new FakeUser(USER_A.discordId, USER_A.username));
+    pid = h.panel.id;
+  });
+  afterEach(async () => {
+    await settle(40);
+    await h.close();
+  });
+
+  it('is recognised as `preflight`, `preflight checklist` and `pre-flight check`, in any case', async () => {
+    for (const text of ['preflight', 'Preflight Checklist', 'pre-flight check', 'PREFLIGHT?']) {
+      await handleDmMessage(d.ctx, fakeDm(alice, text));
+      assert.match(alice.lastText, /aren't flying anything|TST-/, text);
+    }
+  });
+
+  it('says there is nothing to check when the pilot holds nothing anywhere', async () => {
+    await handleDmMessage(d.ctx, fakeDm(alice, 'preflight'));
+    assert.match(alice.lastText, /aren't flying anything right now/);
+  });
+
+  it('reports a reserved leg by text, the same as the button', async () => {
+    h.jobs.sync(pid, [sj('a', 'EGLL-EGKK')]);
+    h.jobs.reserve(h.jobs.open(pid)[0]!.job.id, [1], { discordId: alice.id, username: alice.username });
+    await handleDmMessage(d.ctx, fakeDm(alice, 'preflight'));
+    assert.match(alice.lastText, /TST-001/);
+    assert.match(alice.lastText, /hasn't been checked yet/);
+  });
+
+  it('does not reach a leg only named in the sheet, unlike the button', async () => {
+    h.store.setPilotName(alice.id, 'Falcon', h.clock.now);
+    const named = sj('named', 'EGLL-EGKK', { availableFrom: h.clock.now - HOUR, deadline: h.clock.now + HOUR });
+    named.legs[0]!.heldBy = 'Falcon';
+    h.jobs.sync(pid, [named]);
+    await handleDmMessage(d.ctx, fakeDm(alice, 'preflight'));
+    assert.match(alice.lastText, /aren't flying anything right now/);
+  });
+
+  it('leaves an open conversation alone, and does not count as a wrong flight ID', async () => {
+    h.jobs.sync(pid, [sj('a', 'EGLL-EGKK')]);
+    const press = fakeComponent(alice, `panel:reserve:${pid}`, {});
+    await componentHandlers.find((x) => x.prefix === 'panel')!.handle(d.ctx, press.i);
+    assert.equal(h.store.getSession(alice.id, h.clock.now)?.attempts, 0);
+    await handleDmMessage(d.ctx, fakeDm(alice, 'preflight'));
+    assert.match(alice.lastText, /aren't flying anything right now/);
+    assert.equal(h.store.getSession(alice.id, h.clock.now)?.attempts, 0, 'not counted as a mistyped flight ID');
+    await handleDmMessage(d.ctx, fakeDm(alice, 'TST-001'));
+    assert.match(alice.lastText, /^✅ \*\*TST-001\*\*/, 'and the conversation carries on');
   });
 });
