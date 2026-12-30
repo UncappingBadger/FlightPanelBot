@@ -84,8 +84,8 @@ describe('the Preflight Checklist button', () => {
 });
 
 /**
- * The `preflight` DM command: the same checklist as the button, said by text instead, for every panel the pilot holds a real
- * reservation on. Exists because a grid-layout panel can be too full of its own flight buttons to add the button itself.
+ * The `preflight` DM command: the same checklist as the button, said by text instead, checked against every panel the bot
+ * has. Exists because a grid-layout panel can be too full of its own flight buttons to add the button itself.
  */
 describe('the `preflight` DM command', () => {
   let h: Harness;
@@ -124,13 +124,13 @@ describe('the `preflight` DM command', () => {
     assert.match(alice.lastText, /hasn't been checked yet/);
   });
 
-  it('does not reach a leg only named in the sheet, unlike the button', async () => {
+  it('reaches a leg only named in the sheet, once the name is unambiguously the pilot\'s, same as the button', async () => {
     h.store.setPilotName(alice.id, 'Falcon', h.clock.now);
     const named = sj('named', 'EGLL-EGKK', { availableFrom: h.clock.now - HOUR, deadline: h.clock.now + HOUR });
     named.legs[0]!.heldBy = 'Falcon';
     h.jobs.sync(pid, [named]);
     await handleDmMessage(d.ctx, fakeDm(alice, 'preflight'));
-    assert.match(alice.lastText, /aren't flying anything right now/);
+    assert.match(alice.lastText, /EGLL.*EGKK/s);
   });
 
   it('leaves an open conversation alone, and does not count as a wrong flight ID', async () => {

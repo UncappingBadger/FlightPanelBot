@@ -601,18 +601,13 @@ async function startPreflightCheck(ctx: BotContext, interaction: ButtonInteracti
 }
 
 /**
- * `preflight` in a DM: the Preflight Checklist for every leg the pilot has reserved (or is backup for), on every panel of
- * this bot - the DM equivalent of the button, for a grid-layout panel that has no room left on its own messages for one.
- * Unlike the button, this only reaches a real Discord reservation (`listPanelIdsHeldBy`/`listPanelIdsBackedBy`), not a
- * sheet name nobody has reserved - finding every panel a sheet name might resolve to would mean scanning every panel the
- * bot knows of, not just the ones this pilot actually holds something on.
+ * `preflight` in a DM: the Preflight Checklist for every leg the pilot is flying, on every panel of this bot - the DM
+ * equivalent of the button, for a grid-layout panel that has no room left on its own messages for one. Like the button,
+ * "flying" is `legHolderId`: a real Discord reservation, or a sheet name the bot can tie to one Discord account - checked
+ * against every panel the bot has, since a sheet name alone gives no cheaper way to find which ones to look at.
  */
 async function listMyPreflight(ctx: BotContext, user: Message['author']): Promise<void> {
-  const ids = new Set([...ctx.store.listPanelIdsHeldBy(user.id), ...ctx.store.listPanelIdsBackedBy(user.id)]);
-  const panels = [...ids]
-    .map((id) => ctx.store.getPanel(id))
-    .filter((p): p is Panel => p !== null)
-    .sort((a, b) => a.airlineName.localeCompare(b.airlineName));
+  const panels = ctx.store.listAllPanels().sort((a, b) => a.airlineName.localeCompare(b.airlineName));
   const lists: Array<{ panel: Panel; blocks: string[] }> = [];
   for (const panel of panels) {
     const blocks = await preflightBlocksFor(ctx, panel, user.id);
