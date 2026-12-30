@@ -286,6 +286,25 @@ describe('AirframeMonitor: following the panels that follow flights live', () =>
     await minute(2); // still taxiing_to_runway: no edge, no targeted re-read
     assert.deepEqual(aero.manifestCalls, []);
   });
+
+  it('keeps checking the rest of this poll\'s flights when one of them throws partway through', async () => {
+    h.jobs.sync(pid(), [sj('a', 'EGLL-EGKK', { availableFrom: NOW - HOUR, deadline: NOW + 2 * HOUR }), sj('b', 'EGKK-EGCC', { availableFrom: NOW - HOUR, deadline: NOW + 2 * HOUR })]);
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest(), manifest({ number: 'TST002', dep: 'EGKK', arr: 'EGCC', aircraftSerial: 619 })]);
+    const badId = idOf('a');
+    const flaky = Object.create(Object.getPrototypeOf(h.store), Object.getOwnPropertyDescriptors(h.store));
+    flaky.clearAirframeWarned = (jobId: number) => {
+      if (jobId === badId) throw new Error('simulated failure for this one flight');
+      return h.store.clearAirframeWarned(jobId);
+    };
+    mon = new AirframeMonitor({ store: flaky, feed, aero, now: () => h.clock.now });
+    feed.flights = [flight(), flight({ callsign: 'TST002', dep: 'EGKK', arr: 'EGCC' })];
+    await mon.run();
+    await mon.idle();
+    await minute(2);
+    assert.equal(mon.statusFor(badId), null, 'this one never resolved (the throw happened before next.set), so it reads as not-yet-checked, not just "no problem"');
+    assert.equal(mon.statusFor(idOf('b')), 'ok', 'but the other flight was still checked clean, not skipped because of the first one\'s failure');
+  });
 });
 
 /* ------------------------------------------------------------------ DMing the pilot */

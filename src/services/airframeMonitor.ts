@@ -186,39 +186,47 @@ export class AirframeMonitor {
   private async checkPanel(panel: Panel, airlineId: number, own: AirlineFlight[], now: number, next: Map<number, AirframeProblem | 'ok'>): Promise<void> {
     const views = this.d.store.listOpenJobViews(panel.id);
     for (const flight of own) {
-      const m = matchFlight(flight, views, now);
-      if (!m) {
-        this.log.debug(`[airframeMonitor] ${panel.airlineName}: ${namesOf(flight).join('/')} matches no open flight of this panel`);
-        continue;
+      try {
+        await this.checkFlight(panel, airlineId, flight, views, now, next);
+      } catch (e) {
+        this.log.debug(`[airframeMonitor] ${panel.airlineName}: checking ${namesOf(flight).join('/')} failed, leaving the rest of this poll's flights alone`, e);
       }
-      const { view, legNo } = m;
-      const jobId = view.job.id;
-
-      const lastPhase = this.lastPhase.get(jobId) ?? null;
-      if (flight.phase === TAXI_OUT_PHASE && lastPhase !== TAXI_OUT_PHASE) {
-        // Tried under both names: a pilot may file the airline's own flight number while flying under a callsign of their own, and
-        // Aeroconomy's manifest is numbered by the airline's flight number, not necessarily whichever name FsHub lists first.
-        for (const name of namesOf(flight)) await this.refreshOneFlightNo(airlineId, name);
-      }
-      this.lastPhase.set(jobId, flight.phase ?? null);
-
-      // Nothing said at all until this airline's manifest cache has completed at least one full read: an empty cache would otherwise
-      // read as "no manifest anywhere", which is only true before the first read, never a real finding.
-      if (!this.cacheRefreshedAt.has(airlineId)) continue;
-
-      const manifests = namesOf(flight).flatMap((n) => this.cache.get(airlineId)?.byFlightNo.get(n) ?? []);
-      const manifest = manifestForNow(manifests, now);
-      const problem = airframeProblem(flight, manifest);
-      if (!problem) {
-        this.d.store.clearAirframeWarned(jobId);
-        next.set(jobId, 'ok');
-        this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: ok`);
-        continue;
-      }
-      next.set(jobId, problem);
-      this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: ${problem.kind}`);
-      await this.tellPilot(panel, view, legNo, jobId, now, flight, problem);
     }
+  }
+
+  private async checkFlight(panel: Panel, airlineId: number, flight: AirlineFlight, views: JobView[], now: number, next: Map<number, AirframeProblem | 'ok'>): Promise<void> {
+    const m = matchFlight(flight, views, now);
+    if (!m) {
+      this.log.debug(`[airframeMonitor] ${panel.airlineName}: ${namesOf(flight).join('/')} matches no open flight of this panel`);
+      return;
+    }
+    const { view, legNo } = m;
+    const jobId = view.job.id;
+
+    const lastPhase = this.lastPhase.get(jobId) ?? null;
+    if (flight.phase === TAXI_OUT_PHASE && lastPhase !== TAXI_OUT_PHASE) {
+      // Tried under both names: a pilot may file the airline's own flight number while flying under a callsign of their own, and
+      // Aeroconomy's manifest is numbered by the airline's flight number, not necessarily whichever name FsHub lists first.
+      for (const name of namesOf(flight)) await this.refreshOneFlightNo(airlineId, name);
+    }
+    this.lastPhase.set(jobId, flight.phase ?? null);
+
+    // Nothing said at all until this airline's manifest cache has completed at least one full read: an empty cache would otherwise
+    // read as "no manifest anywhere", which is only true before the first read, never a real finding.
+    if (!this.cacheRefreshedAt.has(airlineId)) return;
+
+    const manifests = namesOf(flight).flatMap((n) => this.cache.get(airlineId)?.byFlightNo.get(n) ?? []);
+    const manifest = manifestForNow(manifests, now);
+    const problem = airframeProblem(flight, manifest);
+    if (!problem) {
+      this.d.store.clearAirframeWarned(jobId);
+      next.set(jobId, 'ok');
+      this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: ok`);
+      return;
+    }
+    next.set(jobId, problem);
+    this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: ${problem.kind}`);
+    await this.tellPilot(panel, view, legNo, jobId, now, flight, problem);
   }
 
   /** DMs whoever holds this leg, mandatorily: unless they have already been told about this episode, or a recent attempt to reach them already failed. */
