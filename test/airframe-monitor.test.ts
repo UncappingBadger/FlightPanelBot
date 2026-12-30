@@ -182,6 +182,37 @@ describe('AirframeMonitor: following the panels that follow flights live', () =>
     assert.equal(mon.forJob(idOf('a')), null, 'an empty cache must never read as "no manifest anywhere"');
   });
 
+  it('warmupStatus: lists a followed airline from its very first poll until its manifest cache finishes reading', async () => {
+    let unblock = () => {};
+    const blocked = new Promise<void>((resolve) => { unblock = resolve; });
+    aero.airlineContracts = async (id: number) => {
+      await blocked;
+      return id === AIRLINE ? [{ id: 1, status: 'active', total: 1 }] : [];
+    };
+    aero.manifestsByContract.set(1, [manifest()]);
+    feed.flights = [flight()];
+    assert.deepEqual(mon.warmupStatus(), [], 'nothing followed yet, nothing warming up');
+    await mon.run(); // kicks off the full read, but does not wait for it - the fake read above is still blocked
+    const [entry] = mon.warmupStatus();
+    assert.equal(entry?.airline, h.panel.airlineName);
+    assert.equal(entry?.elapsedMs, 0);
+    h.clock.advance(2 * MIN);
+    assert.equal(mon.warmupStatus()[0]?.elapsedMs, 2 * MIN, 'still warming up, longer now');
+    unblock();
+    await mon.idle();
+    assert.deepEqual(mon.warmupStatus(), [], 'gone once the cache has finished its first read');
+  });
+
+  it('warmupStatus: never lists an airline whose cache was already warm before this process\'s first poll of it', async () => {
+    aero.contracts = [];
+    feed.flights = [flight()];
+    await mon.run();
+    await mon.idle();
+    assert.deepEqual(mon.warmupStatus(), []);
+    await minute(16); // past CACHE_REFRESH_MS: a background refresh, not a first-ever read
+    assert.deepEqual(mon.warmupStatus(), [], 'a routine refresh is not a warm-up');
+  });
+
   it('says nothing once the manifest map is read and the aircraft matches the assignment', async () => {
     aero.contracts = [{ id: 1, status: 'active', total: 1 }];
     aero.manifestsByContract.set(1, [manifest()]);

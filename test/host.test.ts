@@ -374,6 +374,8 @@ class FakeBot implements BotHandle {
   diagnostics = null as unknown as BotHandle['diagnostics'];
   /** The Status tab's checks and connections; empty unless a test marks some. */
   health = new HealthLog();
+  /** The Status tab's warm-up timer; a test that uses it sets its own. */
+  airframeWarmup?: BotHandle['airframeWarmup'];
   constructor(
     private list: ServerInfo[] = [],
     settings?: BotHandle['settings'],
@@ -902,27 +904,36 @@ describe('the local setup page', () => {
       const html = await (await fetch(url('/'))).text();
       assert.match(html, /\['airframe', 'Airframe\/manifest safety net'\]/);
     });
+
+    it('shows the airframe/manifest safety net as warming up, with its own tag style, while its manifest cache is not warm yet', async () => {
+      const html = await (await fetch(url('/'))).text();
+      assert.match(html, /WARMING UP/);
+      assert.match(html, /sp-tagtext\.warming/);
+      assert.match(html, /r\.airframeWarmup/);
+    });
   });
 
   describe("the Status tab's own data (/api/status)", () => {
     it('is empty, and no start-up test is said to be running, while the bot is not running', async () => {
-      assert.deepEqual(await (await fetch(url('/api/status'))).json(), { entries: {}, bitInProgress: false });
+      assert.deepEqual(await (await fetch(url('/api/status'))).json(), { entries: {}, bitInProgress: false, airframeWarmup: [] });
     });
 
     it('carries every marked or switched-off entry, and whether the start-up test is still running, once the bot is up', async () => {
       const bot = new FakeBot();
       bot.health.mark('conn-aeroconomy', true);
       bot.health.off('conn-fshub', 'NOT CONFIGURED', 'No FsHub token is saved.');
+      bot.airframeWarmup = () => [{ airline: 'WolfAir Aviation', elapsedMs: 90_000 }];
       const running = new Supervisor({ paths, log: silentLogger, version: '1', onState: () => {}, startBot: async () => bot });
       saveSettings(paths, { discordToken: TOKEN, checkForUpdates: true, logLevel: 'info', fshubAccessToken: '' });
       await running.start();
       const second = await startWebServer({ supervisor: running, updates, paths, log: silentLogger, version: '1', key: KEY, tail: () => [], onQuit: () => {}, fetchFn: fakeFetch });
       const at = (path: string) => `http://127.0.0.1:${second.port}${path}${path.includes('?') ? '&' : '?'}k=${KEY}`;
       try {
-        const res = (await (await fetch(at('/api/status'))).json()) as { entries: Record<string, unknown>; bitInProgress: boolean };
+        const res = (await (await fetch(at('/api/status'))).json()) as { entries: Record<string, unknown>; bitInProgress: boolean; airframeWarmup: unknown };
         assert.equal(res.bitInProgress, true, 'a fresh health log has not been told the start-up test finished');
         assert.deepEqual(res.entries['conn-aeroconomy'], { at: (res.entries['conn-aeroconomy'] as { at: unknown }).at, ok: true, detail: null, offLabel: null, seenAt: (res.entries['conn-aeroconomy'] as { seenAt: unknown }).seenAt });
         assert.deepEqual(res.entries['conn-fshub'], { at: (res.entries['conn-fshub'] as { at: unknown }).at, ok: null, detail: 'No FsHub token is saved.', offLabel: 'NOT CONFIGURED', seenAt: (res.entries['conn-fshub'] as { seenAt: unknown }).seenAt });
+        assert.deepEqual(res.airframeWarmup, [{ airline: 'WolfAir Aviation', elapsedMs: 90_000 }]);
         bot.health.bitFinished();
         const after = (await (await fetch(at('/api/status'))).json()) as { bitInProgress: boolean };
         assert.equal(after.bitInProgress, false);

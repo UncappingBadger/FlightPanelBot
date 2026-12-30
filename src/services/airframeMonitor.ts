@@ -130,6 +130,10 @@ export class AirframeMonitor {
   private current = new Map<number, AirframeProblem | 'ok'>();
   private readonly cache = new Map<number, Cached>();
   private readonly cacheRefreshedAt = new Map<number, number>();
+  /** When each airline was first polled while its manifest cache was not yet warm - for `warmupStatus()`. Left in place once an
+   *  airline warms up (harmless: `warmupStatus()` skips it by then), rather than cleared, since there are only ever as many
+   *  entries as airlines this install has ever followed. */
+  private readonly warmupStartedAt = new Map<number, number>();
   private readonly refreshing = new Map<number, Promise<void>>();
   /** The last phase seen for each job, to catch the moment a flight first starts taxiing out rather than every poll while it does. */
   private readonly lastPhase = new Map<number, string | null>();
@@ -161,6 +165,21 @@ export class AirframeMonitor {
    *  since `statusFor` reads as `null` either way. Takes several minutes right after a restart (see the module doc). */
   cacheWarm(airlineId: number): boolean {
     return this.cacheRefreshedAt.has(airlineId);
+  }
+
+  /** Every followed airline whose manifest cache has not finished its first full read yet, with its display name and how long
+   *  it has been trying - for the Status page's warm-up timer (see the module doc: this scales with the airline's own contract
+   *  count, so it is reported rather than promised as one fixed number). Empty once every followed airline is warm, which is
+   *  the common case. */
+  warmupStatus(): Array<{ airline: string; elapsedMs: number }> {
+    const out: Array<{ airline: string; elapsedMs: number }> = [];
+    const now = this.now();
+    for (const [airlineId, startedAt] of this.warmupStartedAt) {
+      if (this.cacheRefreshedAt.has(airlineId)) continue;
+      const panel = this.d.store.listAllPanels().find((p) => p.fshubAirlineId === airlineId);
+      out.push({ airline: panel?.airlineName ?? `airline ${airlineId}`, elapsedMs: since(startedAt, now) });
+    }
+    return out;
   }
 
   /** Waits for every manifest-map read currently under way (a full rebuild, or a flight number brought forward). For tests: `run()` itself never waits for these. */
@@ -197,6 +216,7 @@ export class AirframeMonitor {
       }
       const own = r.value.filter((f) => isOwnFlightEarly(f, entry.abbr));
       this.log.debug(`[airframeMonitor] ${entry.abbr}: ${own.length} of ${r.value.length} live flight(s) are this airline's own`);
+      if (!this.cacheRefreshedAt.has(entry.airlineId) && !this.warmupStartedAt.has(entry.airlineId)) this.warmupStartedAt.set(entry.airlineId, now);
       this.ensureCacheFresh(entry.airlineId, now);
       for (const panel of entry.panels) await this.checkPanel(panel, entry.airlineId, own, now, next);
     }

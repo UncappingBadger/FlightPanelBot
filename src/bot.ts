@@ -154,6 +154,9 @@ export interface BotHandle {
   readonly diagnostics: DiagnosticsConsole;
   /** What the settings page's Status tab reads for each scheduled check's and each outside connection's last outcome. */
   readonly health: HealthLog;
+  /** Every followed airline still waiting on its first full manifest-cache read (services/airframeMonitor.ts), for the Status
+   *  tab's warm-up timer on the airframe/manifest safety net row. Empty once everything is warm. */
+  airframeWarmup?(): Array<{ airline: string; elapsedMs: number }>;
   /** Stop cleanly: no more background work, disconnect from Discord, close the database. */
   stop(): Promise<void>;
 }
@@ -831,6 +834,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     fleetUpdate: fleetConsole,
     diagnostics,
     health,
+    airframeWarmup: () => airframe.warmupStatus(),
     setup: new SetupConsole({
       ctx,
       discord: {

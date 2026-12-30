@@ -137,6 +137,12 @@ export class Supervisor {
     return this.phase === 'online' ? (this.bot?.dorisChannel?.() ?? null) : null;
   }
 
+  /** Every followed airline still waiting on its first manifest-cache read, for the Status tab's warm-up timer; empty while
+   *  the bot is not running or once everything is warm. */
+  airframeWarmup(): Array<{ airline: string; elapsedMs: number }> {
+    return this.phase === 'online' ? (this.bot?.airframeWarmup?.() ?? []) : [];
+  }
+
   state(): HostState {
     const settings = loadSettings(this.o.paths);
     const clientId = clientIdFromToken(settings.discordToken);

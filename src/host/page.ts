@@ -126,6 +126,7 @@ export function renderPage(version: string): string {
   .sp-tagtext.late { background:var(--gold-bg); color:var(--gold); cursor:help; }
   .sp-tagtext.never { background:var(--box); color:var(--dim); }
   .sp-tagtext.off { background:var(--box); color:var(--dim); cursor:help; }
+  .sp-tagtext.warming { background:var(--gold-bg); color:var(--gold); cursor:help; }
   .sp-conn-grid { display:flex; flex-wrap:wrap; justify-content:center; gap:10px; margin-top:10px; }
   .sp-conn { flex:1 1 220px; max-width:300px; background:var(--box); border:1px solid var(--rule); border-left:3px solid var(--dim); border-radius:4px; padding:8px 12px; font-size:12.5px; }
   .sp-conn.ok { border-left-color:var(--ok); } .sp-conn.bad { border-left-color:var(--bad); cursor:help; } .sp-conn.never { border-left-color:var(--dim); }
@@ -1214,7 +1215,8 @@ export function renderPage(version: string): string {
     ['conn-fshub-live', 'FsHub live feed (landings, landing rate)'],
     ['conn-sheets', 'Google Sheets write-back'],
   ];
-  function checkState(entry, now) {
+  function checkState(entry, now, warm) {
+    if (warm && warm.length) return 'warming';
     if (!entry) return 'never';
     if (entry.offLabel !== null) return 'off';
     if (entry.ok === false) return 'bad';
@@ -1226,23 +1228,29 @@ export function renderPage(version: string): string {
     if (entry.ok === null) return 'off';
     return entry.ok ? 'ok' : 'bad';
   }
-  function tagWord(state) { return state === 'ok' ? '[ OK ]' : state === 'bad' ? '[ FAIL ]' : state === 'late' ? '[ LATE ]' : state === 'off' ? '[ OFF ]' : '[ \\u2014 ]'; }
-  function tagTitle(entry, state) {
+  function tagWord(state) { return state === 'ok' ? '[ OK ]' : state === 'bad' ? '[ FAIL ]' : state === 'late' ? '[ LATE ]' : state === 'off' ? '[ OFF ]' : state === 'warming' ? '[ WARMING UP ]' : '[ \\u2014 ]'; }
+  function tagTitle(entry, state, warm) {
+    if (state === 'warming') {
+      return warm.map(function (w) {
+        var m = Math.round(w.elapsedMs / 60000);
+        return w.airline + ': building its first manifest read (' + (m < 1 ? 'just started' : m + ' min so far') + ' \\u2013 how long this takes depends on how many aircraft contracts the airline has).';
+      }).join(' ');
+    }
     if (state === 'bad') return (entry && entry.detail) || 'Failed.';
     if (state === 'late') return entry && entry.seenAt !== null ? 'Last checked ' + ago(entry.seenAt) + '; expected every minute or so.' : '';
     if (state === 'off') return (entry && entry.detail) || 'Not set up for this install.';
     return '';
   }
-  function sectorTable(items, entries, now) {
+  function sectorTable(items, entries, now, warmupById) {
     var table = document.createElement('table'); table.className = 'sp-table';
     items.forEach(function (it) {
-      var id = it[0], label = it[1], entry = entries[id] || null, state = checkState(entry, now);
+      var id = it[0], label = it[1], entry = entries[id] || null, warm = (warmupById && warmupById[id]) || null, state = checkState(entry, now, warm);
       var tr = add(table, 'tr');
       var tag = add(add(tr, 'td', undefined, 'sp-tag'), 'span', tagWord(state), 'sp-tagtext ' + state);
-      var title = tagTitle(entry, state);
+      var title = tagTitle(entry, state, warm);
       if (title) tag.title = title;
       add(tr, 'td', label);
-      add(tr, 'td', entry && entry.at !== null && state !== 'off' ? ago(entry.at) : 'never', 'sp-when');
+      add(tr, 'td', state === 'warming' ? 'building its first read' : (entry && entry.at !== null && state !== 'off' ? ago(entry.at) : 'never'), 'sp-when');
     });
     return table;
   }
@@ -1258,12 +1266,13 @@ export function renderPage(version: string): string {
   }
   function renderStatus(r) {
     var entries = r.entries || {}, now = Date.now(), issues = 0;
+    var warmupById = { airframe: r.airframeWarmup || [] };
     var sectors = $('sp-sectors'); sectors.textContent = '';
     CHECK_GROUPS.forEach(function (g) {
       var box = add(sectors, 'div', undefined, 'sp-sector');
       add(box, 'h4', g.name);
-      box.appendChild(sectorTable(g.items, entries, now));
-      g.items.forEach(function (it) { var st = checkState(entries[it[0]], now); if (st === 'bad' || st === 'late') issues++; });
+      box.appendChild(sectorTable(g.items, entries, now, warmupById));
+      g.items.forEach(function (it) { var st = checkState(entries[it[0]], now, warmupById[it[0]]); if (st === 'bad' || st === 'late') issues++; });
     });
     var connBox = $('sp-connections'); connBox.textContent = '';
     CONNECTIONS.forEach(function (c) {

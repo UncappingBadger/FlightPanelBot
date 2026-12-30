@@ -257,7 +257,7 @@ export async function startWebServer(opts: WebOptions): Promise<WebServer> {
     // Every scheduled check's and outside connection's last outcome, for the Status tab. Empty while the bot is not running.
     if (req.method === 'GET' && url.pathname === '/api/status') {
       const health = opts.supervisor.health();
-      return json(res, 200, { entries: health?.all() ?? {}, bitInProgress: health?.bitInProgress() ?? false });
+      return json(res, 200, { entries: health?.all() ?? {}, bitInProgress: health?.bitInProgress() ?? false, airframeWarmup: opts.supervisor.airframeWarmup() });
     }
     if (req.method === 'GET' && url.pathname === '/api/logs') {
       const count = Math.min(Math.max(Number(url.searchParams.get('n')) || 200, 1), 500);
