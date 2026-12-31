@@ -226,6 +226,13 @@ export class AirframeMonitor {
   /** The last phase seen for each job and pilot (`trackingKey`), to catch the moment a flight first starts taxiing out rather than
    *  every poll while it does. */
   private readonly lastPhase = new Map<string, string | null>();
+  /** The last flight name(s) (`namesOf`, joined) seen for each job and pilot (`trackingKey`) - a second, independent way to catch
+   *  a new leg beginning, for when FsHub's own phase does not cleanly say so. Confirmed live (WolfAir Aviation, 2026-12-31): a
+   *  same-aircraft turnaround done entirely in the sim, with no restart, can have FsHub keep reporting the previous leg's
+   *  `taxiing_to_gate` right up to the next leg's departure, so `lastPhase` alone never sees it become `TAXI_OUT_PHASE` for the
+   *  new leg at all. The flight number itself changing is a reliable sign a new leg has begun regardless of what phase comes
+   *  with it, so `checkFlight` treats either one as the taxi-out trigger. */
+  private readonly lastNames = new Map<string, string>();
   /** Which pilots (FsHub pilot IDs) have already had a panel's schedule brought forward for them taxiing out, by panel id - kept
    *  per pilot rather than per flight, since a flight that fails and is reflown by someone else is a different pilot taxiing the
    *  same leg, and still needs its own early read even though that leg already had one for whoever flew it first. */
@@ -342,16 +349,16 @@ export class AirframeMonitor {
     return next.size;
   }
 
-  /** Drops `lastPhase`/`notDetectedSince`/`manifestGraceSince` entries (and their persisted copies, see `setGraceSince`) for
-   *  jobs that are no longer open on any panel this monitor still follows, so a long-running process - or the persisted `kv`
-   *  rows themselves, across however many restarts - does not keep one entry forever for every job (and every pilot of each)
-   *  it has ever checked. Worked out from the store directly, not from which flights actually matched live this particular
-   *  poll, so a job that simply has nobody flying it right now - or whose airline's live feed just failed to read this once -
-   *  never looks "closed" by mistake and loses a grace period or taxi-out history it still needs. */
+  /** Drops `lastPhase`/`lastNames`/`notDetectedSince`/`manifestGraceSince` entries (and their persisted copies, see
+   *  `setGraceSince`) for jobs that are no longer open on any panel this monitor still follows, so a long-running process - or
+   *  the persisted `kv` rows themselves, across however many restarts - does not keep one entry forever for every job (and
+   *  every pilot of each) it has ever checked. Worked out from the store directly, not from which flights actually matched live
+   *  this particular poll, so a job that simply has nobody flying it right now - or whose airline's live feed just failed to
+   *  read this once - never looks "closed" by mistake and loses a grace period or taxi-out history it still needs. */
   private pruneTracking(panels: readonly Panel[]): void {
     const open = new Set<number>();
     for (const panel of panels) for (const v of this.d.store.listOpenJobViews(panel.id)) open.add(v.job.id);
-    for (const map of [this.lastPhase, this.notDetectedSince, this.manifestGraceSince]) {
+    for (const map of [this.lastPhase, this.lastNames, this.notDetectedSince, this.manifestGraceSince]) {
       for (const key of [...map.keys()]) if (!open.has(Number(key.split(':')[0]))) map.delete(key);
     }
     for (const kind of ['detect', 'manifest'] as const) {
@@ -430,14 +437,21 @@ export class AirframeMonitor {
 
     const trackKey = trackingKey(jobId, flight.pilotId);
     const lastPhase = this.lastPhase.get(trackKey) ?? null;
-    if (flight.phase === TAXI_OUT_PHASE && lastPhase !== TAXI_OUT_PHASE) {
+    const names = namesOf(flight);
+    const namesKey = [...names].sort().join('|');
+    const lastNamesKey = this.lastNames.get(trackKey);
+    // Either FsHub's phase becoming TAXI_OUT_PHASE, or the flight number itself changing, counts as a new leg beginning - see
+    // `lastNames`'s own doc comment for why the phase alone cannot always be trusted to say so.
+    const newLeg = (flight.phase === TAXI_OUT_PHASE && lastPhase !== TAXI_OUT_PHASE) || (lastNamesKey !== undefined && namesKey !== '' && namesKey !== lastNamesKey);
+    if (newLeg) {
       // Tried under both names: a pilot may file the airline's own flight number while flying under a callsign of their own, and
       // Aeroconomy's manifest is numbered by the airline's flight number, not necessarily whichever name FsHub lists first.
-      await Promise.all(namesOf(flight).map((name) => this.refreshOneFlightNo(airlineId, name)));
+      await Promise.all(names.map((name) => this.refreshOneFlightNo(airlineId, name)));
       // Not awaited: a sheet read can take several seconds, and nothing here needs it to have landed before carrying on.
       if (flight.pilotId !== null) this.refreshSheetForTaxiOut(panel, flight.pilotId);
     }
     this.lastPhase.set(trackKey, flight.phase ?? null);
+    if (namesKey !== '') this.lastNames.set(trackKey, namesKey);
 
     // Nothing said at all until this airline's manifest cache has completed at least one full read: an empty cache would otherwise
     // read as "no manifest anywhere", which is only true before the first read, never a real finding.

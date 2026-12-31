@@ -585,6 +585,26 @@ describe('AirframeMonitor: following the panels that follow flights live', () =>
     assert.equal(mon.forJob(idOf('a')), null, 'sees the corrected assignment without waiting for the next 15-minute cycle');
   });
 
+  it("FIXED: also brings a new leg's own contract forward when FsHub's phase never cleanly shows taxiing_to_runway - confirmed live (WolfAir Aviation, 2026-12-31): a same-aircraft turnaround done entirely in the sim, with no restart, can leave the phase reading taxiing_to_gate (the previous leg's own arrival phase) right through to the next leg's departure", async () => {
+    aero.contracts = [
+      { id: 1, status: 'active', total: 1 },
+      { id: 2, status: 'active', total: 1 },
+    ];
+    aero.manifestsByContract.set(1, [manifest({ aircraftSerial: 42 })]); // the previous leg's own contract - irrelevant to this test
+    aero.manifestsByContract.set(2, [manifest({ number: 'TST002', aircraftSerial: 1 })]); // the new leg's contract, stale
+    feed.flights = [flight({ callsign: 'TST001', phase: 'taxiing_to_gate', onGround: true, etaMinutes: null })]; // arriving from the previous leg
+    await mon.run();
+    await mon.idle();
+    aero.manifestCalls = [];
+    aero.manifestsByContract.set(2, [manifest({ number: 'TST002', aircraftSerial: 619 })]); // corrected moments before the new leg's departure
+    // New leg, new flight number - but the phase itself never becomes taxiing_to_runway at all; it is still read as
+    // taxiing_to_gate right through to departure, exactly as reported live.
+    feed.flights = [flight({ callsign: 'TST002', phase: 'taxiing_to_gate', onGround: true, etaMinutes: null })];
+    await minute(2);
+    assert.deepEqual(aero.manifestCalls, [2], "the new flight number's own contract was brought forward despite the phase never becoming taxiing_to_runway");
+    assert.equal(mon.forJob(idOf('a')), null, 'sees the corrected assignment without waiting for the next 15-minute cycle');
+  });
+
   it('does not bring a flight forward twice for the same taxi-out: only the transition into it', async () => {
     aero.contracts = [{ id: 1, status: 'active', total: 1 }];
     aero.manifestsByContract.set(1, [manifest()]);
