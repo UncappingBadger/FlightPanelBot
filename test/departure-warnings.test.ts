@@ -982,6 +982,21 @@ describe('warning a pilot before the latest take-off', () => {
       assert.match(radar, /Aeroconomy's manifest for this leg is correctly assigned/);
     });
 
+    it('does not confidently check (or report) a lock for a self-typed FsHub ID the airline\'s own roster gives to someone else, same as the radar-contact check above already refuses to trust it', async () => {
+      h.store.setPilotId(USER_A.discordId, 55, h.clock.now); // Alice typed this ID in herself
+      h.store.applyRosterLinks([{ discordId: USER_C.discordId, fshubId: 55, name: 'Someone Else' }], h.clock.now); // but the roster says it is Carol's
+      const aero = new FakeAero();
+      aero.owners.set(55, { airlineId: 9001, businessId: 1 }); // if asked, it would confidently (and wrongly, for Alice) say "locked"
+      withLive({ aero });
+      h.store.updatePanel(pid(), { fshubAirlineId: 9001 });
+      taken();
+      live.statuses.set(USER_A.discordId, 'ground');
+      h.clock.now = at(4.5);
+      await run();
+      const radar = to(USER_A).find((s) => s.content.includes('📡'))!.content;
+      assert.doesNotMatch(radar, /locked to you|No aircraft is locked/, 'unknown, not confidently right or wrong, for an ID the roster does not back');
+    });
+
     it('says when the locked aircraft is with a different airline, or when the manifest has a problem', async () => {
       h.store.setPilotId(USER_A.discordId, 55, h.clock.now);
       const aero = new FakeAero();
@@ -1113,6 +1128,28 @@ describe('warning a pilot before the latest take-off', () => {
       h.clock.now = at(1);
       await run();
       assert.ok(!sent.some((s) => s.content.includes('📡')), 'still gated by the deadline window as before');
+    });
+
+    it('fires just the same once the deadline has already passed, cutting it close - not just before it', async () => {
+      withLive();
+      taken(); // down by at(7)
+      live.statuses.set(USER_A.discordId, 'ground');
+      live.phases.set(USER_A.discordId, TAXI_OUT_PHASE);
+      h.clock.now = at(8); // taxiing out an hour AFTER the flight's own deadline has already passed
+      await run();
+      const radar = to(USER_A).find((s) => s.content.includes('📡'));
+      assert.ok(radar, "a deadline already past must not skip the job before the taxi-out override is even reached");
+      assert.match(radar!.content, /has radar contact/);
+    });
+
+    it('still does not warn about take-off itself once the deadline has passed, even though the radar check now runs for the same flight', async () => {
+      withLive();
+      taken();
+      live.statuses.set(USER_A.discordId, 'ground');
+      live.phases.set(USER_A.discordId, TAXI_OUT_PHASE);
+      h.clock.now = at(8);
+      await run();
+      assert.ok(!to(USER_A).some((s) => s.content.includes('must take off by')), 'the ordinary take-off warning is still only ever for a deadline still ahead');
     });
 
     it('the message text, directly', () => {

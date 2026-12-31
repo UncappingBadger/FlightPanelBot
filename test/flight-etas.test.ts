@@ -349,6 +349,15 @@ describe('which flight of the panel a live flight is', () => {
     assert.equal(pick(flight({ pilotId: null })), null);
   });
 
+  it('also settles it by whoever the sheet unambiguously names, when nobody has reserved either leg, but only when the store is given', () => {
+    h.jobs.sync(h.panel.id, [sj('p', 'EGLL-EGKK'), sj('q', 'EGLL-EGKK', { legs: [{ dep: 'EGLL', arr: 'EGKK', heldBy: 'Falcon' }] })]);
+    h.store.setPilotId(USER_A.discordId, 7001, NOW);
+    h.store.setPilotName(USER_A.discordId, 'Falcon', NOW);
+    assert.equal(pick(flight({ pilotId: 7001 })), null, 'without the store, only an actual reservation counts, same as before');
+    assert.equal(matchFlight(flight({ pilotId: 7001 }), views(), NOW, h.store)!.view.job.code, codeOf('q'), "with it, the sheet's own name settles it too");
+    assert.equal(matchFlight(flight({ pilotId: 7002 }), views(), NOW, h.store), null, 'someone else flying the route is still not the one the sheet names');
+  });
+
   it('falls back to the pilot who holds it when the landing fits none of the windows (a flight that is very late or early)', () => {
     h.jobs.sync(h.panel.id, [
       sj('far1', 'EGLL-EGKK', { availableFrom: NOW + 48 * HOUR, deadline: NOW + 52 * HOUR }),

@@ -330,7 +330,7 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   let twitch: TwitchBridge | null = null;
   panels.etas = etas;
   // 1.0's airframe/manifest safety net, still being checked against real flights: see services/airframeMonitor.ts.
-  const airframe = new AirframeMonitor({ store, feed: liveFeed, aero: aeroPublic, send: sendDm, logger: log, enabled: () => opts.preflightManifestOn?.() !== false });
+  const airframe = new AirframeMonitor({ store, feed: liveFeed, aero: aeroPublic, send: sendDm, logger: log, refresher, enabled: () => opts.preflightManifestOn?.() !== false });
   const departures = new DepartureWarnings(store, jobs, new FlightTimes(store, airports), async (discordId, content) => (await notifier?.dm(discordId, content)) === true, {
     logger: log,
     live,

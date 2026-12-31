@@ -566,6 +566,20 @@ describe('following pilots live', () => {
       assert.deepEqual([tracker.statusOf(alice.id)!.state, tracker.statusOf(alice.id)!.flightId], ['airborne', 'new']);
     });
 
+    it("prefers whichever of two live records for the same airborne pilot FsHub itself most recently reported on, rather than just the first one listed (a mid-flight refile settling, as flightEtas.ts's freshestOf already handles)", async () => {
+      hold('s');
+      af.airline.set('TST', [
+        { flightId: 'old', pilotId: 1001, callsign: 'TST1', dep: 'EGLL', arr: 'EGKK', phase: 'climbing', onGround: false, etaMinutes: 25, lastSeenAt: NOW - MIN },
+        { flightId: 'new', pilotId: 1001, callsign: 'TST2', dep: 'EGLL', arr: 'EGKK', phase: 'cruise', onGround: false, etaMinutes: 30, lastSeenAt: NOW },
+      ]);
+      await tracker.run();
+      assert.deepEqual(
+        [tracker.statusOf(alice.id)!.state, tracker.statusOf(alice.id)!.flightId, tracker.statusOf(alice.id)!.phase],
+        ['airborne', 'new', 'cruise'],
+        "both are airborne by isFlying, but 'new' is the one FsHub most recently reported on",
+      );
+    });
+
     it('asks who is online, and for the pilot themselves, only for a pilot the airline\'s list does not have', async () => {
       hold('s');
       hold('t', bob);

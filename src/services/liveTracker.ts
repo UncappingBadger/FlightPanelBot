@@ -2,7 +2,7 @@ import type { Panel, Store } from '../db/store.js';
 import { isFlying, type AirlineFlight, type LiveFeed, type LivePilot } from '../fshub/liveFeed.js';
 import { silentLogger, type Logger } from '../util/log.js';
 import { trustedFshubId, type AutoCompleteResult, type AutoCompleteScope } from './autoComplete.js';
-import { callsignCode } from './flightEtas.js';
+import { callsignCode, freshestOf } from './flightEtas.js';
 import { legHolderId } from './pilotNames.js';
 import { appNow, since } from '../util/clock.js';
 
@@ -30,9 +30,14 @@ const PENDING_MAX_MS = 12 * 60_000;
 /** A landing check reads FsHub's flights unless they were read this recently. */
 const FRESH_FLIGHTS_MS = 45_000;
 
-/** A pilot as their airline's list of flights shows them: in the air when any flight of theirs is, otherwise on the ground at what they last flew. */
+/** A pilot as their airline's list of flights shows them: in the air when any flight of theirs is, otherwise on the ground at what
+ *  they last flew. FsHub's own feed can briefly list more than one live record for the same pilot at once while a mid-flight
+ *  refile settles on its end (the old and new callsign/number both shown together); when more than one is airborne, the one it
+ *  most recently reported on is preferred (`flightEtas.ts`'s `freshestOf`, written for the same situation), rather than just
+ *  whichever happened to come first in the list FsHub returned this poll. */
 function pilotOf(pilotId: number, flights: AirlineFlight[]): LivePilot {
-  const f = flights.find((x) => isFlying(x.phase, x.onGround)) ?? (flights[0] as AirlineFlight);
+  const flying = flights.filter((x) => isFlying(x.phase, x.onGround));
+  const f = (flying.length > 1 ? freshestOf(flying.map((flight) => ({ flight })))?.flight : flying[0]) ?? (flights[0] as AirlineFlight);
   return { pilotId, airborne: isFlying(f.phase, f.onGround), flight: { flightId: f.flightId, phase: f.phase, onGround: f.onGround, dep: f.dep, arr: f.arr } };
 }
 

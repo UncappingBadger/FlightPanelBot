@@ -3,6 +3,7 @@ import type { JobView, Panel, Store } from '../db/store.js';
 import { durationText, mention, plainText, routeText, truncate, ts } from '../util/format.js';
 import { silentLogger, type Logger } from '../util/log.js';
 import { TAXI_OUT_PHASE, type AirframeMonitor } from './airframeMonitor.js';
+import { trustedFshubId } from './autoComplete.js';
 import { confirmationsFor } from './flightMatch.js';
 import type { FlightTime, FlightTimes } from './flightTime.js';
 import type { JobService } from './jobs.js';
@@ -80,6 +81,10 @@ export class DepartureWarnings {
   private readonly failedAt = new RetryGate(RETRY_AFTER_FAILURE_MS);
   private readonly radarFailedAt = new RetryGate(RETRY_AFTER_FAILURE_MS);
   private lastPrune = 0;
+  /** Which (panel, sheet name) pairs already got their one debug line for not being tied to exactly one Discord account, so a
+   *  name that stays wrong does not log again every poll. Left in place once logged: there are only ever as many entries as
+   *  distinct names a sheet has ever given this install that didn't resolve. */
+  private readonly loggedAmbiguousSheetName = new Set<string>();
   private readonly live: Pick<LiveTracker, 'statusOf'> | null;
   private readonly aero: Pick<AeroconomyClient, 'pilotAircraftOwner'> | null;
   private readonly airframe: Pick<AirframeMonitor, 'statusFor' | 'cacheWarm'> | null;
@@ -139,6 +144,13 @@ export class DepartureWarnings {
     for (const leg of remaining) {
       const discordId = legHolderId(this.store, leg);
       if (discordId && !out.has(discordId)) out.set(discordId, { discordId, kind: 'pilot', fromLeg: leg.legNo, flownBy: [] });
+      else if (!discordId && leg.sheetHolder) {
+        const key = `${panel.id}:${leg.sheetHolder}`;
+        if (!this.loggedAmbiguousSheetName.has(key)) {
+          this.loggedAmbiguousSheetName.add(key);
+          this.log.debug(`${panel.airlineName} ${view.job.code} leg ${leg.legNo}: the sheet names "${leg.sheetHolder}", but that isn't tied to exactly one Discord account, so nobody can be warned`);
+        }
+      }
     }
     const flyers = [...new Set(remaining.flatMap((l) => { const id = legHolderId(this.store, l); return id ? [id] : []; }))];
     const backup = view.backup;
@@ -189,7 +201,11 @@ export class DepartureWarnings {
       for (const view of this.jobs.open(panel.id)) {
         const job = view.job;
         try {
-          if (job.completedAt !== null || job.deadline === null || job.deadline <= now) continue;
+          // A deadline already passed does NOT skip the job: the mandatory radar-contact check below still has to catch a pilot
+          // taxiing out late, cutting it close against (or past) their own deadline - which is exactly the case its own
+          // taxi-out override exists for (see this class's doc comment). Only the ordinary, optional departure-time warning
+          // needs the deadline still ahead, and that is gated per-target below, not here.
+          if (job.completedAt !== null || job.deadline === null) continue;
           if (job.deadline - now > MAX_FLIGHT_MS + lead) continue; // no flight takes this long, so the time to warn is a long way off
           // Worked out once for this flight and passed to both `targets` and `plan` below, rather than each working it out again for itself.
           const done = confirmationsFor(this.store, panel, [view], now, panel.fshubConfirm && panel.fshubAirlineId !== null ? { panelLookups: lookups() } : undefined).get(job.id);
@@ -249,7 +265,11 @@ export class DepartureWarnings {
             if (!taxiingOut && (now >= plan.latest || now < plan.latest - lead)) continue;
 
             const confirmed = status !== null && status.state !== 'offline';
-            const extra = await preflightStatus({ live: this.live, aero: this.aero, airframe: this.airframe, radarOn: this.radarOn, lockedOn: this.lockedOn, manifestOn: this.manifestOn }, panel, job.id, target.discordId, this.store.getPilotId(target.discordId));
+            // Trusted, not just whatever is on file: a self-typed FsHub ID the airline's own roster says belongs to a
+            // different Discord account should read as "unknown" here too, the same as it already does for radar contact
+            // above (`this.live`, via `LiveTracker`'s own use of `trustedFshubId`) - not confidently check, or report, the
+            // lock status of an aircraft that may not even be this person's.
+            const extra = await preflightStatus({ live: this.live, aero: this.aero, airframe: this.airframe, radarOn: this.radarOn, lockedOn: this.lockedOn, manifestOn: this.manifestOn }, panel, job.id, target.discordId, trustedFshubId(this.store, target.discordId));
             const content = confirmed ? radarContactConfirmed(panel, plan, extra) : radarContactMissing(panel, plan, extra);
             let ok = false;
             try {

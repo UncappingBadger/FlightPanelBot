@@ -296,7 +296,7 @@ export class FlightAdvisor {
     const views = this.d.store.listOpenJobViews(panel.id);
     const matched: MatchedFlight[] = [];
     for (const flight of own) {
-      const m = matchFlight(flight, views, now);
+      const m = matchFlight(flight, views, now, this.d.store);
       if (!m) continue;
       const windowFrom = m.view.job.availableFrom;
       const windowTo = m.view.job.deadline;

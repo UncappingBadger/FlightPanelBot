@@ -1,6 +1,7 @@
 import type { JobView, Panel, Store } from '../db/store.js';
 import { isFlying, type AirlineFlight, type LiveFeed } from '../fshub/liveFeed.js';
 import { normalizeFlightNumber } from '../jobs/types.js';
+import { legHolderId, type SheetNameLookup } from './pilotNames.js';
 import { silentLogger, type Logger } from '../util/log.js';
 import { appNow, since } from '../util/clock.js';
 
@@ -70,12 +71,29 @@ interface Match {
   legNo: number;
 }
 
+/** What `legPilotId` needs from the store to settle a route tie-break by a sheet-named pilot: the account the name belongs to,
+ *  and that account's own saved FsHub ID. */
+export type LegPilotLookup = SheetNameLookup & Pick<Store, 'getPilotId'>;
+
+/** The FsHub pilot ID a leg is confirmed for, for `matchFlight`'s own tie-break: a real Discord reservation's own `holder.fshubId`,
+ *  or - when nobody has reserved the leg but the airline's own sheet names someone for it - whoever that name unambiguously
+ *  resolves to (`pilotNames.ts`'s `legHolderId`) and their own saved FsHub ID, if they have one on file. Null when neither says
+ *  anything usable: never a guess, same as `legHolderId` itself. `store` left out (as every caller before this tie-break existed
+ *  did) means only an actual reservation counts, same as before. */
+function legPilotId(store: LegPilotLookup | undefined, leg: Pick<JobView['legs'][number], 'holder' | 'sheetHolder'>): number | null {
+  if (leg.holder) return leg.holder.fshubId;
+  if (!store || !leg.sheetHolder) return null;
+  const discordId = legHolderId(store, leg);
+  return discordId ? store.getPilotId(discordId) : null;
+}
+
 /**
  * Which of a panel's open flights a live flight is: one with a leg between the same two airports as the flight plan. When several are,
  * the one whose number is the callsign wins, then the one whose landing window the landing falls in, and among those the one a pilot
- * who holds it (by FsHub ID) is flying. When that still leaves more than one, it is not guessed: null.
+ * who holds it (by FsHub ID) - or, failing that, whoever the airline's own sheet unambiguously names for it (`legPilotId`, when
+ * `store` is given) - is flying. When that still leaves more than one, it is not guessed: null.
  */
-export function matchFlight(f: AirlineFlight, views: JobView[], now: number): Match | null {
+export function matchFlight(f: AirlineFlight, views: JobView[], now: number, store?: LegPilotLookup): Match | null {
   if (!f.dep || !f.arr) return null;
   const [dep, arr] = [f.dep.toUpperCase(), f.arr.toUpperCase()];
   const route: Match[] = [];
@@ -95,7 +113,11 @@ export function matchFlight(f: AirlineFlight, views: JobView[], now: number): Ma
 
   const landing = now + (f.etaMinutes ?? 0) * 60_000;
   const fits = (m: Match) => (m.view.job.availableFrom === null || landing >= m.view.job.availableFrom - EARLY_MS) && (m.view.job.deadline === null || landing <= m.view.job.deadline + LATE_MS);
-  const flownByHolder = (m: Match) => f.pilotId !== null && m.view.legs.some((l) => l.holder?.fshubId === f.pilotId);
+  const flownByHolder = (m: Match) => {
+    if (f.pilotId === null) return false;
+    const leg = m.view.legs.find((l) => l.legNo === m.legNo);
+    return !!leg && legPilotId(store, leg) === f.pilotId;
+  };
 
   const inWindow = route.filter(fits);
   const pool = inWindow.length > 0 ? inWindow : route;
@@ -208,7 +230,7 @@ export class FlightEtas {
     // Each live flight to its flight on the panel; two live flights that want the same one are settled by who holds it, else neither is used.
     const wanted = new Map<number, Array<{ flight: AirlineFlight; match: Match }>>();
     for (const flight of own) {
-      const match = matchFlight(flight, views, now);
+      const match = matchFlight(flight, views, now, this.d.store);
       if (match) wanted.set(match.view.job.id, [...(wanted.get(match.view.job.id) ?? []), { flight, match }]);
     }
     const chosen = new Map<number, { flight: AirlineFlight; match: Match }>();
@@ -290,8 +312,9 @@ const match0 = (list: Array<{ match: Match }>): string => (list[0] ? list[0].mat
 
 /** Of several live-flight candidates for the same job, all already confirmed flown by the one pilot who holds it, the one
  *  FsHub itself most recently reported on - `lastSeenAt`, falling back to `lastMovedAt`. Null when neither has a usable
- *  timestamp, or two are tied, so nothing is guessed either way. */
-function freshestOf<T extends { flight: Pick<AirlineFlight, 'lastSeenAt' | 'lastMovedAt'> }>(list: readonly T[]): T | null {
+ *  timestamp, or two are tied, so nothing is guessed either way. Exported for airframeMonitor.ts and liveTracker.ts, which face
+ *  the same "more than one live record for the same job/pilot while a mid-flight refile settles" ambiguity this was written for. */
+export function freshestOf<T extends { flight: Pick<AirlineFlight, 'lastSeenAt' | 'lastMovedAt'> }>(list: readonly T[]): T | null {
   let best: T | null = null;
   let bestAt: number | null = null;
   let tie = false;

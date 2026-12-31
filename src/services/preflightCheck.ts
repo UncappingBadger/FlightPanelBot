@@ -13,7 +13,7 @@ import type { JobView, LegView, Panel } from '../db/store.js';
 import type { LiveFeed } from '../fshub/liveFeed.js';
 import type { SimbriefClient } from '../simbrief/client.js';
 import { airframeProblemText, type AirframeMonitor, type AirframeStatus } from './airframeMonitor.js';
-import { callsignCode, isOwnFlight, matchFlight } from './flightEtas.js';
+import { callsignCode, isOwnFlight, matchFlight, type LegPilotLookup } from './flightEtas.js';
 import type { LiveStatus, LiveTracker } from './liveTracker.js';
 import { matchesLeg } from './simbriefWind.js';
 
@@ -107,6 +107,9 @@ export function manifestLine(manifest: AirframeStatus | 'warming_up' | null): st
 export interface ActiveLegDeps {
   feed: Pick<LiveFeed, 'airlineFlights'> | null;
   simbrief: Pick<SimbriefClient, 'latestOfp'> | null;
+  /** So `matchFlight`'s own route tie-break can also use whoever the airline's sheet unambiguously names for a leg, not only an
+   *  actual Discord reservation. Left out, only a reservation counts, same as before this tie-break existed. */
+  store?: LegPilotLookup;
 }
 
 /**
@@ -139,7 +142,7 @@ export async function activeJobIds(
         const flights = await deps.feed.airlineFlights(abbr);
         const live = new Set<number>();
         for (const f of flights.filter((x) => isOwnFlight(x, abbr))) {
-          const m = matchFlight(f, views, now);
+          const m = matchFlight(f, views, now, deps.store);
           if (m && all.has(m.view.job.id)) live.add(m.view.job.id);
         }
         if (live.size > 0) return live;

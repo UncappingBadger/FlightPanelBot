@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import type { AeroContract, AeroFlight } from '../src/aeroconomy/client.js';
+import type { Panel } from '../src/db/store.js';
 import { LiveFeedError, type AirlineFlight } from '../src/fshub/liveFeed.js';
 import {
   AirframeMonitor,
@@ -14,6 +15,7 @@ import {
   warningText,
   type AirframeProblem,
 } from '../src/services/airframeMonitor.js';
+import type { RefreshOutcome } from '../src/services/refresh.js';
 import { HOUR, T0, USER_A, makeHarness, sj, type Harness } from './helpers.js';
 
 const MIN = 60_000;
@@ -189,6 +191,16 @@ class FakeAero {
   async pilotAircraftOwner(pilotId: number) {
     this.lockCalls.push(pilotId);
     return typeof this.lock === 'function' ? this.lock() : this.lock;
+  }
+}
+
+class FakeRefresher {
+  calls: number[] = [];
+  fail = false;
+  async refresh(panel: Panel): Promise<RefreshOutcome> {
+    this.calls.push(panel.id);
+    if (this.fail) throw new Error('simulated sheet read failure');
+    return { added: 0, updated: 0, removed: 0, completed: 0, released: [], warnings: [] };
   }
 }
 
@@ -582,6 +594,124 @@ describe('AirframeMonitor: following the panels that follow flights live', () =>
     aero.manifestCalls = [];
     await minute(2); // still taxiing_to_runway: no edge, no targeted re-read
     assert.deepEqual(aero.manifestCalls, []);
+  });
+
+  it("brings a sheet-linked panel's own schedule forward the moment a flight starts taxiing out", async () => {
+    h.store.updatePanel(pid(), { sheetId: 'sheet-1' });
+    const refresher = new FakeRefresher();
+    mon = new AirframeMonitor({ store: h.store, feed, aero, refresher, now: () => h.clock.now });
+    feed.flights = [flight({ phase: 'taxiing_to_runway', onGround: true, etaMinutes: null })];
+    await mon.run();
+    await mon.idle();
+    assert.deepEqual(refresher.calls, [pid()]);
+  });
+
+  it('does not touch a panel with no linked sheet', async () => {
+    const refresher = new FakeRefresher();
+    mon = new AirframeMonitor({ store: h.store, feed, aero, refresher, now: () => h.clock.now });
+    feed.flights = [flight({ phase: 'taxiing_to_runway', onGround: true, etaMinutes: null })];
+    await mon.run();
+    await mon.idle();
+    assert.deepEqual(refresher.calls, [], 'nothing sheet-linked to read early');
+  });
+
+  it('does not read the sheet again for the same pilot taxiing out a different flight soon after', async () => {
+    h.store.updatePanel(pid(), { sheetId: 'sheet-1' });
+    h.jobs.sync(pid(), [sj('a', 'EGLL-EGKK', { availableFrom: NOW - HOUR, deadline: NOW + 2 * HOUR }), sj('b', 'EGKK-EGCC', { availableFrom: NOW - HOUR, deadline: NOW + 2 * HOUR })]);
+    const refresher = new FakeRefresher();
+    mon = new AirframeMonitor({ store: h.store, feed, aero, refresher, now: () => h.clock.now });
+    feed.flights = [flight({ phase: 'taxiing_to_runway', onGround: true, etaMinutes: null })];
+    await mon.run();
+    await mon.idle();
+    // Same pilotId (7001) as before, flying a different flight on the same panel.
+    feed.flights = [flight({ phase: 'taxiing_to_runway', onGround: true, etaMinutes: null }), flight({ callsign: 'TST002', dep: 'EGKK', arr: 'EGCC', phase: 'taxiing_to_runway', onGround: true, etaMinutes: null })];
+    await minute(1);
+    await mon.idle();
+    assert.deepEqual(refresher.calls, [pid()], 'this pilot already covered the sheet, even for a different flight');
+  });
+
+  it('reads the sheet again for a different pilot taxiing out soon after, however soon that is', async () => {
+    h.store.updatePanel(pid(), { sheetId: 'sheet-1' });
+    h.jobs.sync(pid(), [sj('a', 'EGLL-EGKK', { availableFrom: NOW - HOUR, deadline: NOW + 2 * HOUR }), sj('b', 'EGKK-EGCC', { availableFrom: NOW - HOUR, deadline: NOW + 2 * HOUR })]);
+    const refresher = new FakeRefresher();
+    mon = new AirframeMonitor({ store: h.store, feed, aero, refresher, now: () => h.clock.now });
+    feed.flights = [flight({ phase: 'taxiing_to_runway', onGround: true, etaMinutes: null })];
+    await mon.run();
+    await mon.idle();
+    feed.flights = [flight({ phase: 'taxiing_to_runway', onGround: true, etaMinutes: null }), flight({ callsign: 'TST002', dep: 'EGKK', arr: 'EGCC', pilotId: 7002, phase: 'taxiing_to_runway', onGround: true, etaMinutes: null })];
+    await minute(1);
+    await mon.idle();
+    assert.deepEqual(refresher.calls, [pid(), pid()], 'a pilot not yet covered still gets a read of its own, a minute after the last one or not');
+  });
+
+  it("still reads the sheet for a leg's new pilot once it is reflown, even though its first attempt already covered whoever tried it", async () => {
+    h.store.updatePanel(pid(), { sheetId: 'sheet-1' });
+    const refresher = new FakeRefresher();
+    mon = new AirframeMonitor({ store: h.store, feed, aero, refresher, now: () => h.clock.now });
+    feed.flights = [flight({ pilotId: 7001, phase: 'taxiing_to_runway', onGround: true, etaMinutes: null })];
+    await mon.run();
+    await mon.idle();
+    feed.flights = [flight({ pilotId: 7001, phase: 'awaiting_departure', onGround: true, etaMinutes: null })]; // the attempt failed, back at the gate
+    await minute(1);
+    feed.flights = [flight({ pilotId: 7002, phase: 'taxiing_to_runway', onGround: true, etaMinutes: null })]; // the same leg, reflown by someone else
+    await minute(1);
+    await mon.idle();
+    assert.deepEqual(refresher.calls, [pid(), pid()], 'the new pilot was never covered, even though this exact leg already triggered a read once');
+  });
+
+  it("still catches a reflown leg's new pilot even when FsHub's feed jumps straight from the first pilot's taxiing_to_runway to the new pilot's, with no other phase seen in between", async () => {
+    h.store.updatePanel(pid(), { sheetId: 'sheet-1' });
+    const refresher = new FakeRefresher();
+    mon = new AirframeMonitor({ store: h.store, feed, aero, refresher, now: () => h.clock.now });
+    feed.flights = [flight({ pilotId: 7001, phase: 'taxiing_to_runway', onGround: true, etaMinutes: null })];
+    await mon.run();
+    await mon.idle();
+    // No intervening poll at a different phase this time - the very next poll already shows a different pilot, still taxiing_to_runway.
+    feed.flights = [flight({ pilotId: 7002, phase: 'taxiing_to_runway', onGround: true, etaMinutes: null })];
+    await minute(1);
+    await mon.idle();
+    assert.deepEqual(refresher.calls, [pid(), pid()], "the taxi-out edge is tracked per pilot, so the new pilot's own first sighting still counts as an edge");
+  });
+
+  it('gives a reflown leg\'s new pilot their own full grace period, rather than inheriting one already mostly elapsed for whoever tried it first', async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest()]);
+    feed.flights = [flight({ pilotId: 7001, aeroconomyDetected: false, aeroconomySerial: null })];
+    await mon.run();
+    await mon.idle();
+    await minute((DETECTION_GRACE_MS - MIN) / MIN); // the first pilot's own grace period is almost, but not quite, used up
+    assert.equal(mon.statusFor(idOf('a')), 'detecting', 'sanity check: not yet past the first pilot\'s own grace period');
+    feed.flights = [flight({ pilotId: 7002, aeroconomyDetected: false, aeroconomySerial: null })]; // reflown by someone else, same miss
+    await minute(1);
+    assert.equal(mon.statusFor(idOf('a')), 'detecting', "the new pilot's own grace period has barely started, not inherited as already-expired");
+  });
+
+  it("checks a job once, not twice, when two live records both match it at once (a mid-flight refile settling on FsHub's end)", async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest()]);
+    feed.flights = [flight()];
+    await mon.run();
+    await mon.idle(); // warmed up; its own one contract read is already counted below
+    aero.manifestCalls.length = 0;
+    // The old and new record of the same real flight, both still listed together for a poll while FsHub's own rename settles.
+    feed.flights = [flight({ flightId: 'old', phase: 'taxiing_to_runway' }), flight({ flightId: 'new', phase: 'taxiing_to_runway' })];
+    await minute(1);
+    await mon.idle();
+    assert.equal(aero.manifestCalls.length, 1, 'the taxi-out trigger ran once for this job this poll, not once per live record matching it');
+  });
+
+  it('does not let a failed early sheet read stop the rest of the check', async () => {
+    h.store.updatePanel(pid(), { sheetId: 'sheet-1' });
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest()]);
+    const refresher = new FakeRefresher();
+    refresher.fail = true;
+    mon = new AirframeMonitor({ store: h.store, feed, aero, refresher, now: () => h.clock.now });
+    feed.flights = [flight({ phase: 'taxiing_to_runway', onGround: true, etaMinutes: null })];
+    await mon.run();
+    await mon.idle();
+    await minute(2);
+    assert.equal(mon.statusFor(idOf('a')), 'ok', "the failed sheet read did not stop the flight's own check from completing");
   });
 
   it('keeps checking the rest of this poll\'s flights when one of them throws partway through', async () => {
