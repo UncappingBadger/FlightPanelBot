@@ -77,10 +77,14 @@ export const DETECTION_GRACE_MS = 10 * MINUTE;
  *  (2026-12-31, WolfAir Aviation, WLF403 turning around as WLF404 in the same aircraft) that Aeroconomy's own manifest can
  *  still be mid-update for a leg that only just started - the new flight number's manifest entry exists (the per-flight-number
  *  read `refreshOneFlightNo` brings forward at taxi-out is already fresh), but its aircraft has not been assigned on
- *  Aeroconomy's end quite yet, clearing itself a poll or two later with no change on the pilot's end at all. Short, since
- *  that is all it ever took in practice - unlike `DETECTION_GRACE_MS`'s feed lag, this is not something that has been seen
- *  to run for minutes at a time. Not given to `wrong_aircraft`: that one is an actual mismatch, not a still-settling blank. */
-export const MANIFEST_GRACE_MS = 60_000;
+ *  Aeroconomy's end quite yet, clearing itself with no change on the pilot's end at all. Originally set to 60 seconds on the
+ *  strength of that one case clearing within a poll or two - but a second case the same day (WLF406) took a full 4 minutes to
+ *  clear, with the warning already sent and the poll interval itself (`POLL_MS`, also 60 seconds) leaving next to no real
+ *  cushion beyond that first case's own lag. Widened to give Aeroconomy's manifest update a fair few minutes to actually
+ *  finish, while staying well under `DETECTION_GRACE_MS`: unlike that one's FsHub feed lag (confirmed to run the better part
+ *  of an hour), nothing so far has shown this side taking anywhere near that long. Not given to `wrong_aircraft`: that one is
+ *  an actual mismatch, not a still-settling blank. */
+export const MANIFEST_GRACE_MS = 5 * MINUTE;
 
 /** What is wrong, if anything: never more than one of these for a flight at once. */
 export type AirframeProblem =
@@ -230,11 +234,15 @@ export class AirframeMonitor {
   private readonly sheetRefreshing = new Set<Promise<void>>();
   /** When each (job, pilot) first started reading `not_detected` since its current episode began - see `DETECTION_GRACE_MS`.
    *  Cleared once it reads anything else (ok, or a different problem kind). Keyed by `trackingKey`, not job alone, so a leg
-   *  reflown by a new pilot gets its own fresh grace period rather than inheriting one already elapsed for whoever tried it first. */
+   *  reflown by a new pilot gets its own fresh grace period rather than inheriting one already elapsed for whoever tried it first.
+   *  Also persisted (`loadGraceSince`/`setGraceSince`/`clearGraceSince`, db/store.ts's generic `kv` table) the same way the
+   *  manifest cache itself already is: a process that restarts more often than its own grace period would otherwise never
+   *  escalate a persistent miss to the mandatory warning at all, since a brand new instance's in-memory map always starts
+   *  empty and so always reads "first seen just now" regardless of how long the problem has really been going on. */
   private readonly notDetectedSince = new Map<string, number>();
   /** When each (job, pilot) first started reading `no_manifest` or `not_assigned` since its current episode began - see
    *  `MANIFEST_GRACE_MS`. Cleared once it reads anything else (ok, or a different problem kind). Keyed by `trackingKey`, same
-   *  reasoning as `notDetectedSince`. */
+   *  reasoning as `notDetectedSince`, including being persisted the same way. */
   private readonly manifestGraceSince = new Map<string, number>();
   /** Which (panel, sheet name) pairs already got their one debug line for not being tied to exactly one Discord account, so a
    *  name that stays wrong does not log again every poll. Left in place once logged, rather than cleared when the name next
@@ -334,8 +342,9 @@ export class AirframeMonitor {
     return next.size;
   }
 
-  /** Drops `lastPhase`/`notDetectedSince`/`manifestGraceSince` entries for jobs that are no longer open on any panel this
-   *  monitor still follows, so a long-running process does not keep one entry forever for every job (and every pilot of each)
+  /** Drops `lastPhase`/`notDetectedSince`/`manifestGraceSince` entries (and their persisted copies, see `setGraceSince`) for
+   *  jobs that are no longer open on any panel this monitor still follows, so a long-running process - or the persisted `kv`
+   *  rows themselves, across however many restarts - does not keep one entry forever for every job (and every pilot of each)
    *  it has ever checked. Worked out from the store directly, not from which flights actually matched live this particular
    *  poll, so a job that simply has nobody flying it right now - or whose airline's live feed just failed to read this once -
    *  never looks "closed" by mistake and loses a grace period or taxi-out history it still needs. */
@@ -345,6 +354,30 @@ export class AirframeMonitor {
     for (const map of [this.lastPhase, this.notDetectedSince, this.manifestGraceSince]) {
       for (const key of [...map.keys()]) if (!open.has(Number(key.split(':')[0]))) map.delete(key);
     }
+    for (const kind of ['detect', 'manifest'] as const) {
+      const prefix = `airframe_grace:${kind}:`;
+      for (const { key } of this.d.store.listKvStartingWith(prefix)) {
+        if (!open.has(Number(key.slice(prefix.length).split(':')[0]))) this.d.store.deleteKv(key);
+      }
+    }
+  }
+
+  /** The persisted half of `notDetectedSince`/`manifestGraceSince`: read back whatever this (job, pilot)'s grace clock last
+   *  recorded, for a brand new instance (a restart) that has not seen this `trackKey` yet this process - so its own grace
+   *  period is judged against when the problem was really first seen, not against this instance's own start time. */
+  private loadGraceSince(kind: 'detect' | 'manifest', trackKey: string): number | null {
+    const raw = this.d.store.getKv(`airframe_grace:${kind}:${trackKey}`);
+    if (raw === null) return null;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  private setGraceSince(kind: 'detect' | 'manifest', trackKey: string, since: number): void {
+    this.d.store.setKv(`airframe_grace:${kind}:${trackKey}`, String(since));
+  }
+
+  private clearGraceSince(kind: 'detect' | 'manifest', trackKey: string): void {
+    this.d.store.deleteKv(`airframe_grace:${kind}:${trackKey}`);
   }
 
   private async checkPanel(panel: Panel, airlineId: number, own: AirlineFlight[], now: number, next: Map<number, AirframeStatus>): Promise<void> {
@@ -429,6 +462,8 @@ export class AirframeMonitor {
     if (!problem) {
       this.notDetectedSince.delete(trackKey);
       this.manifestGraceSince.delete(trackKey);
+      this.clearGraceSince('detect', trackKey);
+      this.clearGraceSince('manifest', trackKey);
       if (leg && discordId) await this.tellResolved(panel, view, leg, jobId, discordId, flight, now);
       this.d.store.clearAirframeWarned(jobId);
       next.set(jobId, 'ok');
@@ -438,8 +473,10 @@ export class AirframeMonitor {
 
     if (problem.kind === 'not_detected') {
       this.manifestGraceSince.delete(trackKey);
-      const firstSeenAt = this.notDetectedSince.get(trackKey) ?? now;
+      this.clearGraceSince('manifest', trackKey);
+      const firstSeenAt = this.notDetectedSince.get(trackKey) ?? this.loadGraceSince('detect', trackKey) ?? now;
       this.notDetectedSince.set(trackKey, firstSeenAt);
+      this.setGraceSince('detect', trackKey, firstSeenAt);
       if (since(firstSeenAt, now) < DETECTION_GRACE_MS) {
         next.set(jobId, 'detecting');
         this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: not_detected, still within the catch-up grace period`);
@@ -447,8 +484,10 @@ export class AirframeMonitor {
       }
     } else if (problem.kind === 'no_manifest' || problem.kind === 'not_assigned') {
       this.notDetectedSince.delete(trackKey);
-      const firstSeenAt = this.manifestGraceSince.get(trackKey) ?? now;
+      this.clearGraceSince('detect', trackKey);
+      const firstSeenAt = this.manifestGraceSince.get(trackKey) ?? this.loadGraceSince('manifest', trackKey) ?? now;
       this.manifestGraceSince.set(trackKey, firstSeenAt);
+      this.setGraceSince('manifest', trackKey, firstSeenAt);
       if (since(firstSeenAt, now) < MANIFEST_GRACE_MS) {
         next.set(jobId, 'assigning');
         this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: ${problem.kind}, still within the manifest catch-up grace period`);
@@ -457,6 +496,8 @@ export class AirframeMonitor {
     } else {
       this.notDetectedSince.delete(trackKey);
       this.manifestGraceSince.delete(trackKey);
+      this.clearGraceSince('detect', trackKey);
+      this.clearGraceSince('manifest', trackKey);
     }
 
     next.set(jobId, problem);

@@ -165,6 +165,13 @@ const airport = z.unknown().optional().transform((v) => {
   return /^[A-Z0-9]{3,5}$/.test(code) ? code : null;
 });
 
+/** A callsign or flight number that is not a string (FsHub sends one as a plain number for a purely-numeric flight number, among
+ *  other oddities) is missing rather than costing the whole flight, the same as every other field here. */
+const callsignOrNull = z.unknown().optional().transform((v) => {
+  const code = (typeof v === 'string' ? v : '').trim().toUpperCase();
+  return /^[A-Z0-9-]{1,12}$/.test(code) ? code : null;
+});
+
 const PilotsSchema = z.object({ pilots: z.array(z.object({ id: z.number().int() }).passthrough()).default([]) }).passthrough();
 
 const PilotSchema = z
@@ -178,7 +185,7 @@ const PilotSchema = z
           id: z.union([z.string(), z.number()]).transform(String),
           phase: z.string().nullish(),
           position: z.preprocess(objectOrMissing, z.object({ on_ground: z.boolean().nullish() }).passthrough().optional()),
-          plan: z.preprocess(objectOrMissing, z.object({ callsign: z.string().nullish(), flight_no: z.string().nullish(), departure: airport, arrival: airport }).passthrough().optional()),
+          plan: z.preprocess(objectOrMissing, z.object({ callsign: callsignOrNull, flight_no: callsignOrNull, departure: airport, arrival: airport }).passthrough().optional()),
         })
         .passthrough()
         .optional(),
@@ -223,7 +230,7 @@ const DetailSchema = z
             z.object({ on_ground: z.boolean().nullish(), altitude_ft: finiteOrNull, speed_tas_kts: finiteOrNull, heading: finiteOrNull }).passthrough().optional(),
           ),
           aircraft: z.preprocess(objectOrMissing, z.object({ icao: z.string().nullish() }).passthrough().optional()),
-          plan: z.preprocess(objectOrMissing, z.object({ callsign: z.string().nullish(), flight_no: z.string().nullish(), departure: airport, arrival: airport }).passthrough().optional()),
+          plan: z.preprocess(objectOrMissing, z.object({ callsign: callsignOrNull, flight_no: callsignOrNull, departure: airport, arrival: airport }).passthrough().optional()),
           eta_minutes: finiteOrNull,
           distance_nm: finiteOrNull,
           progress: finiteOrNull,
@@ -234,11 +241,6 @@ const DetailSchema = z
     ),
   })
   .passthrough();
-
-const callsign = z.unknown().optional().transform((v) => {
-  const code = (typeof v === 'string' ? v : '').trim().toUpperCase();
-  return /^[A-Z0-9-]{1,12}$/.test(code) ? code : null;
-});
 
 /** A part of a flight that is not the kind of value it should be is missing, so one odd value never costs the whole flight. (`optional` so that a part that is simply not there is fine too: in zod 4 a key whose schema is `unknown` is otherwise required.) */
 const stringOrNull = z.unknown().optional().transform((v) => (typeof v === 'string' ? v : null));
@@ -262,8 +264,8 @@ const AirlineFlightSchema = z
       objectOrMissing,
       z
         .object({
-          callsign,
-          flight_no: callsign,
+          callsign: callsignOrNull,
+          flight_no: callsignOrNull,
           departure: airport,
           arrival: airport,
           cruise_lvl: finiteOrNull,

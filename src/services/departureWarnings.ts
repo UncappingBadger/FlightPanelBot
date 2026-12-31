@@ -126,10 +126,10 @@ export class DepartureWarnings {
    * What the live feed says about the people this warning is about: whether one of them is in the air on this flight now, and
    * whether every one of them is known not to be. (Someone with no flight plan filed counts as flying this flight if they are in the air.)
    */
-  private seen(ids: string[], plan: DeparturePlan): { flying: boolean; grounded: boolean } {
-    const statuses = ids.map((id) => this.live?.statusOf(id) ?? null);
-    const flying = statuses.some((s) => s !== null && s.state === 'airborne' && flyingThis(s, plan));
-    const grounded = statuses.length > 0 && statuses.every((s) => s !== null && s.state !== 'airborne');
+  private seen(ids: string[], plan: DeparturePlan, openJobs: readonly JobView[], now: number): { flying: boolean; grounded: boolean } {
+    const statuses = ids.map((id) => ({ id, status: this.live?.statusOf(id) ?? null }));
+    const flying = statuses.some(({ id, status }) => status !== null && status.state === 'airborne' && flyingThis(status, plan, openJobs, id, now));
+    const grounded = statuses.length > 0 && statuses.every(({ status }) => status !== null && status.state !== 'airborne');
     return { flying, grounded };
   }
 
@@ -199,7 +199,8 @@ export class DepartureWarnings {
       // it is). Worked out at most once, and only if a flight of this panel actually needs it.
       let panelLookups: { ferryFlightIds: Set<number>; used: Map<number, number> } | undefined;
       const lookups = () => (panelLookups ??= { ferryFlightIds: this.store.ferryFlightIds(panel.id), used: this.store.listFshubUsed(panel.id) });
-      for (const view of this.jobs.open(panel.id)) {
+      const openJobs = this.jobs.open(panel.id);
+      for (const view of openJobs) {
         const job = view.job;
         try {
           // A deadline already passed does NOT skip the job: the mandatory radar-contact check below still has to catch a pilot
@@ -239,7 +240,7 @@ export class DepartureWarnings {
             const plan = await planFor(target.fromLeg);
             if (!plan || now >= plan.latest || now < plan.latest - lead) continue;
 
-            const seen = this.seen(target.kind === 'pilot' ? [target.discordId] : target.flownBy, plan);
+            const seen = this.seen(target.kind === 'pilot' ? [target.discordId] : target.flownBy, plan, openJobs, now);
             if (seen.flying) continue; // already in the air on it: nothing to warn about
             const content = target.kind === 'pilot' ? pilotWarning(panel, plan, seen.grounded) : backupWarning(panel, plan, target.flownBy, seen.grounded);
             let ok = false;
@@ -266,7 +267,7 @@ export class DepartureWarnings {
             // every other open job they hold too, reporting that unrelated flight's own radar contact and Aeroconomy lock as
             // if they were this one's.
             const raw = this.live!.statusOf(target.discordId);
-            const status = raw && flyingThis(raw, plan) ? raw : null;
+            const status = raw && flyingThis(raw, plan, openJobs, target.discordId, now) ? raw : null;
             const taxiingOut = status?.phase === TAXI_OUT_PHASE;
             if (!taxiingOut && (now >= plan.latest || now < plan.latest - lead)) continue;
 
@@ -302,18 +303,37 @@ export class DepartureWarnings {
   }
 }
 
+/** How far past its own deadline a day-suffixed sibling's own window may still sit and be trusted as the live flight's match,
+ *  when nothing among the candidates matches more precisely (exactly) - the same kind of grace `flightEtas.ts`'s `matchFlight`
+ *  gives a live ETA against a job's own window (`LATE_MS` there), used here as a fallback rather than the main disambiguator. */
+const STALE_SIBLING_GRACE_MS = 6 * 3_600_000;
+
 /**
- * Whether a pilot in the air is flying this flight: yes unless they filed a plan for different airports, or - when two of the
- * pilot's own open reservations happen to share a route, so the airports alone cannot tell them apart - for a different flight
- * number, the same tie-break `flightEtas.ts`'s `matchFlight` already uses for exactly this reason.
+ * Whether a pilot in the air is flying this flight: yes unless they filed a plan for different airports. When the route alone
+ * settles it - no other of the pilot's own open reservations shares the exact same route - that is trusted on its own, the
+ * same as `flightEtas.ts`'s `matchFlight` trusts a single route match without even looking at the number filed (so a pilot
+ * who files their own personal callsign, rather than the schedule's number, is not wrongly read as flying something else).
+ * Only when two or more of the pilot's own reservations genuinely share the route does a filed flight number step in to tell
+ * them apart, matched against each candidate's own `job.code`: an exact match wins outright; a day-suffixed match
+ * (`WLF405-17NOV`) only wins when no sibling matches exactly (a bare number always points at today's occurrence over a dated
+ * one still open from losing it to a newer row) and, failing that too, only while its own deadline is still a plausible fit
+ * for right now. Nothing filed to narrow by, while genuinely ambiguous, is not guessed either way.
  */
-function flyingThis(status: LiveStatus, plan: DeparturePlan): boolean {
+function flyingThis(status: LiveStatus, plan: DeparturePlan, openJobs: readonly JobView[], discordId: string, now: number): boolean {
   if (!status.dep || !status.arr) return true;
   if (!plan.legs.some((l) => l.dep.toUpperCase() === status.dep && l.arr.toUpperCase() === status.arr)) return false;
+  const siblings = openJobs.filter(
+    (v) => v.job.completedAt === null && v.legs.some((l) => l.holder?.discordId === discordId && l.dep.toUpperCase() === status.dep && l.arr.toUpperCase() === status.arr),
+  );
+  if (siblings.length <= 1) return true; // only this job matches by route: nothing to disambiguate from, so the route match stands alone
   const numbers = [status.callsign, status.flightNo].flatMap((n) => (n ? (normalizeFlightNumber(n) ?? []) : []));
-  if (numbers.length === 0) return true; // no number filed to narrow by: the route match is all there is to go on
+  if (numbers.length === 0) return false; // genuinely ambiguous, and nothing filed to narrow by: do not guess which one
   const code = plan.view.job.code;
-  return numbers.some((number) => code === number || (code.startsWith(`${number}-`) && /^\d{2}[A-Z]{3}$/.test(code.slice(number.length + 1))));
+  if (numbers.includes(code)) return true;
+  const daySuffixed = numbers.some((number) => code.startsWith(`${number}-`) && /^\d{2}[A-Z]{3}$/.test(code.slice(number.length + 1)));
+  if (!daySuffixed) return false;
+  if (siblings.some((v) => numbers.includes(v.job.code))) return false; // a sibling matches exactly: this dated one is not the one filed for
+  return plan.deadline === null || now <= plan.deadline + STALE_SIBLING_GRACE_MS;
 }
 
 /** The flight times, and where each came from. */

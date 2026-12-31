@@ -15,6 +15,10 @@ export const MAX_PAYMENT_CENTS = 500_000 * 100;
 export const ACCOUNT_PATTERN = /^\d{4}-\d{3,12}$/;
 /** A unique ID: letters, digits, dots, dashes and underscores. */
 export const UNIQUE_ID_PATTERN = /^[A-Za-z0-9._-]{3,64}$/;
+/** The most `-k` suffixes the loop below will ever try against the ledger before giving up on it and falling back to a
+ *  suffix this function can guarantee is unique on its own: a ledger that claims every one of these is already taken,
+ *  however unlikely, must never be trusted to loop forever over a plain synchronous call with no `await` to yield on. */
+const MAX_UNIQUE_ID_RETRIES = 1000;
 
 /** What was typed or written for an account number, with spaces gone and every kind of dash made an ordinary one. */
 export const cleanAccount = (text: string): string => text.replace(/[‐-―−]/g, '-').replace(/\s+/g, '');
@@ -460,7 +464,12 @@ export function buildPayLines(input: BuildInput): { lines: PayLine[]; waiting: n
       id = (shared.get(base(d)) ?? 0) > 1 || ledger.hasUniqueId(base(d)) ? `${base(d)}-${ref || `r${d.f.row}`}` : base(d);
     }
     let unique = id;
-    for (let k = 2; used.has(unique) || (!retry && ledger.hasUniqueId(unique)); k++) unique = `${id}-${k}`;
+    for (let k = 2; k <= MAX_UNIQUE_ID_RETRIES && (used.has(unique) || (!retry && ledger.hasUniqueId(unique))); k++) unique = `${id}-${k}`;
+    // A ledger that still claims every one of those is taken cannot be trusted further without looping forever on a
+    // synchronous call with no `await` to yield on; `-r<row>` combined with this draft's own position is unique within
+    // this call regardless of what the ledger says, so the invariant this function actually owns - no two of its own
+    // output lines ever share a uniqueId - still holds even then.
+    if (used.has(unique)) unique = `${id}-r${d.f.row}-${i}`;
     used.add(unique);
     return {
       n: i + 1,

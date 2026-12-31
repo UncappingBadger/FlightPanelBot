@@ -218,13 +218,21 @@ export class AeroDaqClient {
   fuel(icao: string): Promise<AirportFuel | null> {
     if (normalizeIcao(icao) !== icao) return Promise.reject(new Error(`Not an airport code: ${icao}`));
     const cached = this.fuel_.get(icao);
-    if (cached && since(cached.at, this.now()) < FUEL_TTL_MS) return Promise.resolve(cached.value);
+    if (cached && since(cached.at, this.now()) < FUEL_TTL_MS) {
+      // Bumped to the most-recently-used end (Map iteration order is insertion order, so re-inserting a key that is
+      // already there moves it there) - without this, an airport looked up constantly still ages out in plain arrival
+      // order, as if it had never been touched again, the moment MAX_FUEL_CACHE distinct others are seen.
+      this.fuel_.delete(icao);
+      this.fuel_.set(icao, cached);
+      return Promise.resolve(cached.value);
+    }
     const running = this.fuelInFlight.get(icao);
     if (running) return running;
     const p = this.get(`/airports/${icao}/fuel`)
       .then((body) => {
         const value = body.status === 404 ? null : parseFuel(body.json);
-        if (this.fuel_.size >= MAX_FUEL_CACHE) this.fuel_.delete(this.fuel_.keys().next().value as string);
+        if (this.fuel_.size >= MAX_FUEL_CACHE && !this.fuel_.has(icao)) this.fuel_.delete(this.fuel_.keys().next().value as string);
+        this.fuel_.delete(icao); // same reasoning as the cache-hit path: moves it to the most-recently-used end on a refresh too
         this.fuel_.set(icao, { at: this.now(), value });
         return value;
       })

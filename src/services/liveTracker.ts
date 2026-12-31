@@ -38,11 +38,17 @@ const FRESH_FLIGHTS_MS = 45_000;
 /** A pilot as their airline's list of flights shows them: in the air when any flight of theirs is, otherwise on the ground at what
  *  they last flew. FsHub's own feed can briefly list more than one live record for the same pilot at once while a mid-flight
  *  refile settles on its end (the old and new callsign/number both shown together); when more than one is airborne, the one it
- *  most recently reported on is preferred (`flightEtas.ts`'s `freshestOf`, written for the same situation), rather than just
- *  whichever happened to come first in the list FsHub returned this poll. */
+ *  most recently reported on is preferred (`flightEtas.ts`'s `freshestOf`, written for the same situation). When neither has a
+ *  usable timestamp yet either (the first poll or two right after a refile, before FsHub attaches a position report to either
+ *  side), the one with the lexically later flight ID wins instead - not because that means anything in particular, but so the
+ *  pick is at least stable poll to poll: array order is not (FsHub is free to answer in a different order next time), and
+ *  flipping it must not flip which flight (and so which callsign/number) this pilot reads as. */
 function pilotOf(pilotId: number, flights: AirlineFlight[]): LivePilot {
   const flying = flights.filter((x) => isFlying(x.phase, x.onGround));
-  const f = (flying.length > 1 ? freshestOf(flying.map((flight) => ({ flight })))?.flight : flying[0]) ?? (flights[0] as AirlineFlight);
+  const f =
+    (flying.length > 1
+      ? (freshestOf(flying.map((flight) => ({ flight })))?.flight ?? [...flying].sort((a, b) => (a.flightId < b.flightId ? 1 : a.flightId > b.flightId ? -1 : 0))[0])
+      : flying[0]) ?? (flights[0] as AirlineFlight);
   return { pilotId, airborne: isFlying(f.phase, f.onGround), flight: { flightId: f.flightId, phase: f.phase, onGround: f.onGround, dep: f.dep, arr: f.arr, callsign: f.callsign, flightNo: f.flightNo ?? null } };
 }
 

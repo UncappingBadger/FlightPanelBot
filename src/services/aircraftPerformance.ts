@@ -57,6 +57,13 @@ export interface AircraftEnvelope {
   /** True when this is the type's own figures; false when it is only the broader class's (aircraftSpeeds.ts) typical speed, a
    *  wider and more cautious stand-in. */
   known: boolean;
+  /** True whenever the type is recognised at all - either `known` above, or at least aircraftSpeeds.ts's broader class (a
+   *  listed piston, helicopter, turboprop...). False only for a type neither system has ever heard of, where `cruiseMinKt`
+   *  defaults to a typical airliner's band regardless of what kind of aircraft this actually is - not a wider, still roughly
+   *  centred guess the way an unlisted member of a known class gets, but one that could be wildly off for anything that is
+   *  not an airliner. A caller that leans on `cruiseMinKt`/`cruiseMaxKt` to tell a settled cruise from a climb should not trust
+   *  that comparison when this is false. */
+  classKnown: boolean;
   ceilingFt: number;
   cruiseMinKt: number;
   cruiseMaxKt: number;
@@ -76,8 +83,8 @@ export function envelopeFor(type: string | null | undefined): AircraftEnvelope {
   const ceiling = CEILING_FT[t];
   const range = CRUISE_TAS_RANGE[t];
   if (ceiling !== undefined && range) {
-    return { known: true, ceilingFt: ceiling, cruiseMinKt: range[0], cruiseMaxKt: range[1], typicalCruiseKt: typicalCruiseKt(t) ?? Math.round((range[0] + range[1]) / 2) };
+    return { known: true, classKnown: true, ceilingFt: ceiling, cruiseMinKt: range[0], cruiseMaxKt: range[1], typicalCruiseKt: typicalCruiseKt(t) ?? Math.round((range[0] + range[1]) / 2) };
   }
   const cls: Speed = speedFor(t);
-  return { known: false, ceilingFt: FALLBACK_CEILING_FT, cruiseMinKt: cls.kt - FALLBACK_BAND_KT, cruiseMaxKt: cls.kt + FALLBACK_BAND_KT, typicalCruiseKt: cls.kt };
+  return { known: false, classKnown: cls.known, ceilingFt: FALLBACK_CEILING_FT, cruiseMinKt: cls.kt - FALLBACK_BAND_KT, cruiseMaxKt: cls.kt + FALLBACK_BAND_KT, typicalCruiseKt: cls.kt };
 }

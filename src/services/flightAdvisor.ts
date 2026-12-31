@@ -176,12 +176,35 @@ export function correctionFor(i: CorrectionInputs): Omit<Advisory, 'jobId' | 'co
  * flight. FsHub's own phase settles this outright for `take_off`/`climbing` (definitely still climbing) and for any other named
  * phase (`cruise`, `descending`, `on_approach`, ...; definitely not), but it can also read `calculating` for a long time even
  * well after reaching cruise (a long-haul was seen at 37,000 ft and 494 knots still `calculating` hours in - see liveFeed.ts) -
- * for that, and for no phase at all yet, speed and altitude against the aircraft's own cruise band settle it instead.
+ * for that, and for no phase at all yet, speed and altitude against the aircraft's own cruise band settle it instead, the speed
+ * side only when `envelope.classKnown` - a type neither aircraftPerformance.ts nor its broader aircraftSpeeds.ts class table has
+ * ever heard of falls back to a typical airliner's band regardless of how slow the real aircraft actually cruises, and
+ * comparing a genuinely slow type's real speed against that wrong band would read as "still climbing" for the rest of the
+ * flight, not just the first few minutes of it. The altitude side is unaffected either way: it compares against the flight's
+ * own filed cruise level, never a guess.
+ *
+ * `trustAmbiguousPhase` (default on) gates only that `calculating`/no-phase fallback, never the definite `take_off`/`climbing`
+ * phases above it: a caller that has already seen this same flight settle into a definite non-climb phase at least once passes
+ * `false` so a later noisy `calculating` reading - slow and low exactly the way a genuine descent also is - is not mistaken for
+ * a second climb, while a flight genuinely re-climbing (a go-around, reported as the definite phase `climbing` again) is still
+ * always caught by the first check regardless.
+ *
+ * `nearRouteStart` (default on, since without a known route distance there is nothing to check it against) is the other half
+ * of telling an ambiguous-phase climb from an ambiguous-phase early descent: a slow, low reading only looks like a climb when
+ * barely any of the route has been covered yet. A caller that knows how much of the route is already behind the aircraft
+ * (`distanceToGoNm` against the job's own planned distance) passes `false` once that is no longer true, so a flight that has
+ * already flown a real fraction of its route is never read as still climbing out just because `calculating` came back again.
  */
-export function stillClimbingOut(flight: Pick<AirlineFlight, 'phase' | 'speedKts' | 'altitudeFt' | 'cruiseLevel'>, envelope: AircraftEnvelope): boolean {
+export function stillClimbingOut(
+  flight: Pick<AirlineFlight, 'phase' | 'speedKts' | 'altitudeFt' | 'cruiseLevel'>,
+  envelope: AircraftEnvelope,
+  trustAmbiguousPhase = true,
+  nearRouteStart = true,
+): boolean {
   if (flight.phase === 'take_off' || flight.phase === 'climbing') return true;
   if (flight.phase !== null && flight.phase !== 'calculating') return false;
-  if (flight.speedKts != null && flight.speedKts < envelope.cruiseMinKt * 0.9) return true;
+  if (!trustAmbiguousPhase || !nearRouteStart) return false;
+  if (envelope.classKnown && flight.speedKts != null && flight.speedKts < envelope.cruiseMinKt * 0.9) return true;
   if (flight.cruiseLevel != null && flight.altitudeFt != null && flight.altitudeFt < flight.cruiseLevel * 100 * 0.9) return true;
   return false;
 }
@@ -259,6 +282,14 @@ export class FlightAdvisor {
   /** The advisories from the most recent pass, by job ID (one leg flown at a time, so one advisory per job is enough). */
   private current = new Map<number, Advisory>();
   private readonly failedAt = new RetryGate(RETRY_AFTER_FAILURE_MS);
+  /** Job IDs that have been seen, at least once, in a phase that definitely is not a climb (`stillClimbingOut`'s own first two
+   *  checks: anything named other than `take_off`/`climbing`). Once a job is in here, a later poll reading `calculating` or no
+   *  phase at all - FsHub's own quirk, not a real regression into the climb - is never again read as still climbing out by
+   *  `stillClimbingOut`'s speed/altitude fallback: without this, a flight already settled into descent that happens to be slow
+   *  and below its filed cruise level (which a genuine descent always is) would otherwise look exactly like a climb and have its
+   *  own, possibly genuinely late or early, advisory wrongly swallowed. Pruned to the jobs actually matched each pass, so a job
+   *  that finishes or stops being followed does not linger here forever. */
+  private readonly pastClimb = new Set<number>();
 
   constructor(private readonly d: FlightAdvisorDeps) {
     this.now = d.now ?? appNow;
@@ -295,6 +326,7 @@ export class FlightAdvisor {
     }
 
     const next = new Map<number, Advisory>();
+    const seenJobs = new Set<number>();
     const codes = [...byAirline.keys()];
     const results = await Promise.allSettled(codes.map((abbr) => this.d.feed.airlineFlights(abbr)));
     for (const [i, abbr] of codes.entries()) {
@@ -306,14 +338,15 @@ export class FlightAdvisor {
       }
       const own = r.value.filter((f) => isOwnFlight(f, abbr));
       this.log.debug(`[flightAdvisor] ${abbr}: ${own.length} of ${r.value.length} live flight(s) are this airline's own`);
-      for (const panel of panels) await this.checkPanel(panel, own, now, next);
+      for (const panel of panels) await this.checkPanel(panel, own, now, next, seenJobs);
     }
 
+    for (const jobId of this.pastClimb) if (!seenJobs.has(jobId)) this.pastClimb.delete(jobId);
     this.current = next;
     return next.size;
   }
 
-  private async checkPanel(panel: Panel, own: AirlineFlight[], now: number, next: Map<number, Advisory>): Promise<void> {
+  private async checkPanel(panel: Panel, own: AirlineFlight[], now: number, next: Map<number, Advisory>, seenJobs: Set<number>): Promise<void> {
     const views = this.d.store.listOpenJobViews(panel.id);
     const matched: MatchedFlight[] = [];
     for (const flight of own) {
@@ -336,15 +369,22 @@ export class FlightAdvisor {
     for (const [i, { flight, view, legNo, leg, windowFrom, windowTo }] of matched.entries()) {
       const jobId = view.job.id;
       const code = view.job.code;
+      seenJobs.add(jobId);
+      if (flight.phase !== null && flight.phase !== 'calculating' && flight.phase !== 'take_off' && flight.phase !== 'climbing') this.pastClimb.add(jobId);
       const liveEtaAt = now + flight.etaMinutes! * MINUTE;
       const impliedGs = impliedGroundspeed(flight.distanceToGoNm ?? null, flight.etaMinutes);
       const envelope = envelopeFor(flight.aircraftIcao ?? null);
-      if (stillClimbingOut(flight, envelope)) {
+      // Barely any of the route behind it yet, within rounding - a real initial climb never gets far at all before reaching
+      // cruise. Left true (trusted) without a known planned distance to check against: there is nothing to rule it out with.
+      const totalNm = view.job.distanceNm;
+      const nearRouteStart = totalNm === null || flight.distanceToGoNm == null || flight.distanceToGoNm >= totalNm * 0.85;
+      if (stillClimbingOut(flight, envelope, !this.pastClimb.has(jobId), nearRouteStart)) {
         this.log.debug(
           `[flightAdvisor] ${panel.airlineName} ${code}: still climbing out (phase ${flight.phase ?? 'unknown'}${flight.speedKts != null ? `, ${Math.round(flight.speedKts)} kt` : ''}${flight.altitudeFt != null ? `, ${Math.round(flight.altitudeFt)} ft` : ''}), not a reliable read yet`,
         );
-        // Same as the in-grace case below: nothing to say about this episode right now, so being told about it later counts as a new one.
-        this.d.store.clearAdvised(jobId);
+        // Unlike the in-grace case below, this is not a confirmed resolution of whatever episode may already be live - it is
+        // only an inconclusive read (an ambiguous phase whose speed/altitude still looks like a climb). Left as it is, so a
+        // single noisy poll reading `climbing` again mid-episode cannot clear an already-sent advisory and have it resend.
         continue;
       }
       const result = correctionFor({

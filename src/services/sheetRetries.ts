@@ -119,6 +119,9 @@ export class SheetRetries {
         const told = await this.tellManagers(panel, managerText(panel, list));
         for (const { retry } of list) await this.tellPilot(retry, stillText(retry, told));
       }
+      // Flushed again here, not just at the top of the next pass: a stale write detected by this very pass (apply()'s own
+      // calls to lookAt above) should not sit until the next one before a manager hears about it.
+      await this.askToLook();
       return did || due.length > 0;
     } finally {
       this.running = false;
@@ -159,10 +162,24 @@ export class SheetRetries {
     if (r.kind === 'claim' && (!holds || !open)) r.kind = 'unclaim';
     if (r.kind === 'claim-backup' && (!backs || !open)) r.kind = 'unclaim-backup';
     switch (r.kind) {
-      case 'claim':
+      case 'claim': {
         await wb.claim(panel, r.sourceKey, r.name, pilotId);
+        // The reservation may have been given back in the moment between this write landing on the sheet and now (`holds`
+        // above was only ever true before the write) - the sheet still has to be put right, since the write already went
+        // through and cannot be un-sent.
+        const stillHolds = (store.getJobView(r.jobId)?.legs ?? []).some((l) => l.holder?.discordId === r.discordId);
+        if (!stillHolds) {
+          try {
+            await wb.unclaim(panel, r.sourceKey, r.name);
+          } catch (e) {
+            this.log.warn(`Could not undo a stale claim write for ${r.code} after it was given back mid-write`, e);
+          }
+          this.lookAt(panel, [r.sourceKey]);
+          return { kind: 'moot' };
+        }
         named(r.name);
         return { kind: 'done' };
+      }
       case 'unclaim':
         if (holds) return { kind: 'moot' }; // taken again since
         // Somebody else of the same name holds it now: the name in the cell is theirs.
@@ -197,6 +214,11 @@ export class SheetRetries {
           this.d.jobs.complete(r.jobId, r.discordId as string, r.flights.length > 0 ? 'fshub' : null, r.flights);
         } catch (e) {
           if (!(e instanceof JobError)) throw e;
+          // The write already landed (ticked the sheet as flown), but the job no longer matches what that assumed - it
+          // may have been cancelled in the moment between the write and this call - so the sheet and the bot's own
+          // record now disagree, and unlike a stale claim above, that cannot be fixed by writing again: a manager has to
+          // look, the same way `lookAt` already asks one to when a write lands on a row that moved out from under it.
+          this.lookAt(panel, [r.sourceKey]);
           return { kind: 'moot' };
         }
         return { kind: 'done' };

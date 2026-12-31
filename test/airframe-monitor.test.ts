@@ -820,6 +820,9 @@ describe('AirframeMonitor: telling the pilot', () => {
     await minute(2);
     await minute(2);
     await minute(2);
+    await minute(2); // past MANIFEST_GRACE_MS by now: this is where it escalates and sends
+    await minute(2);
+    await minute(2); // a couple more polls once it has already fired, still the same episode
     assert.equal(sent.length, 1);
     assert.equal(h.store.wasAirframeWarned(idOf('a'), USER_A.discordId), true);
   });

@@ -291,15 +291,66 @@ export class JobService {
 
         const oldLegs = this.store.listLegs(existing.id);
         const releasedBefore = out.released.length;
-        for (let i = 0; i < Math.max(oldLegs.length, sj.legs.length); i++) {
+        // Matched by route identity (dep/arr), not index: the source can list the same unchanged legs in a different order
+        // (a sheet row edit, or just how the source happens to serialise this time) without that alone releasing every
+        // reservation on the job, the way a purely positional diff would - same position is tried first (so the ordinary,
+        // non-reordered case touches nothing beyond a possible sheet-name change), and only a leg with no route match at all,
+        // old or new, counts as an actual change.
+        const usedOld = new Set<number>();
+        const oldIdxOfNew = new Map<number, number>();
+        for (let i = 0; i < sj.legs.length; i++) {
+          const nw = sj.legs[i]!;
           const o = oldLegs[i];
-          const nw = sj.legs[i];
-          if (o && nw && o.dep === nw.dep && o.arr === nw.arr) {
-            // Same flight; the source may have a different name against it now.
-            const named = nw.heldBy ?? null;
+          if (o && o.dep === nw.dep && o.arr === nw.arr) {
+            usedOld.add(i);
+            oldIdxOfNew.set(i, i);
+          }
+        }
+        for (let i = 0; i < sj.legs.length; i++) {
+          if (oldIdxOfNew.has(i)) continue;
+          const nw = sj.legs[i]!;
+          const idx = oldLegs.findIndex((o, j) => !usedOld.has(j) && o.dep === nw.dep && o.arr === nw.arr);
+          if (idx !== -1) {
+            usedOld.add(idx);
+            oldIdxOfNew.set(i, idx);
+          }
+        }
+        // Captured before anything is deleted: a moved leg's own reservation (if any) needs to be carried across to its new
+        // leg number, which means deleting the old row first (same (job_id, leg_no) a leg it is swapping with may still want).
+        const oldHolders = oldLegs.map((o) => this.store.getHolder(existing.id, o.legNo));
+        for (const [newIdx, oldIdx] of oldIdxOfNew) {
+          if (oldIdx === newIdx) continue; // same position: nothing to move
+          changed = true;
+          const o = oldLegs[oldIdx]!;
+          const nw = sj.legs[newIdx]!;
+          if (DEBUG_BUILD) dbg(this.log, `sync: LEG MOVED on ${existing.code} key=${sj.key}: ${o.dep}-${o.arr} leg ${o.legNo} -> ${newIdx + 1}`);
+          this.store.deleteLeg(existing.id, o.legNo);
+        }
+        for (let j = 0; j < oldLegs.length; j++) {
+          if (usedOld.has(j)) continue;
+          const o = oldLegs[j]!;
+          changed = true;
+          if (DEBUG_BUILD) dbg(this.log, `sync: LEG CHANGED on ${existing.code} key=${sj.key}: ${o.dep}-${o.arr} leg ${o.legNo} -> (none)`);
+          const holder = oldHolders[j];
+          if (holder) out.released.push({ panelId, discordId: holder.discordId, jobCode: knownAs(existing), legNos: [o.legNo], reason: 'changed' });
+          this.store.deleteLeg(existing.id, o.legNo); // takes its reservation with it, if it wasn't already moved away above
+        }
+        for (let i = 0; i < sj.legs.length; i++) {
+          const nw = sj.legs[i]!;
+          const oldIdx = oldIdxOfNew.get(i);
+          const named = nw.heldBy ?? null;
+          if (oldIdx === undefined) {
+            changed = true;
+            if (DEBUG_BUILD) dbg(this.log, `sync: LEG CHANGED on ${existing.code} key=${sj.key}: (none) -> ${nw.dep}-${nw.arr} leg ${i + 1}`);
+            this.store.insertLeg(existing.id, i + 1, nw.dep, nw.arr, named);
+            continue;
+          }
+          const o = oldLegs[oldIdx]!;
+          if (oldIdx === i) {
+            // Same flight at the same position; the source may have a different name against it now.
             if (o.sheetHolder !== named) {
               if (DEBUG_BUILD) {
-                const h = this.store.getHolder(existing.id, o.legNo);
+                const h = oldHolders[oldIdx];
                 dbg(this.log, `sync: SHEET NAME on ${existing.code} leg ${o.legNo}: "${o.sheetHolder ?? ''}" -> "${named ?? ''}" (Discord reservation on that leg: ${h ? `${h.username} (${h.discordId}), kept` : 'none'})`);
               }
               this.store.setLegSheetHolder(existing.id, o.legNo, named);
@@ -307,14 +358,13 @@ export class JobService {
             }
             continue;
           }
-          changed = true;
-          if (DEBUG_BUILD) dbg(this.log, `sync: LEG CHANGED on ${existing.code} key=${sj.key} leg ${i + 1}: ${o ? `${o.dep}-${o.arr}` : '(none)'} -> ${nw ? `${nw.dep}-${nw.arr}` : '(none)'}`);
-          if (o) {
-            const holder = this.store.getHolder(existing.id, o.legNo);
-            if (holder) out.released.push({ panelId, discordId: holder.discordId, jobCode: knownAs(existing), legNos: [o.legNo], reason: 'changed' });
-            this.store.deleteLeg(existing.id, o.legNo); // takes its reservation with it
+          // The same route, moved here from a different position (deleted above) - carry its reservation across untouched.
+          this.store.insertLeg(existing.id, i + 1, nw.dep, nw.arr, named);
+          const holder = oldHolders[oldIdx];
+          if (holder) {
+            this.store.insertReservation(existing.id, i + 1, holder.discordId, holder.username, holder.reservedAt);
+            if (holder.sheetName !== null) this.store.setReservationSheetName(existing.id, i + 1, holder.sheetName);
           }
-          if (nw) this.store.insertLeg(existing.id, i + 1, nw.dep, nw.arr, nw.heldBy ?? null);
         }
         if (changed) out.updated++;
         // A change to the route took the pilots off it: a backup has nobody to stand in for now. The same when an open flight with a backup
