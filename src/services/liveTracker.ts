@@ -15,6 +15,11 @@ export interface LiveStatus {
   /** The flight plan's airports, when the pilot filed one. */
   dep: string | null;
   arr: string | null;
+  /** The flight plan's callsign and flight number, when the pilot filed one: most do not. Lets a caller (`departureWarnings.ts`'s
+   *  `flyingThis`) tell apart two of the pilot's own open reservations that happen to share a route, the same way `flightEtas.ts`'s
+   *  `matchFlight` already ties a live flight to a job by number when more than one fits by route alone. */
+  callsign: string | null;
+  flightNo: string | null;
   flightId: string | null;
   checkedAt: number;
 }
@@ -38,7 +43,7 @@ const FRESH_FLIGHTS_MS = 45_000;
 function pilotOf(pilotId: number, flights: AirlineFlight[]): LivePilot {
   const flying = flights.filter((x) => isFlying(x.phase, x.onGround));
   const f = (flying.length > 1 ? freshestOf(flying.map((flight) => ({ flight })))?.flight : flying[0]) ?? (flights[0] as AirlineFlight);
-  return { pilotId, airborne: isFlying(f.phase, f.onGround), flight: { flightId: f.flightId, phase: f.phase, onGround: f.onGround, dep: f.dep, arr: f.arr } };
+  return { pilotId, airborne: isFlying(f.phase, f.onGround), flight: { flightId: f.flightId, phase: f.phase, onGround: f.onGround, dep: f.dep, arr: f.arr, callsign: f.callsign, flightNo: f.flightNo ?? null } };
 }
 
 interface Pending {
@@ -194,6 +199,8 @@ export class LiveTracker {
         phase: live?.flight?.phase ?? null,
         dep: live?.flight?.dep ?? null,
         arr: live?.flight?.arr ?? null,
+        callsign: live?.flight?.callsign ?? null,
+        flightNo: live?.flight?.flightNo ?? null,
         flightId: live?.flight?.flightId ?? null,
         checkedAt: now,
       };

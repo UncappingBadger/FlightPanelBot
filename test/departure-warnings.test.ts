@@ -915,9 +915,23 @@ describe('warning a pilot before the latest take-off', () => {
     class FakeLive {
       statuses = new Map<string, LiveState>();
       phases = new Map<string, string>();
+      routes = new Map<string, { dep: string; arr: string }>();
+      numbers = new Map<string, { callsign?: string | null; flightNo?: string | null }>();
       statusOf(discordId: string): LiveStatus | null {
         const state = this.statuses.get(discordId);
-        return state === undefined ? null : { state, phase: this.phases.get(discordId) ?? null, dep: null, arr: null, flightId: null, checkedAt: 0 };
+        if (state === undefined) return null;
+        const route = this.routes.get(discordId);
+        const number = this.numbers.get(discordId);
+        return {
+          state,
+          phase: this.phases.get(discordId) ?? null,
+          dep: route?.dep ?? null,
+          arr: route?.arr ?? null,
+          callsign: number?.callsign ?? null,
+          flightNo: number?.flightNo ?? null,
+          flightId: null,
+          checkedAt: 0,
+        };
       }
     }
     let live: FakeLive;
@@ -1119,6 +1133,41 @@ describe('warning a pilot before the latest take-off', () => {
       const radar = to(USER_A).find((s) => s.content.includes('📡'));
       assert.ok(radar, 'taxiing out overrides the deadline window entirely');
       assert.match(radar!.content, /has radar contact/);
+    });
+
+    it("does not read taxiing out on one flight as this one's own radar contact and Aeroconomy lock, for a different flight the same pilot also holds", async () => {
+      withLive();
+      h.jobs.sync(pid(), [sj('a', 'EGLL-EGKK', { availableFrom: at(-2), deadline: at(7) }), sj('b', 'EGKK-EGCC', { availableFrom: at(20), deadline: at(30) })]);
+      h.jobs.reserve(view('a').job.id, view('a').legs.map((l) => l.legNo), USER_A);
+      h.jobs.reserve(view('b').job.id, view('b').legs.map((l) => l.legNo), USER_A);
+      live.statuses.set(USER_A.discordId, 'ground');
+      live.phases.set(USER_A.discordId, TAXI_OUT_PHASE);
+      live.routes.set(USER_A.discordId, { dep: 'EGLL', arr: 'EGKK' }); // taxiing out on flight a, nowhere near flight b
+      h.clock.now = at(1); // within flight a's own window; a day and more before flight b's
+      await run();
+      const radarA = to(USER_A).find((s) => s.content.includes('📡') && s.content.includes(view('a').job.code));
+      assert.ok(radarA, "flight a's own radar check still fires as before");
+      const radarB = to(USER_A).find((s) => s.content.includes('📡') && s.content.includes(view('b').job.code));
+      assert.equal(radarB, undefined, "flight a's taxi-out must not be read as flight b's own radar contact, overriding its deadline too");
+    });
+
+    it('is only told about the one leg actually taxiing, even when a later reservation on the very same route is also open and not due yet', async () => {
+      withLive();
+      // Same route both times (a repeat rotation on the same airframe): flyingThis alone cannot tell these two flights apart
+      // by dep/arr, so this is the sterner version of the test above.
+      h.jobs.sync(pid(), [sj('405', 'EGLL-EGKK', { availableFrom: at(-2), deadline: at(7) }), sj('406', 'EGLL-EGKK', { availableFrom: at(20), deadline: at(30) })]);
+      h.jobs.reserve(view('405').job.id, view('405').legs.map((l) => l.legNo), USER_A);
+      h.jobs.reserve(view('406').job.id, view('406').legs.map((l) => l.legNo), USER_A);
+      live.statuses.set(USER_A.discordId, 'ground');
+      live.phases.set(USER_A.discordId, TAXI_OUT_PHASE);
+      live.routes.set(USER_A.discordId, { dep: 'EGLL', arr: 'EGKK' }); // taxiing out on 405 - 406 is the same route, just not due for a day
+      live.numbers.set(USER_A.discordId, { callsign: view('405').job.code }); // the filed plan's own number is what actually tells 405 and 406 apart
+      h.clock.now = at(1);
+      await run();
+      const radar405 = to(USER_A).find((s) => s.content.includes('📡') && s.content.includes(view('405').job.code));
+      assert.ok(radar405, "flight 405's own radar check still fires");
+      const radar406 = to(USER_A).find((s) => s.content.includes('📡') && s.content.includes(view('406').job.code));
+      assert.equal(radar406, undefined, '406 is a day away and not being flown - a same-route sibling must not borrow 405\'s radar contact');
     });
 
     it('does not fire the radar check before the window while the pilot has not been seen taxiing out', async () => {

@@ -37,6 +37,11 @@ export interface LiveFlight {
   /** The flight plan's airports (upper case), when the pilot filed one: most do not. */
   dep: string | null;
   arr: string | null;
+  /** The flight plan's callsign and flight number (upper case), when the pilot filed one: most do not. Lets a caller tell apart
+   *  two of the pilot's own reservations that happen to share a route (`departureWarnings.ts`'s `flyingThis`), the same way
+   *  `flightEtas.ts`'s `matchFlight` already does for `AirlineFlight`. */
+  callsign: string | null;
+  flightNo: string | null;
 }
 
 /** One pilot's flight as the live feed shows it right now, with the figures a viewer of their stream would ask about. */
@@ -173,7 +178,7 @@ const PilotSchema = z
           id: z.union([z.string(), z.number()]).transform(String),
           phase: z.string().nullish(),
           position: z.preprocess(objectOrMissing, z.object({ on_ground: z.boolean().nullish() }).passthrough().optional()),
-          plan: z.preprocess(objectOrMissing, z.object({ departure: airport, arrival: airport }).passthrough().optional()),
+          plan: z.preprocess(objectOrMissing, z.object({ callsign: z.string().nullish(), flight_no: z.string().nullish(), departure: airport, arrival: airport }).passthrough().optional()),
         })
         .passthrough()
         .optional(),
@@ -343,8 +348,20 @@ export class LiveFeed {
     const parsed = PilotSchema.safeParse(body);
     if (!parsed.success) throw new LiveFeedError('The live feed sent a pilot in a form I do not understand.');
     const f = parsed.data.active_flight;
+    const code = (v: string | null | undefined): string | null => {
+      const t = (v ?? '').trim().toUpperCase();
+      return /^[A-Z0-9-]{1,12}$/.test(t) ? t : null;
+    };
     const flight: LiveFlight | null = f
-      ? { flightId: f.id, phase: f.phase ?? null, onGround: f.position?.on_ground ?? null, dep: f.plan?.departure ?? null, arr: f.plan?.arrival ?? null }
+      ? {
+          flightId: f.id,
+          phase: f.phase ?? null,
+          onGround: f.position?.on_ground ?? null,
+          dep: f.plan?.departure ?? null,
+          arr: f.plan?.arrival ?? null,
+          callsign: code(f.plan?.callsign),
+          flightNo: code(f.plan?.flight_no),
+        }
       : null;
     const airborne = parsed.data.is_airborne ?? (flight !== null && isFlying(flight.phase, flight.onGround));
     return { pilotId: parsed.data.pilot_id, airborne: airborne === true && flight !== null, flight };

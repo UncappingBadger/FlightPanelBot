@@ -1,5 +1,6 @@
 import type { AeroconomyClient } from '../aeroconomy/client.js';
 import type { JobView, Panel, Store } from '../db/store.js';
+import { normalizeFlightNumber } from '../jobs/types.js';
 import { durationText, mention, plainText, routeText, truncate, ts } from '../util/format.js';
 import { silentLogger, type Logger } from '../util/log.js';
 import { TAXI_OUT_PHASE, type AirframeMonitor } from './airframeMonitor.js';
@@ -260,7 +261,12 @@ export class DepartureWarnings {
           for (const target of pendingRadar) {
             const plan = await planFor(target.fromLeg);
             if (!plan) continue;
-            const status = this.live!.statusOf(target.discordId);
+            // Whoever this pilot actually is flying right now, but only if it is this very flight: without that check, a pilot
+            // already taxiing out on one reservation would have this flight's own "regardless of deadline" override fire for
+            // every other open job they hold too, reporting that unrelated flight's own radar contact and Aeroconomy lock as
+            // if they were this one's.
+            const raw = this.live!.statusOf(target.discordId);
+            const status = raw && flyingThis(raw, plan) ? raw : null;
             const taxiingOut = status?.phase === TAXI_OUT_PHASE;
             if (!taxiingOut && (now >= plan.latest || now < plan.latest - lead)) continue;
 
@@ -296,10 +302,18 @@ export class DepartureWarnings {
   }
 }
 
-/** Whether a pilot in the air is flying this flight: yes unless they filed a plan for different airports. */
+/**
+ * Whether a pilot in the air is flying this flight: yes unless they filed a plan for different airports, or - when two of the
+ * pilot's own open reservations happen to share a route, so the airports alone cannot tell them apart - for a different flight
+ * number, the same tie-break `flightEtas.ts`'s `matchFlight` already uses for exactly this reason.
+ */
 function flyingThis(status: LiveStatus, plan: DeparturePlan): boolean {
   if (!status.dep || !status.arr) return true;
-  return plan.legs.some((l) => l.dep.toUpperCase() === status.dep && l.arr.toUpperCase() === status.arr);
+  if (!plan.legs.some((l) => l.dep.toUpperCase() === status.dep && l.arr.toUpperCase() === status.arr)) return false;
+  const numbers = [status.callsign, status.flightNo].flatMap((n) => (n ? (normalizeFlightNumber(n) ?? []) : []));
+  if (numbers.length === 0) return true; // no number filed to narrow by: the route match is all there is to go on
+  const code = plan.view.job.code;
+  return numbers.some((number) => code === number || (code.startsWith(`${number}-`) && /^\d{2}[A-Z]{3}$/.test(code.slice(number.length + 1))));
 }
 
 /** The flight times, and where each came from. */
