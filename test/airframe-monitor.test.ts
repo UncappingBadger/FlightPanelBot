@@ -6,6 +6,7 @@ import {
   AirframeMonitor,
   CACHE_REFRESH_MS,
   DETECTION_GRACE_MS,
+  MANIFEST_GRACE_MS,
   airframeProblem,
   isOwnFlightEarly,
   manifestForNow,
@@ -329,13 +330,41 @@ describe('AirframeMonitor: following the panels that follow flights live', () =>
     assert.equal(mon.forJob(idOf('a')), null);
   });
 
-  it('flags no manifest once the map is read and none covers this flight', async () => {
+  it('flags no manifest, once past its own catch-up grace period, once the map is read and none covers this flight', async () => {
     aero.contracts = [];
     feed.flights = [flight()];
     await mon.run();
     await mon.idle();
     await minute(2);
-    assert.deepEqual(mon.forJob(idOf('a')), { kind: 'no_manifest' });
+    assert.equal(mon.statusFor(idOf('a')), 'assigning', 'a fresh miss, still within its own grace period');
+    await minute(MANIFEST_GRACE_MS / MIN);
+    assert.deepEqual(mon.forJob(idOf('a')), { kind: 'no_manifest' }, 'past the grace period, with no change in between');
+  });
+
+  it("reads 'assigning', not a problem, for a not_assigned miss still within MANIFEST_GRACE_MS of when it was first seen", async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest({ aircraftSerial: undefined })]);
+    feed.flights = [flight()];
+    await mon.run();
+    await mon.idle();
+    await minute(2);
+    assert.equal(mon.statusFor(idOf('a')), 'assigning');
+    assert.equal(mon.forJob(idOf('a')), null, 'not yet a problem worth reporting');
+  });
+
+  it('never reports anything for a not_assigned miss that resolves within its own grace period', async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest({ aircraftSerial: undefined })]);
+    feed.flights = [flight()];
+    await mon.run();
+    await mon.idle();
+    await minute(2);
+    assert.equal(mon.statusFor(idOf('a')), 'assigning', 'a fresh not_assigned miss');
+    aero.manifestsByContract.set(1, [manifest()]); // Aeroconomy assigns the aircraft before the grace period is out
+    feed.flights = [flight({ phase: 'taxiing_to_runway' })]; // brings this flight number's own contract forward, same as a real taxi-out would
+    await minute(1);
+    await mon.idle();
+    assert.equal(mon.forJob(idOf('a')), null, 'resolved before ever being reported, so no DM needed either way');
   });
 
   it("locks a long-haul flight's manifest even though its landing window has not opened yet, as long as this flight's own ETA reaches it", async () => {
@@ -356,6 +385,7 @@ describe('AirframeMonitor: following the panels that follow flights live', () =>
     await mon.run();
     await mon.idle();
     await minute(2);
+    await minute(MANIFEST_GRACE_MS / MIN);
     assert.deepEqual(mon.forJob(idOf('a')), { kind: 'no_manifest' });
   });
 
@@ -402,6 +432,7 @@ describe('AirframeMonitor: following the panels that follow flights live', () =>
     await mon.run();
     await mon.idle();
     await minute(1);
+    await minute(MANIFEST_GRACE_MS / MIN);
     assert.deepEqual(mon.forJob(idOf('a')), { kind: 'no_manifest' });
   });
 
@@ -413,6 +444,7 @@ describe('AirframeMonitor: following the panels that follow flights live', () =>
     await mon.run();
     await mon.idle();
     await minute(1);
+    await minute(MANIFEST_GRACE_MS / MIN);
     assert.deepEqual(mon.forJob(idOf('a')), { kind: 'not_assigned' }, 'this still needs the feed to say which aircraft it is');
   });
 
@@ -473,6 +505,7 @@ describe('AirframeMonitor: following the panels that follow flights live', () =>
     await mon.run();
     await mon.idle();
     await minute(2);
+    await minute(MANIFEST_GRACE_MS / MIN);
     assert.ok(mon.forJob(idOf('a')));
     aero.contracts = [{ id: 1, status: 'active', total: 1 }];
     aero.manifestsByContract.set(1, [manifest()]);
@@ -618,6 +651,7 @@ describe('AirframeMonitor: telling the pilot', () => {
     await mon.run();
     await mon.idle();
     await minute(2);
+    await minute(MANIFEST_GRACE_MS / MIN);
     assert.equal(sent.length, 1);
     assert.equal(sent[0]!.to, USER_A.discordId);
     assert.match(sent[0]!.content, /no manifest for this leg right now/);
@@ -632,6 +666,7 @@ describe('AirframeMonitor: telling the pilot', () => {
     await mon.run();
     await mon.idle();
     await minute(2);
+    await minute(MANIFEST_GRACE_MS / MIN);
     assert.equal(sent.length, 1);
     assert.equal(sent[0]!.to, USER_A.discordId);
   });
@@ -665,6 +700,7 @@ describe('AirframeMonitor: telling the pilot', () => {
     await mon.run();
     await mon.idle();
     await minute(2);
+    await minute(MANIFEST_GRACE_MS / MIN);
     assert.equal(sent.length, 1);
     aero.contracts = [{ id: 1, status: 'active', total: 1 }];
     aero.manifestsByContract.set(1, [manifest()]);
@@ -678,6 +714,7 @@ describe('AirframeMonitor: telling the pilot', () => {
     await minute(16);
     await mon.idle();
     await minute(2);
+    await minute(MANIFEST_GRACE_MS / MIN);
     assert.equal(sent.length, 3);
   });
 
@@ -698,6 +735,7 @@ describe('AirframeMonitor: telling the pilot', () => {
     await mon.run();
     await mon.idle();
     await minute(2);
+    await minute(MANIFEST_GRACE_MS / MIN);
     assert.equal(sent.length, 1);
     assert.equal(h.store.wasAirframeWarned(idOf('a'), USER_A.discordId), false, 'a failed send is not marked as told');
     deliverable = true;
@@ -740,6 +778,8 @@ describe('AirframeMonitor: telling the pilot', () => {
     await logOnly.run();
     await logOnly.idle();
     h.clock.advance(2 * MIN);
+    await logOnly.run();
+    h.clock.advance(MANIFEST_GRACE_MS);
     await logOnly.run();
     assert.ok(logOnly.forJob(idOf('a')), 'the problem itself is still there');
     assert.equal(h.store.wasAirframeWarned(idOf('a'), USER_A.discordId), false);

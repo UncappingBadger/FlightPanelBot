@@ -2,7 +2,7 @@ import type { AeroconomyClient } from '../aeroconomy/client.js';
 import type { JobView, Panel, Store } from '../db/store.js';
 import { durationText, mention, plainText, routeText, truncate, ts } from '../util/format.js';
 import { silentLogger, type Logger } from '../util/log.js';
-import type { AirframeMonitor } from './airframeMonitor.js';
+import { TAXI_OUT_PHASE, type AirframeMonitor } from './airframeMonitor.js';
 import { confirmationsFor } from './flightMatch.js';
 import type { FlightTime, FlightTimes } from './flightTime.js';
 import type { JobService } from './jobs.js';
@@ -69,7 +69,10 @@ type Target = { discordId: string; kind: 'pilot' | 'backup'; fromLeg: number; fl
  * At the same moment, on a panel with live tracking on, the pilot about to fly (never the backup, who isn't expected to be connected
  * yet) is also told whether FsHub actually has radar contact with their aircraft - a confirmation it does, or a warning it does not
  * and so the flight will not track on Aeroconomy until it does. This one is mandatory: it has no notice preference to turn off, since
- * its entire point is to catch the case where nothing is watching.
+ * its entire point is to catch the case where nothing is watching. It also fires the moment FsHub's own feed shows the pilot
+ * taxiing out (`TAXI_OUT_PHASE`), regardless of how far off the flight's own deadline still is: most pilots depart well ahead of
+ * their own deadline, so gating this purely on that deadline (as it originally was) could miss the point entirely - a flight that
+ * took off hours early would never have been checked at all before it was already in the air.
  */
 export class DepartureWarnings {
   private readonly now: () => number;
@@ -240,9 +243,11 @@ export class DepartureWarnings {
 
           for (const target of pendingRadar) {
             const plan = await planFor(target.fromLeg);
-            if (!plan || now >= plan.latest || now < plan.latest - lead) continue;
-
+            if (!plan) continue;
             const status = this.live!.statusOf(target.discordId);
+            const taxiingOut = status?.phase === TAXI_OUT_PHASE;
+            if (!taxiingOut && (now >= plan.latest || now < plan.latest - lead)) continue;
+
             const confirmed = status !== null && status.state !== 'offline';
             const extra = await preflightStatus({ live: this.live, aero: this.aero, airframe: this.airframe, radarOn: this.radarOn, lockedOn: this.lockedOn, manifestOn: this.manifestOn }, panel, job.id, target.discordId, this.store.getPilotId(target.discordId));
             const content = confirmed ? radarContactConfirmed(panel, plan, extra) : radarContactMissing(panel, plan, extra);

@@ -45,8 +45,8 @@ export const CACHE_REFRESH_MS = 15 * MINUTE;
 const POLL_MS = 60_000;
 /** After a warning DM could not be delivered (closed DMs), try again after this long, same as flightAdvisor's own retry. */
 const RETRY_AFTER_FAILURE_MS = 10 * MINUTE;
-/** The phase FsHub reports the moment a flight starts rolling for departure (liveFeed.ts's GROUND_PHASES): the trigger to bring a flight's own manifest data forward. */
-const TAXI_OUT_PHASE = 'taxiing_to_runway';
+/** The phase FsHub reports the moment a flight starts rolling for departure (liveFeed.ts's GROUND_PHASES): the trigger to bring a flight's own manifest data forward, and (departureWarnings.ts) to fire the mandatory radar-contact check regardless of how far off the flight's own deadline still is. */
+export const TAXI_OUT_PHASE = 'taxiing_to_runway';
 
 /** How long a flight may read as `not_detected` before the mandatory warning actually fires, when nothing else has already
  *  cleared it sooner (see `checkFlight`'s own call to `aero.pilotAircraftOwner`). Confirmed against production logs
@@ -58,6 +58,16 @@ const TAXI_OUT_PHASE = 'taxiing_to_runway';
  *  up - there is no equivalent evidence those ones are transient the same way. */
 export const DETECTION_GRACE_MS = 10 * MINUTE;
 
+/** How long a flight may read `no_manifest` or `not_assigned` right after it starts taxiing before the mandatory warning
+ *  actually fires - the same idea as `DETECTION_GRACE_MS`, for a different reason: confirmed against production logs
+ *  (2026-12-31, WolfAir Aviation, WLF403 turning around as WLF404 in the same aircraft) that Aeroconomy's own manifest can
+ *  still be mid-update for a leg that only just started - the new flight number's manifest entry exists (the per-flight-number
+ *  read `refreshOneFlightNo` brings forward at taxi-out is already fresh), but its aircraft has not been assigned on
+ *  Aeroconomy's end quite yet, clearing itself a poll or two later with no change on the pilot's end at all. Short, since
+ *  that is all it ever took in practice - unlike `DETECTION_GRACE_MS`'s feed lag, this is not something that has been seen
+ *  to run for minutes at a time. Not given to `wrong_aircraft`: that one is an actual mismatch, not a still-settling blank. */
+export const MANIFEST_GRACE_MS = 60_000;
+
 /** What is wrong, if anything: never more than one of these for a flight at once. */
 export type AirframeProblem =
   | { kind: 'not_detected' }
@@ -65,9 +75,11 @@ export type AirframeProblem =
   | { kind: 'not_assigned' }
   | { kind: 'wrong_aircraft'; manifestSerial: number };
 
-/** `current`'s own value for a flight: a real problem, `'ok'`, or `'detecting'` - a `not_detected` miss still within
- *  `DETECTION_GRACE_MS` of when it was first seen, so FsHub's own detection has not yet had a fair chance to catch up. */
-export type AirframeStatus = AirframeProblem | 'ok' | 'detecting';
+/** `current`'s own value for a flight: a real problem, `'ok'`, `'detecting'` - a `not_detected` miss still within
+ *  `DETECTION_GRACE_MS` of when it was first seen, so FsHub's own detection has not yet had a fair chance to catch up - or
+ *  `'assigning'` - a `no_manifest`/`not_assigned` miss still within `MANIFEST_GRACE_MS`, so Aeroconomy's own manifest has not
+ *  yet had a fair chance to catch up with a leg that only just started. */
+export type AirframeStatus = AirframeProblem | 'ok' | 'detecting' | 'assigning';
 
 /**
  * The pure decision: given what FsHub's live feed says about the aircraft a pilot is actually in, and the manifest (if any) Aeroconomy
@@ -187,6 +199,9 @@ export class AirframeMonitor {
   /** When each flight first started reading `not_detected` since its current episode began - see `DETECTION_GRACE_MS`. Cleared
    *  once a flight reads anything else (ok, or a different problem kind). */
   private readonly notDetectedSince = new Map<number, number>();
+  /** When each flight first started reading `no_manifest` or `not_assigned` since its current episode began - see
+   *  `MANIFEST_GRACE_MS`. Cleared once a flight reads anything else (ok, or a different problem kind). */
+  private readonly manifestGraceSince = new Map<number, number>();
   private readonly failedAt = new RetryGate(RETRY_AFTER_FAILURE_MS);
 
   constructor(deps: AirframeMonitorDeps) {
@@ -195,18 +210,19 @@ export class AirframeMonitor {
     this.now = deps.now ?? appNow;
   }
 
-  /** This flight's problem right now, or null when none is live (not followed, nothing wrong, or a `not_detected` miss still
-   *  within its grace period). */
+  /** This flight's problem right now, or null when none is live (not followed, nothing wrong, or a `not_detected`/`no_manifest`/
+   *  `not_assigned` miss still within its own grace period). */
   forJob(jobId: number): AirframeProblem | null {
     const status = this.current.get(jobId);
-    return status && status !== 'ok' && status !== 'detecting' ? status : null;
+    return status && status !== 'ok' && status !== 'detecting' && status !== 'assigning' ? status : null;
   }
 
   /**
    * This flight's full aircraft/manifest status, for the preflight checklist and the radar-contact message: the problem, `'ok'` once a
    * poll has found the aircraft and manifest both correct, `'detecting'` for a fresh `not_detected` miss still within its grace
-   * period (see `DETECTION_GRACE_MS`), or null before anything is known at all (not followed, or this airline's manifest cache
-   * has not completed its first read yet - see `checkPanel`, which is also the only place that writes `'ok'`).
+   * period (see `DETECTION_GRACE_MS`), `'assigning'` for a fresh `no_manifest`/`not_assigned` miss still within its own, shorter
+   * grace period (see `MANIFEST_GRACE_MS`), or null before anything is known at all (not followed, or this airline's manifest
+   * cache has not completed its first read yet - see `checkPanel`, which is also the only place that writes `'ok'`).
    */
   statusFor(jobId: number): AirframeStatus | null {
     return this.current.get(jobId) ?? null;
@@ -334,6 +350,7 @@ export class AirframeMonitor {
 
     if (!problem) {
       this.notDetectedSince.delete(jobId);
+      this.manifestGraceSince.delete(jobId);
       if (leg && discordId) await this.tellResolved(panel, view, leg, jobId, discordId, flight, now);
       this.d.store.clearAirframeWarned(jobId);
       next.set(jobId, 'ok');
@@ -342,6 +359,7 @@ export class AirframeMonitor {
     }
 
     if (problem.kind === 'not_detected') {
+      this.manifestGraceSince.delete(jobId);
       const firstSeenAt = this.notDetectedSince.get(jobId) ?? now;
       this.notDetectedSince.set(jobId, firstSeenAt);
       if (since(firstSeenAt, now) < DETECTION_GRACE_MS) {
@@ -349,8 +367,18 @@ export class AirframeMonitor {
         this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: not_detected, still within the catch-up grace period`);
         return;
       }
+    } else if (problem.kind === 'no_manifest' || problem.kind === 'not_assigned') {
+      this.notDetectedSince.delete(jobId);
+      const firstSeenAt = this.manifestGraceSince.get(jobId) ?? now;
+      this.manifestGraceSince.set(jobId, firstSeenAt);
+      if (since(firstSeenAt, now) < MANIFEST_GRACE_MS) {
+        next.set(jobId, 'assigning');
+        this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: ${problem.kind}, still within the manifest catch-up grace period`);
+        return;
+      }
     } else {
       this.notDetectedSince.delete(jobId);
+      this.manifestGraceSince.delete(jobId);
     }
 
     next.set(jobId, problem);

@@ -17,6 +17,7 @@ import {
   radarContactConfirmed,
   radarContactMissing,
 } from '../src/services/departureWarnings.js';
+import { TAXI_OUT_PHASE } from '../src/services/airframeMonitor.js';
 import type { LiveState, LiveStatus } from '../src/services/liveTracker.js';
 import { distanceTime, FlightTimes, learnedTime, median, MIN_LEARNED_FLIGHTS, ROUTE_FACTOR, type FlightTime } from '../src/services/flightTime.js';
 import { Scheduler } from '../src/services/scheduler.js';
@@ -913,9 +914,10 @@ describe('warning a pilot before the latest take-off', () => {
   describe('radar contact: by the same token, at the same moment', () => {
     class FakeLive {
       statuses = new Map<string, LiveState>();
+      phases = new Map<string, string>();
       statusOf(discordId: string): LiveStatus | null {
         const state = this.statuses.get(discordId);
-        return state === undefined ? null : { state, phase: null, dep: null, arr: null, flightId: null, checkedAt: 0 };
+        return state === undefined ? null : { state, phase: this.phases.get(discordId) ?? null, dep: null, arr: null, flightId: null, checkedAt: 0 };
       }
     }
     let live: FakeLive;
@@ -1090,6 +1092,27 @@ describe('warning a pilot before the latest take-off', () => {
       h.clock.advance(6 * MIN);
       await run();
       assert.equal(to(USER_A).filter((s) => s.content.includes('📡')).length, 2, 'retried once the window has passed');
+    });
+
+    it('fires the moment FsHub shows the pilot taxiing out, however far off the latest take-off still is', async () => {
+      withLive();
+      taken();
+      live.statuses.set(USER_A.discordId, 'ground');
+      live.phases.set(USER_A.discordId, TAXI_OUT_PHASE);
+      h.clock.now = at(1); // hours before the window (at(4.5)) would otherwise open
+      await run();
+      const radar = to(USER_A).find((s) => s.content.includes('📡'));
+      assert.ok(radar, 'taxiing out overrides the deadline window entirely');
+      assert.match(radar!.content, /has radar contact/);
+    });
+
+    it('does not fire the radar check before the window while the pilot has not been seen taxiing out', async () => {
+      withLive();
+      taken();
+      live.statuses.set(USER_A.discordId, 'ground'); // on the ground, but not in that one specific phase
+      h.clock.now = at(1);
+      await run();
+      assert.ok(!sent.some((s) => s.content.includes('📡')), 'still gated by the deadline window as before');
     });
 
     it('the message text, directly', () => {
