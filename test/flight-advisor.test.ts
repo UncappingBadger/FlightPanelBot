@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { LiveFeedError, type AirlineFlight } from '../src/fshub/liveFeed.js';
 import { envelopeFor } from '../src/services/aircraftPerformance.js';
-import { ADVISORY_GRACE_DEFAULT_MS, adviceText, correctionFor, FlightAdvisor, impliedGroundspeed, TARGET_BUFFER_MS, type Advisory } from '../src/services/flightAdvisor.js';
+import { ADVISORY_GRACE_DEFAULT_MS, adviceText, correctionFor, FlightAdvisor, impliedGroundspeed, stillClimbingOut, TARGET_BUFFER_MS, type Advisory } from '../src/services/flightAdvisor.js';
 import type { SimbriefOfp } from '../src/simbrief/client.js';
 import { HOUR, T0, USER_A, USER_B, makeHarness, sj, type Harness } from './helpers.js';
 
@@ -107,6 +107,39 @@ describe('whether a flight is worth a word, and what speed would fix it', () => 
   });
 });
 
+/* ------------------------------------------------------------------ stillClimbingOut (pure) */
+
+describe('whether a flight is still climbing out, not yet a reliable read', () => {
+  const A320 = envelopeFor('A320'); // known: cruise 420-470 kt
+
+  it('is true for take_off and climbing, whatever the speed and altitude say', () => {
+    assert.equal(stillClimbingOut({ phase: 'take_off', speedKts: 450, altitudeFt: 37000, cruiseLevel: 370 }, A320), true);
+    assert.equal(stillClimbingOut({ phase: 'climbing', speedKts: 450, altitudeFt: 37000, cruiseLevel: 370 }, A320), true);
+  });
+
+  it('is false for cruise, level_flight, descending and on_approach, whatever the speed and altitude say', () => {
+    for (const phase of ['cruise', 'level_flight', 'descending', 'on_approach', 'approach']) {
+      assert.equal(stillClimbingOut({ phase, speedKts: 150, altitudeFt: 2000, cruiseLevel: 370 }, A320), false, phase);
+    }
+  });
+
+  it('falls back to speed and altitude for `calculating` or no phase at all, since FsHub can say calculating well past climb', () => {
+    for (const phase of ['calculating', null]) {
+      assert.equal(stillClimbingOut({ phase, speedKts: 200, altitudeFt: 10000, cruiseLevel: 370 }, A320), true, `${phase}: slow and low reads as still climbing`);
+      assert.equal(stillClimbingOut({ phase, speedKts: 450, altitudeFt: 37000, cruiseLevel: 370 }, A320), false, `${phase}: at cruise speed and altitude reads as settled`);
+    }
+  });
+
+  it('is false when speed and altitude are not known at all, rather than guessing', () => {
+    assert.equal(stillClimbingOut({ phase: null, speedKts: null, altitudeFt: null, cruiseLevel: null }, A320), false);
+  });
+
+  it('only needs one of speed or altitude to look like climb, not both', () => {
+    assert.equal(stillClimbingOut({ phase: 'calculating', speedKts: 200, altitudeFt: null, cruiseLevel: 370 }, A320), true, 'slow alone is enough');
+    assert.equal(stillClimbingOut({ phase: 'calculating', speedKts: null, altitudeFt: 10000, cruiseLevel: 370 }, A320), true, 'low alone is enough');
+  });
+});
+
 /* ------------------------------------------------------------------ FlightAdvisor (the polling wrapper) */
 
 class FakeFeed {
@@ -173,6 +206,35 @@ describe('FlightAdvisor: following the panels that follow flights live', () => {
     assert.equal(advisory.code, h.store.listOpenJobViews(pid()).find((v) => v.job.sourceKey === 'a')!.job.code);
     assert.equal(advisory.callsign, 'TST123');
     assert.equal(advisory.aircraftIcao, 'A320');
+  });
+
+  it('says nothing while a flight is still climbing out, even with an ETA that would otherwise read as badly late', async () => {
+    // Climb-speed groundspeed over the whole remaining distance reads as hugely late, but it isn't a real trend yet.
+    feed.flights = [flight({ etaMinutes: 400, phase: 'climbing', speedKts: 180 })];
+    await advisor.run();
+    assert.equal(advisor.forJob(idOf('a')), null);
+    assert.deepEqual(advisor.all(), []);
+  });
+
+  it('picks the advisory up once a flight settles into cruise, having said nothing during the climb', async () => {
+    feed.flights = [flight({ etaMinutes: 400, phase: 'climbing', speedKts: 180 })];
+    await advisor.run();
+    assert.equal(advisor.forJob(idOf('a')), null, 'nothing yet, still climbing');
+    feed.flights = [flight({ etaMinutes: 400, phase: 'cruise', speedKts: 450 })];
+    await minute(2);
+    assert.ok(advisor.forJob(idOf('a')), 'now at cruise, the same lateness is worth a word');
+  });
+
+  it('still says nothing for a flight at `calculating` that is slow and low, same as an explicit climb phase', async () => {
+    feed.flights = [flight({ etaMinutes: 400, phase: 'calculating', speedKts: 180, altitudeFt: 8000, aircraftIcao: 'A320' })];
+    await advisor.run();
+    assert.equal(advisor.forJob(idOf('a')), null);
+  });
+
+  it('does not suppress a descending or slow-on-approach flight, only the initial climb', async () => {
+    feed.flights = [flight({ etaMinutes: 400, phase: 'descending', speedKts: 220, altitudeFt: 8000 })];
+    await advisor.run();
+    assert.ok(advisor.forJob(idOf('a')), 'descending is not climbing out, so it is still evaluated normally');
   });
 
   it('says nothing for a flight that fits its window', async () => {

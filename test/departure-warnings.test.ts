@@ -17,6 +17,7 @@ import {
   radarContactConfirmed,
   radarContactMissing,
 } from '../src/services/departureWarnings.js';
+import { TAXI_OUT_PHASE } from '../src/services/airframeMonitor.js';
 import type { LiveState, LiveStatus } from '../src/services/liveTracker.js';
 import { distanceTime, FlightTimes, learnedTime, median, MIN_LEARNED_FLIGHTS, ROUTE_FACTOR, type FlightTime } from '../src/services/flightTime.js';
 import { Scheduler } from '../src/services/scheduler.js';
@@ -913,9 +914,24 @@ describe('warning a pilot before the latest take-off', () => {
   describe('radar contact: by the same token, at the same moment', () => {
     class FakeLive {
       statuses = new Map<string, LiveState>();
+      phases = new Map<string, string>();
+      routes = new Map<string, { dep: string; arr: string }>();
+      numbers = new Map<string, { callsign?: string | null; flightNo?: string | null }>();
       statusOf(discordId: string): LiveStatus | null {
         const state = this.statuses.get(discordId);
-        return state === undefined ? null : { state, phase: null, dep: null, arr: null, flightId: null, checkedAt: 0 };
+        if (state === undefined) return null;
+        const route = this.routes.get(discordId);
+        const number = this.numbers.get(discordId);
+        return {
+          state,
+          phase: this.phases.get(discordId) ?? null,
+          dep: route?.dep ?? null,
+          arr: route?.arr ?? null,
+          callsign: number?.callsign ?? null,
+          flightNo: number?.flightNo ?? null,
+          flightId: null,
+          checkedAt: 0,
+        };
       }
     }
     let live: FakeLive;
@@ -978,6 +994,21 @@ describe('warning a pilot before the latest take-off', () => {
       const radar = to(USER_A).find((s) => s.content.includes('📡'))!.content;
       assert.match(radar, /An aircraft is locked to you on Aeroconomy/);
       assert.match(radar, /Aeroconomy's manifest for this leg is correctly assigned/);
+    });
+
+    it('does not confidently check (or report) a lock for a self-typed FsHub ID the airline\'s own roster gives to someone else, same as the radar-contact check above already refuses to trust it', async () => {
+      h.store.setPilotId(USER_A.discordId, 55, h.clock.now); // Alice typed this ID in herself
+      h.store.applyRosterLinks([{ discordId: USER_C.discordId, fshubId: 55, name: 'Someone Else' }], h.clock.now); // but the roster says it is Carol's
+      const aero = new FakeAero();
+      aero.owners.set(55, { airlineId: 9001, businessId: 1 }); // if asked, it would confidently (and wrongly, for Alice) say "locked"
+      withLive({ aero });
+      h.store.updatePanel(pid(), { fshubAirlineId: 9001 });
+      taken();
+      live.statuses.set(USER_A.discordId, 'ground');
+      h.clock.now = at(4.5);
+      await run();
+      const radar = to(USER_A).find((s) => s.content.includes('📡'))!.content;
+      assert.doesNotMatch(radar, /locked to you|No aircraft is locked/, 'unknown, not confidently right or wrong, for an ID the roster does not back');
     });
 
     it('says when the locked aircraft is with a different airline, or when the manifest has a problem', async () => {
@@ -1090,6 +1121,84 @@ describe('warning a pilot before the latest take-off', () => {
       h.clock.advance(6 * MIN);
       await run();
       assert.equal(to(USER_A).filter((s) => s.content.includes('📡')).length, 2, 'retried once the window has passed');
+    });
+
+    it('fires the moment FsHub shows the pilot taxiing out, however far off the latest take-off still is', async () => {
+      withLive();
+      taken();
+      live.statuses.set(USER_A.discordId, 'ground');
+      live.phases.set(USER_A.discordId, TAXI_OUT_PHASE);
+      h.clock.now = at(1); // hours before the window (at(4.5)) would otherwise open
+      await run();
+      const radar = to(USER_A).find((s) => s.content.includes('📡'));
+      assert.ok(radar, 'taxiing out overrides the deadline window entirely');
+      assert.match(radar!.content, /has radar contact/);
+    });
+
+    it("does not read taxiing out on one flight as this one's own radar contact and Aeroconomy lock, for a different flight the same pilot also holds", async () => {
+      withLive();
+      h.jobs.sync(pid(), [sj('a', 'EGLL-EGKK', { availableFrom: at(-2), deadline: at(7) }), sj('b', 'EGKK-EGCC', { availableFrom: at(20), deadline: at(30) })]);
+      h.jobs.reserve(view('a').job.id, view('a').legs.map((l) => l.legNo), USER_A);
+      h.jobs.reserve(view('b').job.id, view('b').legs.map((l) => l.legNo), USER_A);
+      live.statuses.set(USER_A.discordId, 'ground');
+      live.phases.set(USER_A.discordId, TAXI_OUT_PHASE);
+      live.routes.set(USER_A.discordId, { dep: 'EGLL', arr: 'EGKK' }); // taxiing out on flight a, nowhere near flight b
+      h.clock.now = at(1); // within flight a's own window; a day and more before flight b's
+      await run();
+      const radarA = to(USER_A).find((s) => s.content.includes('📡') && s.content.includes(view('a').job.code));
+      assert.ok(radarA, "flight a's own radar check still fires as before");
+      const radarB = to(USER_A).find((s) => s.content.includes('📡') && s.content.includes(view('b').job.code));
+      assert.equal(radarB, undefined, "flight a's taxi-out must not be read as flight b's own radar contact, overriding its deadline too");
+    });
+
+    it('is only told about the one leg actually taxiing, even when a later reservation on the very same route is also open and not due yet', async () => {
+      withLive();
+      // Same route both times (a repeat rotation on the same airframe): flyingThis alone cannot tell these two flights apart
+      // by dep/arr, so this is the sterner version of the test above.
+      h.jobs.sync(pid(), [sj('405', 'EGLL-EGKK', { availableFrom: at(-2), deadline: at(7) }), sj('406', 'EGLL-EGKK', { availableFrom: at(20), deadline: at(30) })]);
+      h.jobs.reserve(view('405').job.id, view('405').legs.map((l) => l.legNo), USER_A);
+      h.jobs.reserve(view('406').job.id, view('406').legs.map((l) => l.legNo), USER_A);
+      live.statuses.set(USER_A.discordId, 'ground');
+      live.phases.set(USER_A.discordId, TAXI_OUT_PHASE);
+      live.routes.set(USER_A.discordId, { dep: 'EGLL', arr: 'EGKK' }); // taxiing out on 405 - 406 is the same route, just not due for a day
+      live.numbers.set(USER_A.discordId, { callsign: view('405').job.code }); // the filed plan's own number is what actually tells 405 and 406 apart
+      h.clock.now = at(1);
+      await run();
+      const radar405 = to(USER_A).find((s) => s.content.includes('📡') && s.content.includes(view('405').job.code));
+      assert.ok(radar405, "flight 405's own radar check still fires");
+      const radar406 = to(USER_A).find((s) => s.content.includes('📡') && s.content.includes(view('406').job.code));
+      assert.equal(radar406, undefined, '406 is a day away and not being flown - a same-route sibling must not borrow 405\'s radar contact');
+    });
+
+    it('does not fire the radar check before the window while the pilot has not been seen taxiing out', async () => {
+      withLive();
+      taken();
+      live.statuses.set(USER_A.discordId, 'ground'); // on the ground, but not in that one specific phase
+      h.clock.now = at(1);
+      await run();
+      assert.ok(!sent.some((s) => s.content.includes('📡')), 'still gated by the deadline window as before');
+    });
+
+    it('fires just the same once the deadline has already passed, cutting it close - not just before it', async () => {
+      withLive();
+      taken(); // down by at(7)
+      live.statuses.set(USER_A.discordId, 'ground');
+      live.phases.set(USER_A.discordId, TAXI_OUT_PHASE);
+      h.clock.now = at(8); // taxiing out an hour AFTER the flight's own deadline has already passed
+      await run();
+      const radar = to(USER_A).find((s) => s.content.includes('📡'));
+      assert.ok(radar, "a deadline already past must not skip the job before the taxi-out override is even reached");
+      assert.match(radar!.content, /has radar contact/);
+    });
+
+    it('still does not warn about take-off itself once the deadline has passed, even though the radar check now runs for the same flight', async () => {
+      withLive();
+      taken();
+      live.statuses.set(USER_A.discordId, 'ground');
+      live.phases.set(USER_A.discordId, TAXI_OUT_PHASE);
+      h.clock.now = at(8);
+      await run();
+      assert.ok(!to(USER_A).some((s) => s.content.includes('must take off by')), 'the ordinary take-off warning is still only ever for a deadline still ahead');
     });
 
     it('the message text, directly', () => {

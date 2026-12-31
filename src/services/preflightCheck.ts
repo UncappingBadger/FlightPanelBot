@@ -13,7 +13,7 @@ import type { JobView, LegView, Panel } from '../db/store.js';
 import type { LiveFeed } from '../fshub/liveFeed.js';
 import type { SimbriefClient } from '../simbrief/client.js';
 import { airframeProblemText, type AirframeMonitor, type AirframeStatus } from './airframeMonitor.js';
-import { callsignCode, isOwnFlight, matchFlight } from './flightEtas.js';
+import { callsignCode, isOwnFlight, matchFlight, type LegPilotLookup } from './flightEtas.js';
 import type { LiveStatus, LiveTracker } from './liveTracker.js';
 import { matchesLeg } from './simbriefWind.js';
 
@@ -31,8 +31,10 @@ export interface PreflightStatus {
   locked: LockStatus;
   /** `'warming_up'` right after a restart, before this airline's manifest cache has completed its first read (which takes a
    *  few minutes - see airframeMonitor.ts); `'detecting'` for a fresh miss on FsHub's own aircraft detection that is still
-   *  within its own catch-up grace period (airframeMonitor.ts's `DETECTION_GRACE_MS`); null when nothing is known for some
-   *  other reason (not followed, or the owner has switched the manifest check off, say). */
+   *  within its own catch-up grace period (airframeMonitor.ts's `DETECTION_GRACE_MS`); `'assigning'` for a fresh miss on
+   *  Aeroconomy's own manifest assignment that is still within its own, shorter grace period (airframeMonitor.ts's
+   *  `MANIFEST_GRACE_MS`); null when nothing is known for some other reason (not followed, or the owner has switched the
+   *  manifest check off, say). */
   manifest: AirframeStatus | 'warming_up' | null;
 }
 
@@ -97,6 +99,7 @@ export function manifestLine(manifest: AirframeStatus | 'warming_up' | null): st
   if (manifest === null) return null;
   if (manifest === 'warming_up') return "ℹ️ Aeroconomy's manifest check just restarted and hasn't finished its first read yet - give it a few minutes and try again.";
   if (manifest === 'detecting') return "ℹ️ FsHub hasn't confirmed you're in one of the airline's own Aeroconomy aircraft yet. Unlike radar contact and the Aeroconomy lock, this one isn't instant - it can take several minutes (occasionally longer) right after taxiing out, so it may not finish confirming until after you're airborne. Try again in a bit.";
+  if (manifest === 'assigning') return "ℹ️ Aeroconomy hasn't assigned an aircraft to this leg yet - this is usually quick right after taxiing out, so give it a moment and try again.";
   if (manifest === 'ok') return "✅ Aeroconomy's manifest for this leg is correctly assigned to your aircraft.";
   return `⚠️ ${airframeProblemText(manifest)}`;
 }
@@ -104,6 +107,9 @@ export function manifestLine(manifest: AirframeStatus | 'warming_up' | null): st
 export interface ActiveLegDeps {
   feed: Pick<LiveFeed, 'airlineFlights'> | null;
   simbrief: Pick<SimbriefClient, 'latestOfp'> | null;
+  /** So `matchFlight`'s own route tie-break can also use whoever the airline's sheet unambiguously names for a leg, not only an
+   *  actual Discord reservation. Left out, only a reservation counts, same as before this tie-break existed. */
+  store?: LegPilotLookup;
 }
 
 /**
@@ -136,7 +142,7 @@ export async function activeJobIds(
         const flights = await deps.feed.airlineFlights(abbr);
         const live = new Set<number>();
         for (const f of flights.filter((x) => isOwnFlight(x, abbr))) {
-          const m = matchFlight(f, views, now);
+          const m = matchFlight(f, views, now, deps.store);
           if (m && all.has(m.view.job.id)) live.add(m.view.job.id);
         }
         if (live.size > 0) return live;

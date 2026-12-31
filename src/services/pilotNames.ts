@@ -2,6 +2,9 @@ import type { JobView, Store } from '../db/store.js';
 import { str } from '../jobs/import.js';
 import { isCancelled } from '../jobs/sheet.js';
 
+/** What `legHolderId`/`matchFlight` need from the store to resolve a sheet name to an account. */
+export type SheetNameLookup = Pick<Store, 'discordIdsForSheetName'>;
+
 /**
  * Can this name be written in a schedule sheet? A Pilot cell starting "cancel" is how an airline cancels a flight, so a name that starts that
  * way would cancel the flights it is written against.
@@ -43,7 +46,7 @@ export function sheetNamesFor(store: Store, user: PilotPerson): string[] {
  * one account or none at all: mandatory safety DMs (departureWarnings.ts, flightAdvisor.ts, airframeMonitor.ts) are only sent to
  * someone the bot is sure of, and `liveTracker.ts` follows the same resolution so their live status can be found at all.
  */
-export function legHolderId(store: Store, leg: Pick<JobView['legs'][number], 'holder' | 'sheetHolder'>): string | null {
+export function legHolderId(store: SheetNameLookup, leg: Pick<JobView['legs'][number], 'holder' | 'sheetHolder'>): string | null {
   if (leg.holder) return leg.holder.discordId;
   if (!leg.sheetHolder) return null;
   const ids = store.discordIdsForSheetName(leg.sheetHolder);

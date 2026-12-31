@@ -1,8 +1,10 @@
 import type { AeroconomyClient } from '../aeroconomy/client.js';
 import type { JobView, Panel, Store } from '../db/store.js';
+import { normalizeFlightNumber } from '../jobs/types.js';
 import { durationText, mention, plainText, routeText, truncate, ts } from '../util/format.js';
 import { silentLogger, type Logger } from '../util/log.js';
-import type { AirframeMonitor } from './airframeMonitor.js';
+import { TAXI_OUT_PHASE, type AirframeMonitor } from './airframeMonitor.js';
+import { trustedFshubId } from './autoComplete.js';
 import { confirmationsFor } from './flightMatch.js';
 import type { FlightTime, FlightTimes } from './flightTime.js';
 import type { JobService } from './jobs.js';
@@ -69,7 +71,10 @@ type Target = { discordId: string; kind: 'pilot' | 'backup'; fromLeg: number; fl
  * At the same moment, on a panel with live tracking on, the pilot about to fly (never the backup, who isn't expected to be connected
  * yet) is also told whether FsHub actually has radar contact with their aircraft - a confirmation it does, or a warning it does not
  * and so the flight will not track on Aeroconomy until it does. This one is mandatory: it has no notice preference to turn off, since
- * its entire point is to catch the case where nothing is watching.
+ * its entire point is to catch the case where nothing is watching. It also fires the moment FsHub's own feed shows the pilot
+ * taxiing out (`TAXI_OUT_PHASE`), regardless of how far off the flight's own deadline still is: most pilots depart well ahead of
+ * their own deadline, so gating this purely on that deadline (as it originally was) could miss the point entirely - a flight that
+ * took off hours early would never have been checked at all before it was already in the air.
  */
 export class DepartureWarnings {
   private readonly now: () => number;
@@ -77,6 +82,10 @@ export class DepartureWarnings {
   private readonly failedAt = new RetryGate(RETRY_AFTER_FAILURE_MS);
   private readonly radarFailedAt = new RetryGate(RETRY_AFTER_FAILURE_MS);
   private lastPrune = 0;
+  /** Which (panel, sheet name) pairs already got their one debug line for not being tied to exactly one Discord account, so a
+   *  name that stays wrong does not log again every poll. Left in place once logged: there are only ever as many entries as
+   *  distinct names a sheet has ever given this install that didn't resolve. */
+  private readonly loggedAmbiguousSheetName = new Set<string>();
   private readonly live: Pick<LiveTracker, 'statusOf'> | null;
   private readonly aero: Pick<AeroconomyClient, 'pilotAircraftOwner'> | null;
   private readonly airframe: Pick<AirframeMonitor, 'statusFor' | 'cacheWarm'> | null;
@@ -136,6 +145,13 @@ export class DepartureWarnings {
     for (const leg of remaining) {
       const discordId = legHolderId(this.store, leg);
       if (discordId && !out.has(discordId)) out.set(discordId, { discordId, kind: 'pilot', fromLeg: leg.legNo, flownBy: [] });
+      else if (!discordId && leg.sheetHolder) {
+        const key = `${panel.id}:${leg.sheetHolder}`;
+        if (!this.loggedAmbiguousSheetName.has(key)) {
+          this.loggedAmbiguousSheetName.add(key);
+          this.log.debug(`${panel.airlineName} ${view.job.code} leg ${leg.legNo}: the sheet names "${leg.sheetHolder}", but that isn't tied to exactly one Discord account, so nobody can be warned`);
+        }
+      }
     }
     const flyers = [...new Set(remaining.flatMap((l) => { const id = legHolderId(this.store, l); return id ? [id] : []; }))];
     const backup = view.backup;
@@ -186,7 +202,11 @@ export class DepartureWarnings {
       for (const view of this.jobs.open(panel.id)) {
         const job = view.job;
         try {
-          if (job.completedAt !== null || job.deadline === null || job.deadline <= now) continue;
+          // A deadline already passed does NOT skip the job: the mandatory radar-contact check below still has to catch a pilot
+          // taxiing out late, cutting it close against (or past) their own deadline - which is exactly the case its own
+          // taxi-out override exists for (see this class's doc comment). Only the ordinary, optional departure-time warning
+          // needs the deadline still ahead, and that is gated per-target below, not here.
+          if (job.completedAt !== null || job.deadline === null) continue;
           if (job.deadline - now > MAX_FLIGHT_MS + lead) continue; // no flight takes this long, so the time to warn is a long way off
           // Worked out once for this flight and passed to both `targets` and `plan` below, rather than each working it out again for itself.
           const done = confirmationsFor(this.store, panel, [view], now, panel.fshubConfirm && panel.fshubAirlineId !== null ? { panelLookups: lookups() } : undefined).get(job.id);
@@ -240,11 +260,22 @@ export class DepartureWarnings {
 
           for (const target of pendingRadar) {
             const plan = await planFor(target.fromLeg);
-            if (!plan || now >= plan.latest || now < plan.latest - lead) continue;
+            if (!plan) continue;
+            // Whoever this pilot actually is flying right now, but only if it is this very flight: without that check, a pilot
+            // already taxiing out on one reservation would have this flight's own "regardless of deadline" override fire for
+            // every other open job they hold too, reporting that unrelated flight's own radar contact and Aeroconomy lock as
+            // if they were this one's.
+            const raw = this.live!.statusOf(target.discordId);
+            const status = raw && flyingThis(raw, plan) ? raw : null;
+            const taxiingOut = status?.phase === TAXI_OUT_PHASE;
+            if (!taxiingOut && (now >= plan.latest || now < plan.latest - lead)) continue;
 
-            const status = this.live!.statusOf(target.discordId);
             const confirmed = status !== null && status.state !== 'offline';
-            const extra = await preflightStatus({ live: this.live, aero: this.aero, airframe: this.airframe, radarOn: this.radarOn, lockedOn: this.lockedOn, manifestOn: this.manifestOn }, panel, job.id, target.discordId, this.store.getPilotId(target.discordId));
+            // Trusted, not just whatever is on file: a self-typed FsHub ID the airline's own roster says belongs to a
+            // different Discord account should read as "unknown" here too, the same as it already does for radar contact
+            // above (`this.live`, via `LiveTracker`'s own use of `trustedFshubId`) - not confidently check, or report, the
+            // lock status of an aircraft that may not even be this person's.
+            const extra = await preflightStatus({ live: this.live, aero: this.aero, airframe: this.airframe, radarOn: this.radarOn, lockedOn: this.lockedOn, manifestOn: this.manifestOn }, panel, job.id, target.discordId, trustedFshubId(this.store, target.discordId));
             const content = confirmed ? radarContactConfirmed(panel, plan, extra) : radarContactMissing(panel, plan, extra);
             let ok = false;
             try {
@@ -271,10 +302,18 @@ export class DepartureWarnings {
   }
 }
 
-/** Whether a pilot in the air is flying this flight: yes unless they filed a plan for different airports. */
+/**
+ * Whether a pilot in the air is flying this flight: yes unless they filed a plan for different airports, or - when two of the
+ * pilot's own open reservations happen to share a route, so the airports alone cannot tell them apart - for a different flight
+ * number, the same tie-break `flightEtas.ts`'s `matchFlight` already uses for exactly this reason.
+ */
 function flyingThis(status: LiveStatus, plan: DeparturePlan): boolean {
   if (!status.dep || !status.arr) return true;
-  return plan.legs.some((l) => l.dep.toUpperCase() === status.dep && l.arr.toUpperCase() === status.arr);
+  if (!plan.legs.some((l) => l.dep.toUpperCase() === status.dep && l.arr.toUpperCase() === status.arr)) return false;
+  const numbers = [status.callsign, status.flightNo].flatMap((n) => (n ? (normalizeFlightNumber(n) ?? []) : []));
+  if (numbers.length === 0) return true; // no number filed to narrow by: the route match is all there is to go on
+  const code = plan.view.job.code;
+  return numbers.some((number) => code === number || (code.startsWith(`${number}-`) && /^\d{2}[A-Z]{3}$/.test(code.slice(number.length + 1))));
 }
 
 /** The flight times, and where each came from. */

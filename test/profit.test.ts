@@ -255,6 +255,13 @@ describe('finding the airline\'s business from a pilot\'s aircraft (a public pag
     assert.deepEqual(Object.keys(calls[0]!.headers).sort(), ['accept', 'user-agent']);
   });
 
+  it('also resolves it from the lessee when the aircraft is leased rather than owned outright by an airline', async () => {
+    // A real example (a dry lease): Aeroconomy's own docs describe this endpoint as returning "airline owner or lessee
+    // details" for exactly this reason - the owning business is not the airline that actually controls the aircraft's lock.
+    reply = () => json({ data: { fshub_pilot_id: 7001, aircraft: { owner: { type: 'business', business_id: 424, name: 'WolfAir Holdings, LLC' }, lessee: { type: 'airline', fshub_airline_id: AIRLINE, business_id: BUSINESS, code: 'WLF' } } } });
+    assert.deepEqual(await client.pilotAircraftOwner(7001), { airlineId: AIRLINE, businessId: BUSINESS });
+  });
+
   it('says none when the pilot has no aircraft out, it is not an airline\'s, or there is no such pilot', async () => {
     reply = () => json({ data: { aircraft: null } });
     assert.equal(await client.pilotAircraftOwner(7001), null);
@@ -262,10 +269,12 @@ describe('finding the airline\'s business from a pilot\'s aircraft (a public pag
     assert.equal(await client.pilotAircraftOwner(7001), null);
     reply = () => json({ data: { aircraft: { owner: { type: 'business', fshub_airline_id: AIRLINE, business_id: 5 } } } });
     assert.equal(await client.pilotAircraftOwner(7001), null, 'only an airline aircraft counts');
+    reply = () => json({ data: { aircraft: { owner: { type: 'business', business_id: 424 }, lessee: { type: 'business', business_id: 5 } } } });
+    assert.equal(await client.pilotAircraftOwner(7001), null, 'neither the owner nor the lessee is an airline');
     reply = () => json({}, 404);
     assert.equal(await client.pilotAircraftOwner(7001), null);
     assert.equal(await client.pilotAircraftOwner(0), null);
-    assert.equal(calls.length, 4, 'nothing asked for a pilot that is not one');
+    assert.equal(calls.length, 5, 'nothing asked for a pilot that is not one');
   });
 });
 

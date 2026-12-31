@@ -22,6 +22,7 @@ import { andList, beyondDaysManyText, beyondDaysText, JobError, MAX_IDS_AT_ONCE,
 import { switchRemarks } from '../services/hardLanding.js';
 import { looksLikeMetar } from '../services/metar.js';
 import { parsePilotId } from '../services/pilotId.js';
+import { trustedFshubId } from '../services/autoComplete.js';
 import { legHolderId, sheetNameOf, sheetNamesFor, usableSheetName } from '../services/pilotNames.js';
 import { activeJobIds, lockedLine, manifestLine, preflightStatus, radarLine } from '../services/preflightCheck.js';
 import { aliasNote, expandAircraftTypes } from '../services/aircraftAliases.js';
@@ -581,9 +582,12 @@ async function preflightBlocksFor(ctx: BotContext, panel: Panel, discordId: stri
   const views = ctx.store.listOpenJobViews(panel.id);
   const mine = views.flatMap((view) => view.legs.filter((leg) => legHolderId(ctx.store, leg) === discordId).map((leg) => ({ view, leg })));
   if (mine.length === 0) return [];
-  const fshubId = ctx.store.getPilotId(discordId);
+  // Trusted, not just whatever is on file: a self-typed FsHub ID the airline's own roster says belongs to a different Discord
+  // account should read as "unknown" here, same as the mandatory radar-contact DM (departureWarnings.ts) already does, not
+  // confidently check (or report) the lock status of an aircraft that may not even be this person's.
+  const fshubId = trustedFshubId(ctx.store, discordId);
   const deps = { live: ctx.live ?? null, aero: ctx.aero ?? null, airframe: ctx.airframe ?? null, radarOn: ctx.radarOn, lockedOn: ctx.lockedOn, manifestOn: ctx.manifestOn };
-  const activeIds = await activeJobIds({ feed: ctx.feed ?? null, simbrief: ctx.simbrief ?? null }, panel, views, mine, ctx.now(), ctx.store.getSimbriefId(discordId));
+  const activeIds = await activeJobIds({ feed: ctx.feed ?? null, simbrief: ctx.simbrief ?? null, store: ctx.store }, panel, views, mine, ctx.now(), ctx.store.getSimbriefId(discordId));
   const blocks: string[] = [];
   for (const { view, leg } of mine.filter((m) => activeIds.has(m.view.job.id))) {
     const status = await preflightStatus(deps, panel, view.job.id, discordId, fshubId);

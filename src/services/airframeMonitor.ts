@@ -10,7 +10,20 @@
  * active contracts takes minutes), so the full flight-number -> manifest map is rebuilt in the background every `CACHE_REFRESH_MS`
  * rather than on every poll. The one thing that cannot wait that long is a flight that has just started moving: the moment a tracked
  * flight's phase first becomes `taxiing_to_runway`, this re-reads just that one flight's own contract (a couple of requests, not the
- * whole list) so the check has fresh data right when it matters most, without paying for a full rescan.
+ * whole list) so the check has fresh data right when it matters most, without paying for a full rescan. The same moment also brings a
+ * sheet-linked panel's own schedule forward, not just Aeroconomy's manifest - who holds the leg (`legHolderId`) comes from that
+ * schedule, and a last-minute pilot change made in the sheet rather than through Discord would otherwise sit unread until the next
+ * hourly sync, leaving nobody for this check (or the mandatory radar-contact DM) to warn. This is tracked per pilot, not per flight
+ * (`sheetCoveredPilots`): a flight that fails and is reflown by someone else is a different pilot taxiing the same leg, and still
+ * needs its own early read, even though this leg's own first attempt already had one. `lastPhase` (the taxi-out trigger itself)
+ * and the two grace-period clocks below are kept per pilot the same way (`trackingKey`), for the same reason: a reflown leg's new
+ * pilot must not inherit the first pilot's already-seen taxi-out phase or an already-elapsed grace period. Stale entries for jobs
+ * no longer open are dropped each poll (`pruneTracking`) so a long-running process does not keep one forever per job and pilot.
+ *
+ * FsHub's own feed can briefly list two live records for the same job at once while a mid-flight refile settles on its end (the
+ * old and new callsign/number both shown together - see flightEtas.ts's `freshestOf`, written for the same situation). `checkPanel`
+ * picks only the one it most recently reported on to actually check, so the two records never race on this check's own per-job
+ * state.
  *
  * Measured against WolfAir's own live bot (88 contracts) on 2026-12-30: two fresh-restart full reads took 4m15s and 4m13s - call it
  * ~5 minutes for planning purposes. This is `cacheWarm()`'s own warm-up window, not `CACHE_REFRESH_MS`'s steady-state cadence: right
@@ -30,10 +43,11 @@
 import type { JobView, LegView, Panel, Store } from '../db/store.js';
 import { plainText, routeText, truncate } from '../util/format.js';
 import type { SendDm } from './departureWarnings.js';
-import { callsignCode, matchFlight, namesOf } from './flightEtas.js';
+import { callsignCode, freshestOf, matchFlight, namesOf } from './flightEtas.js';
 import type { AirlineFlight, LiveFeed } from '../fshub/liveFeed.js';
 import type { AeroconomyClient, AeroFlight } from '../aeroconomy/client.js';
 import { legHolderId } from './pilotNames.js';
+import type { SourceRefresher } from './refresh.js';
 import { appNow, since } from '../util/clock.js';
 import { silentLogger, type Logger } from '../util/log.js';
 import { RetryGate } from '../util/retryGate.js';
@@ -45,8 +59,8 @@ export const CACHE_REFRESH_MS = 15 * MINUTE;
 const POLL_MS = 60_000;
 /** After a warning DM could not be delivered (closed DMs), try again after this long, same as flightAdvisor's own retry. */
 const RETRY_AFTER_FAILURE_MS = 10 * MINUTE;
-/** The phase FsHub reports the moment a flight starts rolling for departure (liveFeed.ts's GROUND_PHASES): the trigger to bring a flight's own manifest data forward. */
-const TAXI_OUT_PHASE = 'taxiing_to_runway';
+/** The phase FsHub reports the moment a flight starts rolling for departure (liveFeed.ts's GROUND_PHASES): the trigger to bring a flight's own manifest data forward, and (departureWarnings.ts) to fire the mandatory radar-contact check regardless of how far off the flight's own deadline still is. */
+export const TAXI_OUT_PHASE = 'taxiing_to_runway';
 
 /** How long a flight may read as `not_detected` before the mandatory warning actually fires, when nothing else has already
  *  cleared it sooner (see `checkFlight`'s own call to `aero.pilotAircraftOwner`). Confirmed against production logs
@@ -58,6 +72,16 @@ const TAXI_OUT_PHASE = 'taxiing_to_runway';
  *  up - there is no equivalent evidence those ones are transient the same way. */
 export const DETECTION_GRACE_MS = 10 * MINUTE;
 
+/** How long a flight may read `no_manifest` or `not_assigned` right after it starts taxiing before the mandatory warning
+ *  actually fires - the same idea as `DETECTION_GRACE_MS`, for a different reason: confirmed against production logs
+ *  (2026-12-31, WolfAir Aviation, WLF403 turning around as WLF404 in the same aircraft) that Aeroconomy's own manifest can
+ *  still be mid-update for a leg that only just started - the new flight number's manifest entry exists (the per-flight-number
+ *  read `refreshOneFlightNo` brings forward at taxi-out is already fresh), but its aircraft has not been assigned on
+ *  Aeroconomy's end quite yet, clearing itself a poll or two later with no change on the pilot's end at all. Short, since
+ *  that is all it ever took in practice - unlike `DETECTION_GRACE_MS`'s feed lag, this is not something that has been seen
+ *  to run for minutes at a time. Not given to `wrong_aircraft`: that one is an actual mismatch, not a still-settling blank. */
+export const MANIFEST_GRACE_MS = 60_000;
+
 /** What is wrong, if anything: never more than one of these for a flight at once. */
 export type AirframeProblem =
   | { kind: 'not_detected' }
@@ -65,9 +89,11 @@ export type AirframeProblem =
   | { kind: 'not_assigned' }
   | { kind: 'wrong_aircraft'; manifestSerial: number };
 
-/** `current`'s own value for a flight: a real problem, `'ok'`, or `'detecting'` - a `not_detected` miss still within
- *  `DETECTION_GRACE_MS` of when it was first seen, so FsHub's own detection has not yet had a fair chance to catch up. */
-export type AirframeStatus = AirframeProblem | 'ok' | 'detecting';
+/** `current`'s own value for a flight: a real problem, `'ok'`, `'detecting'` - a `not_detected` miss still within
+ *  `DETECTION_GRACE_MS` of when it was first seen, so FsHub's own detection has not yet had a fair chance to catch up - or
+ *  `'assigning'` - a `no_manifest`/`not_assigned` miss still within `MANIFEST_GRACE_MS`, so Aeroconomy's own manifest has not
+ *  yet had a fair chance to catch up with a leg that only just started. */
+export type AirframeStatus = AirframeProblem | 'ok' | 'detecting' | 'assigning';
 
 /**
  * The pure decision: given what FsHub's live feed says about the aircraft a pilot is actually in, and the manifest (if any) Aeroconomy
@@ -111,6 +137,13 @@ export function isOwnFlightEarly(f: AirlineFlight, abbr: string): boolean {
   return !!code && !!f.dep && !!f.arr && namesOf(f).some((n) => n.startsWith(code) && /^\d/.test(n.slice(code.length)));
 }
 
+/** `lastPhase`/`notDetectedSince`/`manifestGraceSince`'s own key: by job and by pilot, not job alone - so a leg that fails and is
+ *  reflown by a different pilot does not inherit the first pilot's already-seen taxi-out phase, nor an already-elapsed grace
+ *  clock, neither of which is this new pilot's own (the same reasoning `sheetCoveredPilots` already keys per pilot for). */
+function trackingKey(jobId: number, pilotId: number | null): string {
+  return `${jobId}:${pilotId ?? 'none'}`;
+}
+
 /** One flight-number's worth of manifests, and which contract they came from (so a later look at just this flight number is one contract's manifests, not every contract). */
 interface Cached {
   byFlightNo: Map<string, AeroFlight[]>;
@@ -123,6 +156,10 @@ export interface AirframeMonitorDeps {
   aero: Pick<AeroconomyClient, 'airlineContracts' | 'manifests' | 'pilotAircraftOwner'>;
   /** DMs the pilot holding the leg. Left out, problems are only computed and logged. */
   send?: SendDm;
+  /** Brings a sheet-linked panel's own schedule forward the moment a pilot not already covered by an earlier such read starts
+   *  taxiing out, so a last-minute pilot change made in the sheet, rather than through Discord, is not missed until the next
+   *  hourly sync. Left out, nothing is done early: the panel still catches up at its usual hourly slot. */
+  refresher?: Pick<SourceRefresher, 'refresh'>;
   logger?: Logger;
   now?: () => number;
   /** The server owner's own on/off switch for the manifest check (the Preflight options page), read live so a flip takes effect
@@ -182,11 +219,28 @@ export class AirframeMonitor {
    *  entries as airlines this install has ever followed. */
   private readonly warmupStartedAt = new Map<number, number>();
   private readonly refreshing = new Map<number, Promise<void>>();
-  /** The last phase seen for each job, to catch the moment a flight first starts taxiing out rather than every poll while it does. */
-  private readonly lastPhase = new Map<number, string | null>();
-  /** When each flight first started reading `not_detected` since its current episode began - see `DETECTION_GRACE_MS`. Cleared
-   *  once a flight reads anything else (ok, or a different problem kind). */
-  private readonly notDetectedSince = new Map<number, number>();
+  /** The last phase seen for each job and pilot (`trackingKey`), to catch the moment a flight first starts taxiing out rather than
+   *  every poll while it does. */
+  private readonly lastPhase = new Map<string, string | null>();
+  /** Which pilots (FsHub pilot IDs) have already had a panel's schedule brought forward for them taxiing out, by panel id - kept
+   *  per pilot rather than per flight, since a flight that fails and is reflown by someone else is a different pilot taxiing the
+   *  same leg, and still needs its own early read even though that leg already had one for whoever flew it first. */
+  private readonly sheetCoveredPilots = new Map<number, Set<number>>();
+  /** Early sheet reads under way, so `idle()` can wait on them too. */
+  private readonly sheetRefreshing = new Set<Promise<void>>();
+  /** When each (job, pilot) first started reading `not_detected` since its current episode began - see `DETECTION_GRACE_MS`.
+   *  Cleared once it reads anything else (ok, or a different problem kind). Keyed by `trackingKey`, not job alone, so a leg
+   *  reflown by a new pilot gets its own fresh grace period rather than inheriting one already elapsed for whoever tried it first. */
+  private readonly notDetectedSince = new Map<string, number>();
+  /** When each (job, pilot) first started reading `no_manifest` or `not_assigned` since its current episode began - see
+   *  `MANIFEST_GRACE_MS`. Cleared once it reads anything else (ok, or a different problem kind). Keyed by `trackingKey`, same
+   *  reasoning as `notDetectedSince`. */
+  private readonly manifestGraceSince = new Map<string, number>();
+  /** Which (panel, sheet name) pairs already got their one debug line for not being tied to exactly one Discord account, so a
+   *  name that stays wrong does not log again every poll. Left in place once logged, rather than cleared when the name next
+   *  resolves: harmless, and there are only ever as many entries as distinct names a sheet has ever given this install that
+   *  didn't resolve. */
+  private readonly loggedAmbiguousSheetName = new Set<string>();
   private readonly failedAt = new RetryGate(RETRY_AFTER_FAILURE_MS);
 
   constructor(deps: AirframeMonitorDeps) {
@@ -195,18 +249,19 @@ export class AirframeMonitor {
     this.now = deps.now ?? appNow;
   }
 
-  /** This flight's problem right now, or null when none is live (not followed, nothing wrong, or a `not_detected` miss still
-   *  within its grace period). */
+  /** This flight's problem right now, or null when none is live (not followed, nothing wrong, or a `not_detected`/`no_manifest`/
+   *  `not_assigned` miss still within its own grace period). */
   forJob(jobId: number): AirframeProblem | null {
     const status = this.current.get(jobId);
-    return status && status !== 'ok' && status !== 'detecting' ? status : null;
+    return status && status !== 'ok' && status !== 'detecting' && status !== 'assigning' ? status : null;
   }
 
   /**
    * This flight's full aircraft/manifest status, for the preflight checklist and the radar-contact message: the problem, `'ok'` once a
    * poll has found the aircraft and manifest both correct, `'detecting'` for a fresh `not_detected` miss still within its grace
-   * period (see `DETECTION_GRACE_MS`), or null before anything is known at all (not followed, or this airline's manifest cache
-   * has not completed its first read yet - see `checkPanel`, which is also the only place that writes `'ok'`).
+   * period (see `DETECTION_GRACE_MS`), `'assigning'` for a fresh `no_manifest`/`not_assigned` miss still within its own, shorter
+   * grace period (see `MANIFEST_GRACE_MS`), or null before anything is known at all (not followed, or this airline's manifest
+   * cache has not completed its first read yet - see `checkPanel`, which is also the only place that writes `'ok'`).
    */
   statusFor(jobId: number): AirframeStatus | null {
     return this.current.get(jobId) ?? null;
@@ -234,9 +289,9 @@ export class AirframeMonitor {
     return out;
   }
 
-  /** Waits for every manifest-map read currently under way (a full rebuild, or a flight number brought forward). For tests: `run()` itself never waits for these. */
+  /** Waits for every manifest-map read currently under way (a full rebuild, or a flight number brought forward), and any sheet read a taxi-out brought forward. For tests: `run()` itself never waits for these. */
   async idle(): Promise<void> {
-    while (this.refreshing.size > 0) await Promise.allSettled([...this.refreshing.values()]);
+    while (this.refreshing.size > 0 || this.sheetRefreshing.size > 0) await Promise.allSettled([...this.refreshing.values(), ...this.sheetRefreshing]);
   }
 
   async run(): Promise<number> {
@@ -275,15 +330,44 @@ export class AirframeMonitor {
     }
 
     this.current = next;
+    this.pruneTracking(entries.flatMap((e) => e.panels));
     return next.size;
+  }
+
+  /** Drops `lastPhase`/`notDetectedSince`/`manifestGraceSince` entries for jobs that are no longer open on any panel this
+   *  monitor still follows, so a long-running process does not keep one entry forever for every job (and every pilot of each)
+   *  it has ever checked. Worked out from the store directly, not from which flights actually matched live this particular
+   *  poll, so a job that simply has nobody flying it right now - or whose airline's live feed just failed to read this once -
+   *  never looks "closed" by mistake and loses a grace period or taxi-out history it still needs. */
+  private pruneTracking(panels: readonly Panel[]): void {
+    const open = new Set<number>();
+    for (const panel of panels) for (const v of this.d.store.listOpenJobViews(panel.id)) open.add(v.job.id);
+    for (const map of [this.lastPhase, this.notDetectedSince, this.manifestGraceSince]) {
+      for (const key of [...map.keys()]) if (!open.has(Number(key.split(':')[0]))) map.delete(key);
+    }
   }
 
   private async checkPanel(panel: Panel, airlineId: number, own: AirlineFlight[], now: number, next: Map<number, AirframeStatus>): Promise<void> {
     const views = this.d.store.listOpenJobViews(panel.id);
+    // More than one live record can match the same job for a while right after a mid-flight refile settles on FsHub's end (the
+    // old and new callsign/number both listed together - see flightEtas.ts's own `freshestOf`, written for exactly this).
+    // Checking the same job twice at once would race on this check's own per-job state (lastPhase, the DM-sent dedup), so only
+    // the one FsHub itself most recently reported on is checked; a genuine tie falls back to whichever was listed first.
+    const byJob = new Map<number, AirlineFlight[]>();
+    const standalone: AirlineFlight[] = [];
+    for (const flight of own) {
+      const m = matchFlight(flight, views, now, this.d.store);
+      if (m) byJob.set(m.view.job.id, [...(byJob.get(m.view.job.id) ?? []), flight]);
+      else standalone.push(flight);
+    }
+    const chosen = [
+      ...standalone,
+      ...[...byJob.values()].map((flights) => (flights.length === 1 ? (flights[0] as AirlineFlight) : (freshestOf(flights.map((flight) => ({ flight })))?.flight ?? (flights[0] as AirlineFlight)))),
+    ];
     // Each flight's own check (manifest lookup, maybe a DM) is independent of every other's, so they run together rather than
     // one at a time; the per-flight try/catch already keeps one flight's failure from stopping the rest.
     await Promise.all(
-      own.map(async (flight) => {
+      chosen.map(async (flight) => {
         try {
           await this.checkFlight(panel, airlineId, flight, views, now, next);
         } catch (e) {
@@ -294,7 +378,7 @@ export class AirframeMonitor {
   }
 
   private async checkFlight(panel: Panel, airlineId: number, flight: AirlineFlight, views: JobView[], now: number, next: Map<number, AirframeStatus>): Promise<void> {
-    const m = matchFlight(flight, views, now);
+    const m = matchFlight(flight, views, now, this.d.store);
     if (!m) {
       this.log.debug(`[airframeMonitor] ${panel.airlineName}: ${namesOf(flight).join('/')} matches no open flight of this panel`);
       return;
@@ -303,14 +387,24 @@ export class AirframeMonitor {
     const jobId = view.job.id;
     const leg = view.legs.find((l) => l.legNo === legNo);
     const discordId = leg ? legHolderId(this.d.store, leg) : null;
+    if (discordId === null && leg?.sheetHolder) {
+      const key = `${panel.id}:${leg.sheetHolder}`;
+      if (!this.loggedAmbiguousSheetName.has(key)) {
+        this.loggedAmbiguousSheetName.add(key);
+        this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: the sheet names "${leg.sheetHolder}" for this leg, but that isn't tied to exactly one Discord account, so nobody can be told`);
+      }
+    }
 
-    const lastPhase = this.lastPhase.get(jobId) ?? null;
+    const trackKey = trackingKey(jobId, flight.pilotId);
+    const lastPhase = this.lastPhase.get(trackKey) ?? null;
     if (flight.phase === TAXI_OUT_PHASE && lastPhase !== TAXI_OUT_PHASE) {
       // Tried under both names: a pilot may file the airline's own flight number while flying under a callsign of their own, and
       // Aeroconomy's manifest is numbered by the airline's flight number, not necessarily whichever name FsHub lists first.
       await Promise.all(namesOf(flight).map((name) => this.refreshOneFlightNo(airlineId, name)));
+      // Not awaited: a sheet read can take several seconds, and nothing here needs it to have landed before carrying on.
+      if (flight.pilotId !== null) this.refreshSheetForTaxiOut(panel, flight.pilotId);
     }
-    this.lastPhase.set(jobId, flight.phase ?? null);
+    this.lastPhase.set(trackKey, flight.phase ?? null);
 
     // Nothing said at all until this airline's manifest cache has completed at least one full read: an empty cache would otherwise
     // read as "no manifest anywhere", which is only true before the first read, never a real finding.
@@ -333,7 +427,8 @@ export class AirframeMonitor {
     }
 
     if (!problem) {
-      this.notDetectedSince.delete(jobId);
+      this.notDetectedSince.delete(trackKey);
+      this.manifestGraceSince.delete(trackKey);
       if (leg && discordId) await this.tellResolved(panel, view, leg, jobId, discordId, flight, now);
       this.d.store.clearAirframeWarned(jobId);
       next.set(jobId, 'ok');
@@ -342,15 +437,26 @@ export class AirframeMonitor {
     }
 
     if (problem.kind === 'not_detected') {
-      const firstSeenAt = this.notDetectedSince.get(jobId) ?? now;
-      this.notDetectedSince.set(jobId, firstSeenAt);
+      this.manifestGraceSince.delete(trackKey);
+      const firstSeenAt = this.notDetectedSince.get(trackKey) ?? now;
+      this.notDetectedSince.set(trackKey, firstSeenAt);
       if (since(firstSeenAt, now) < DETECTION_GRACE_MS) {
         next.set(jobId, 'detecting');
         this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: not_detected, still within the catch-up grace period`);
         return;
       }
+    } else if (problem.kind === 'no_manifest' || problem.kind === 'not_assigned') {
+      this.notDetectedSince.delete(trackKey);
+      const firstSeenAt = this.manifestGraceSince.get(trackKey) ?? now;
+      this.manifestGraceSince.set(trackKey, firstSeenAt);
+      if (since(firstSeenAt, now) < MANIFEST_GRACE_MS) {
+        next.set(jobId, 'assigning');
+        this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: ${problem.kind}, still within the manifest catch-up grace period`);
+        return;
+      }
     } else {
-      this.notDetectedSince.delete(jobId);
+      this.notDetectedSince.delete(trackKey);
+      this.manifestGraceSince.delete(trackKey);
     }
 
     next.set(jobId, problem);
@@ -473,6 +579,27 @@ export class AirframeMonitor {
     } catch (e) {
       this.log.debug(`[airframeMonitor] Could not bring the manifest read for ${flightNo} forward`, e);
     }
+  }
+
+  /** Kicks off an early read of a sheet-linked panel's own schedule when a pilot not already covered by an earlier one starts
+   *  taxiing out, without waiting for it. Covers that pilot for this panel once asked, whether or not the read itself succeeds -
+   *  a failed read is no more likely to succeed on an immediate second try, and the panel still catches up at its usual hourly
+   *  slot regardless. */
+  private refreshSheetForTaxiOut(panel: Panel, pilotId: number): void {
+    if (panel.sheetId === null || !this.d.refresher) return;
+    let covered = this.sheetCoveredPilots.get(panel.id);
+    if (covered?.has(pilotId)) return;
+    if (!covered) {
+      covered = new Set();
+      this.sheetCoveredPilots.set(panel.id, covered);
+    }
+    covered.add(pilotId);
+    const p = this.d.refresher
+      .refresh(panel)
+      .then(() => this.log.debug(`[airframeMonitor] Brought ${panel.airlineName}'s own schedule forward after a flight started taxiing out`))
+      .catch((e) => this.log.debug(`[airframeMonitor] Could not bring ${panel.airlineName}'s own schedule forward`, e))
+      .finally(() => this.sheetRefreshing.delete(p));
+    this.sheetRefreshing.add(p);
   }
 }
 

@@ -62,10 +62,19 @@ const ManifestsPage = z
   })
   .passthrough();
 
+/** `owner` and `lessee` are the same shape: who it is (a business owns outright; a lessee leases from someone else), and, when
+ *  that someone is an airline, which one. */
+const AircraftParty = z.object({ type: z.string().nullish(), fshub_airline_id: z.number().nullish(), business_id: z.number().nullish() }).passthrough().optional();
+
 const PilotPage = z
   .object({
     data: z
-      .object({ aircraft: z.preprocess(objectOrMissing, z.object({ owner: z.preprocess(objectOrMissing, z.object({ type: z.string().nullish(), fshub_airline_id: z.number().nullish(), business_id: z.number().nullish() }).passthrough().optional()) }).passthrough().optional()) })
+      .object({
+        aircraft: z.preprocess(
+          objectOrMissing,
+          z.object({ owner: z.preprocess(objectOrMissing, AircraftParty), lessee: z.preprocess(objectOrMissing, AircraftParty) }).passthrough().optional(),
+        ),
+      })
       .passthrough()
       .optional(),
   })
@@ -159,16 +168,20 @@ export class AeroconomyClient extends AeroHttp {
   }
 
   /**
-   * The airline (and its backing business) that owns the aircraft a pilot is flying, from Aeroconomy's PUBLIC page for that pilot (nothing
-   * but the pilot's public FsHub number is sent). Null when the page does not exist, or the pilot has no aircraft locked.
+   * The airline (and its backing business) that currently controls the aircraft a pilot is flying, from Aeroconomy's PUBLIC page
+   * for that pilot (nothing but the pilot's public FsHub number is sent). An airline-owned aircraft reports this as its `owner`;
+   * a leased one reports the owning business as `owner` but the operating airline as `lessee` - Aeroconomy's own docs describe the
+   * pilot page as returning "airline owner or lessee details" for exactly this reason, and only the lessee is "this airline" for a
+   * leased aircraft. Null when the page does not exist, or the pilot has no aircraft locked to an airline either way.
    */
   async pilotAircraftOwner(fshubPilotId: number): Promise<{ airlineId: number; businessId: number } | null> {
     if (!Number.isSafeInteger(fshubPilotId) || fshubPilotId <= 0) return null;
     const body = await this.fetchJson(`/pilots/${fshubPilotId}`, undefined, 'the pilot');
     const parsed = PilotPage.safeParse(body);
-    const owner = parsed.success ? parsed.data.data?.aircraft?.owner : undefined;
-    if (!owner || owner.type !== 'airline' || typeof owner.fshub_airline_id !== 'number' || typeof owner.business_id !== 'number') return null;
-    return { airlineId: owner.fshub_airline_id, businessId: owner.business_id };
+    const aircraft = parsed.success ? parsed.data.data?.aircraft : undefined;
+    const party = aircraft?.owner?.type === 'airline' ? aircraft.owner : aircraft?.lessee?.type === 'airline' ? aircraft.lessee : undefined;
+    if (!party || typeof party.fshub_airline_id !== 'number' || typeof party.business_id !== 'number') return null;
+    return { airlineId: party.fshub_airline_id, businessId: party.business_id };
   }
 
   /** Every flight of one contract. A flight that cannot be read is left out; a contract that is gone is an empty list. */

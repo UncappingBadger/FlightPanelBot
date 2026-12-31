@@ -5,6 +5,10 @@
  * (`pilotNames.ts`'s `legHolderId`) by the airline's own sheet when nobody has reserved it but the name on it is unambiguously
  * theirs - (see `Advisory` for exactly what it does and does not know, and the altitude caveat in particular; see `adviceText`
  * for exactly what the DM says).
+ *
+ * A flight still climbing out is left alone entirely (`stillClimbingOut`): FsHub's own live ETA is worked out from the current
+ * groundspeed, which during the climb is nowhere near cruise - projected over the whole remaining distance, that reads as a
+ * dramatic false "late" within moments of take-off, not a real trend worth telling anyone about.
  */
 import type { JobView, LegView, Panel, Store } from '../db/store.js';
 import { plainText, routeText, truncate, ts } from '../util/format.js';
@@ -165,6 +169,23 @@ export function correctionFor(i: CorrectionInputs): Omit<Advisory, 'jobId' | 'co
   return { ...base, suggestedTasKt: Math.round(clamped), reachableBySpeedAlone: reachable };
 }
 
+/**
+ * Whether a flight is still climbing out, rather than far enough into the flight for its live ETA to mean anything: a trajectory
+ * projected from climb-speed groundspeed reads as badly "late" within seconds of take-off, long before the aircraft is anywhere
+ * near its cruise speed, so an advisory worked out from it would be a false alarm about the climb, not a real one about the
+ * flight. FsHub's own phase settles this outright for `take_off`/`climbing` (definitely still climbing) and for any other named
+ * phase (`cruise`, `descending`, `on_approach`, ...; definitely not), but it can also read `calculating` for a long time even
+ * well after reaching cruise (a long-haul was seen at 37,000 ft and 494 knots still `calculating` hours in - see liveFeed.ts) -
+ * for that, and for no phase at all yet, speed and altitude against the aircraft's own cruise band settle it instead.
+ */
+export function stillClimbingOut(flight: Pick<AirlineFlight, 'phase' | 'speedKts' | 'altitudeFt' | 'cruiseLevel'>, envelope: AircraftEnvelope): boolean {
+  if (flight.phase === 'take_off' || flight.phase === 'climbing') return true;
+  if (flight.phase !== null && flight.phase !== 'calculating') return false;
+  if (flight.speedKts != null && flight.speedKts < envelope.cruiseMinKt * 0.9) return true;
+  if (flight.cruiseLevel != null && flight.altitudeFt != null && flight.altitudeFt < flight.cruiseLevel * 100 * 0.9) return true;
+  return false;
+}
+
 interface MatchedFlight {
   flight: AirlineFlight;
   view: JobView;
@@ -296,7 +317,7 @@ export class FlightAdvisor {
     const views = this.d.store.listOpenJobViews(panel.id);
     const matched: MatchedFlight[] = [];
     for (const flight of own) {
-      const m = matchFlight(flight, views, now);
+      const m = matchFlight(flight, views, now, this.d.store);
       if (!m) continue;
       const windowFrom = m.view.job.availableFrom;
       const windowTo = m.view.job.deadline;
@@ -318,6 +339,14 @@ export class FlightAdvisor {
       const liveEtaAt = now + flight.etaMinutes! * MINUTE;
       const impliedGs = impliedGroundspeed(flight.distanceToGoNm ?? null, flight.etaMinutes);
       const envelope = envelopeFor(flight.aircraftIcao ?? null);
+      if (stillClimbingOut(flight, envelope)) {
+        this.log.debug(
+          `[flightAdvisor] ${panel.airlineName} ${code}: still climbing out (phase ${flight.phase ?? 'unknown'}${flight.speedKts != null ? `, ${Math.round(flight.speedKts)} kt` : ''}${flight.altitudeFt != null ? `, ${Math.round(flight.altitudeFt)} ft` : ''}), not a reliable read yet`,
+        );
+        // Same as the in-grace case below: nothing to say about this episode right now, so being told about it later counts as a new one.
+        this.d.store.clearAdvised(jobId);
+        continue;
+      }
       const result = correctionFor({
         now, liveEtaAt, windowFrom, windowTo,
         distanceToGoNm: flight.distanceToGoNm ?? null, tasKt: flight.speedKts ?? null,
