@@ -60,6 +60,9 @@ export const CACHE_REFRESH_MS = 15 * MINUTE;
 const POLL_MS = 60_000;
 /** After a warning DM could not be delivered (closed DMs), try again after this long, same as flightAdvisor's own retry. */
 const RETRY_AFTER_FAILURE_MS = 10 * MINUTE;
+/** How often the one-time "sheet name doesn't resolve" debug line (`loggedAmbiguousSheetName`) is allowed to repeat, once a
+ *  day rather than never again - same reasoning and cadence as departureWarnings.ts's own `LOG_REMINDER_MS`. */
+const LOG_REMINDER_MS = 24 * 3_600_000;
 /** How often the auto-manifest feature (off by default - host/settings.ts's `autoManifest`) tries loading a still-unassigned
  *  manifest onto its pilot's own locked aircraft, per job - the cadence the owner asked for, not every 60-second poll. */
 export const AUTO_MANIFEST_RETRY_MS = 5 * MINUTE;
@@ -297,11 +300,10 @@ export class AirframeMonitor {
    *  `MANIFEST_GRACE_MS`. Cleared once it reads anything else (ok, or a different problem kind). Keyed by `trackingKey`, same
    *  reasoning as `notDetectedSince`, including being persisted the same way. */
   private readonly manifestGraceSince = new Map<string, number>();
-  /** Which (panel, sheet name) pairs already got their one debug line for not being tied to exactly one Discord account, so a
-   *  name that stays wrong does not log again every poll. Left in place once logged, rather than cleared when the name next
-   *  resolves: harmless, and there are only ever as many entries as distinct names a sheet has ever given this install that
-   *  didn't resolve. */
-  private readonly loggedAmbiguousSheetName = new Set<string>();
+  /** Which (panel, sheet name) pairs got their debug line for not being tied to exactly one Discord account, so a name that
+   *  stays wrong does not log again every poll - but, per `LOG_REMINDER_MS`, does still log again once a day, rather than
+   *  only ever once for the life of the process: a name that stays wrong for days is still worth a reminder. */
+  private readonly loggedAmbiguousSheetName = new RetryGate(LOG_REMINDER_MS);
   private readonly failedAt = new RetryGate(RETRY_AFTER_FAILURE_MS);
   /** Throttles the auto-manifest feature to trying a given job at most once every `AUTO_MANIFEST_RETRY_MS` - `ready`/`fail`
    *  read here as "may attempt now" / "just attempted", not literally "failed" (see `tryAutoAssignManifest`'s own doc comment):
@@ -487,8 +489,8 @@ export class AirframeMonitor {
     const discordId = leg ? legHolderId(this.d.store, leg) : null;
     if (discordId === null && leg?.sheetHolder) {
       const key = `${panel.id}:${leg.sheetHolder}`;
-      if (!this.loggedAmbiguousSheetName.has(key)) {
-        this.loggedAmbiguousSheetName.add(key);
+      if (this.loggedAmbiguousSheetName.ready(key, now)) {
+        this.loggedAmbiguousSheetName.fail(key, now);
         this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: the sheet names "${leg.sheetHolder}" for this leg, but that isn't tied to exactly one Discord account, so nobody can be told`);
       }
     }
@@ -654,6 +656,12 @@ export class AirframeMonitor {
    * leaving it for the ordinary wait-and-warn path. A leg the sheet gives no tail number for is left alone entirely (nothing
    * to confirm against), the same as a pilot not locked to an eligible aircraft at all.
    *
+   * Never overrides an existing entry, either: if the aircraft already has *any* manifest loaded (`aircraft.contractId`,
+   * from the same pilot-page read as the tail number check above - not the one this method is about to load, any manifest
+   * at all), this leaves it alone regardless of whether it looks right or wrong - per instruction, a manually-placed entry
+   * is never this bot's to second-guess, let alone replace. There is no reread-and-unload dance to "fix" it either; a
+   * human put it there, a human takes it off.
+   *
    * Also deliberately narrow about *where*: per instruction, a manifest is tied to its own departure airfield on
    * Aeroconomy's side - a manifest starting at KORD can only ever be loaded while the aircraft is actually at KORD, which
    * Aeroconomy itself refuses otherwise (a hard lock on their end, not something this bot could bypass even by mistake).
@@ -694,6 +702,11 @@ export class AirframeMonitor {
       const aircraft = await this.d.aero.pilotAircraft(pilotId);
       if (!aircraft || aircraft.airlineId !== airlineId || aircraft.serial === null) {
         this.log.debug(`[airframeMonitor] ${panel.airlineName} ${jobCode}: auto-manifest - pilot is not (yet) locked to an aircraft of this airline, nothing to load onto`);
+        return;
+      }
+      if (aircraft.contractId !== null) {
+        // Never overrides whatever is already loaded, correct-looking or not - see this method's own doc comment.
+        this.log.debug(`[airframeMonitor] ${panel.airlineName} ${jobCode}: auto-manifest - aircraft ${aircraft.registration ?? aircraft.serial} already has a manifest loaded (contract ${aircraft.contractId}), so leaving it alone rather than touching an existing entry`);
         return;
       }
       if (!aircraft.registration || !sameTailNumber(aircraft.registration, sheetTailNumber)) {

@@ -23,6 +23,10 @@ export const DEPART_WARNING_MAX_MINUTES = 180;
 
 /** After a warning could not be delivered (closed DMs), try again after this long. */
 const RETRY_AFTER_FAILURE_MS = 10 * 60_000;
+/** How often the one-time "sheet name doesn't resolve" debug lines (`loggedAmbiguousSheetName`,
+ *  `loggedUnreachableRadarCheck`) are allowed to repeat, once a day rather than never again - a sheet name that
+ *  stays wrong for days is still worth a reminder in the log, not just a single line the first time it was seen. */
+const LOG_REMINDER_MS = 24 * 3_600_000;
 /** Flight times learned from FsHub are kept this long. */
 const ROUTE_TIME_KEEP_MS = 180 * 86_400_000;
 const PRUNE_EVERY_MS = 24 * 3_600_000;
@@ -86,13 +90,13 @@ export class DepartureWarnings {
   private readonly failedAt = new RetryGate(RETRY_AFTER_FAILURE_MS);
   private readonly radarFailedAt = new RetryGate(RETRY_AFTER_FAILURE_MS);
   private lastPrune = 0;
-  /** Which (panel, sheet name) pairs already got their one debug line for not being tied to exactly one Discord account, so a
-   *  name that stays wrong does not log again every poll. Left in place once logged: there are only ever as many entries as
-   *  distinct names a sheet has ever given this install that didn't resolve. */
-  private readonly loggedAmbiguousSheetName = new Set<string>();
-  /** Which (panel, sheet name) pairs already got their one debug line for the mandatory radar-contact check reaching its own
-   *  trigger (the flight actually moving) with nobody to run it against - same lifetime reasoning as `loggedAmbiguousSheetName`. */
-  private readonly loggedUnreachableRadarCheck = new Set<string>();
+  /** Which (panel, sheet name) pairs got their debug line for not being tied to exactly one Discord account, so a name that
+   *  stays wrong does not log again every poll - but, per `LOG_REMINDER_MS`, does still log again once a day, rather than
+   *  only ever once for the life of the process: a name that stays wrong for days is still worth a reminder. */
+  private readonly loggedAmbiguousSheetName = new RetryGate(LOG_REMINDER_MS);
+  /** Which (panel, sheet name) pairs got their debug line for the mandatory radar-contact check reaching its own trigger
+   *  (the flight actually moving) with nobody to run it against - same reasoning and cadence as `loggedAmbiguousSheetName`. */
+  private readonly loggedUnreachableRadarCheck = new RetryGate(LOG_REMINDER_MS);
   private readonly live: Pick<LiveTracker, 'statusOf'> | null;
   private readonly aero: Pick<AeroconomyClient, 'pilotAircraftOwner'> | null;
   private readonly airframe: Pick<AirframeMonitor, 'statusFor' | 'cacheWarm' | 'hasDeparted'> | null;
@@ -154,8 +158,8 @@ export class DepartureWarnings {
       if (discordId && !out.has(discordId)) out.set(discordId, { discordId, kind: 'pilot', fromLeg: leg.legNo, flownBy: [] });
       else if (!discordId && leg.sheetHolder) {
         const key = `${panel.id}:${leg.sheetHolder}`;
-        if (!this.loggedAmbiguousSheetName.has(key)) {
-          this.loggedAmbiguousSheetName.add(key);
+        if (this.loggedAmbiguousSheetName.ready(key, now)) {
+          this.loggedAmbiguousSheetName.fail(key, now);
           this.log.debug(`${panel.airlineName} ${view.job.code} leg ${leg.legNo}: the sheet names "${leg.sheetHolder}", but that isn't tied to exactly one Discord account, so nobody can be warned`);
         }
       }
@@ -241,8 +245,8 @@ export class DepartureWarnings {
               const unresolved = remaining.find((l) => !legHolderId(this.store, l) && l.sheetHolder);
               if (unresolved) {
                 const key = `${panel.id}:${unresolved.sheetHolder}`;
-                if (!this.loggedUnreachableRadarCheck.has(key)) {
-                  this.loggedUnreachableRadarCheck.add(key);
+                if (this.loggedUnreachableRadarCheck.ready(key, now)) {
+                  this.loggedUnreachableRadarCheck.fail(key, now);
                   this.log.debug(
                     `${panel.airlineName} ${job.code}: would check for radar contact now that it has started moving, but the sheet name "${unresolved.sheetHolder}" isn't tied to exactly one Discord account, so there is nobody to check`,
                   );

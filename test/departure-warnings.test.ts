@@ -1323,6 +1323,27 @@ describe('warning a pilot before the latest take-off', () => {
       );
     });
 
+    it('repeats the "nobody to check" debug line once a day while the name stays unresolved, rather than only ever once', async () => {
+      const lines: string[] = [];
+      withLive({
+        airframe: { statusFor: () => null, cacheWarm: () => true, hasDeparted: (jobId) => jobId === view('named').job.id },
+        logger: { debug: (m) => void lines.push(m), info() {}, warn() {}, error() {} },
+      });
+      const named = sj('named', 'EGLL-EGKK', { availableFrom: at(-2), deadline: at(7) });
+      named.legs[0]!.heldBy = 'Taylor';
+      h.jobs.sync(pid(), [named]);
+      h.clock.now = at(4.5);
+      const count = () => lines.filter((l) => l.includes('would check for radar contact') && l.includes('"Taylor"')).length;
+      await run();
+      assert.equal(count(), 1, 'logged once, the first time it is seen');
+      h.clock.advance(5 * MIN);
+      await run();
+      assert.equal(count(), 1, 'not again on the very next poll: the name is still the same one already logged');
+      h.clock.advance(DAY);
+      await run();
+      assert.equal(count(), 2, 'a day on, still unresolved, so logged again as a reminder rather than staying silent forever');
+    });
+
     it('does not log that it would check radar contact for a sheet-named pilot still sitting at the gate', async () => {
       const lines: string[] = [];
       withLive({

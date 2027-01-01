@@ -601,6 +601,18 @@ describe('AirframeMonitor: following the panels that follow flights live', () =>
       await advance(2);
       assert.deepEqual(write.calls, [{ airlineId: AIRLINE, serial: 619, contractManifestId: 701 }]);
     });
+
+    it('never overrides a manifest already on the aircraft, however it got there, whether or not it looks right', async () => {
+      // The aircraft already carries some manifest (contract 99) - a human could have placed it, or it could be left over
+      // from something else entirely. Either way, this is not this bot's to touch, let alone replace.
+      aero.aircraftExtra = { serial: 619, registration: 'N619WF', contractId: 99 };
+      write.outcome = () => ({ ok: true, serial: 619 });
+      aero.manifestsByContract.set(1, [manifest({ aircraftSerial: undefined, id: 701 })]);
+      await auto.run();
+      await auto.idle();
+      await advance(2);
+      assert.deepEqual(write.calls, [], 'already has something loaded, so left alone regardless');
+    });
   });
 
   it("does not lock a landing window that will not open before this flight is due to land", async () => {
