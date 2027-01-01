@@ -1022,7 +1022,7 @@ describe('warning a pilot before the latest take-off', () => {
       h.clock.now = at(4.5);
       await run();
       const radar = to(USER_A).find((s) => s.content.includes('📡'))!.content;
-      assert.doesNotMatch(radar, /locked to you|No aircraft is locked/, 'unknown, not confidently right or wrong, for an ID the roster does not back');
+      assert.doesNotMatch(radar, /locked to you|doesn't show you in the aircraft/, 'unknown, not confidently right or wrong, for an ID the roster does not back');
     });
 
     it('says when the locked aircraft is with a different airline, or when the manifest has a problem', async () => {

@@ -91,7 +91,8 @@ export function radarLine(status: Pick<PreflightStatus, 'radar' | 'trackingOn'> 
 export function lockedLine(locked: LockStatus): string | null {
   if (locked === 'this_airline') return '✅ An aircraft is locked to you on Aeroconomy.';
   if (locked === 'other_airline') return '⚠️ You have an aircraft locked to you on Aeroconomy, but with a different airline.';
-  if (locked === 'none') return '⚠️ No aircraft is locked to you on Aeroconomy yet.';
+  if (locked === 'none')
+    return "⚠️ FsHub doesn't show you in the aircraft for this flight yet. This could be a delay on Aeroconomy's side, or you've not placed yourself in the aircraft. Please manually confirm; if everything is set up correctly, continue with your flight as normal - Aeroconomy will eventually catch up.";
   return null;
 }
 
@@ -100,7 +101,7 @@ export function manifestLine(manifest: AirframeStatus | 'warming_up' | null): st
   if (manifest === null) return null;
   if (manifest === 'warming_up') return "ℹ️ Aeroconomy's manifest check just restarted and hasn't finished its first read yet - give it a few minutes and try again.";
   if (manifest === 'not_departed') return "ℹ️ Nothing to check yet - the manifest check starts once you begin taxiing out.";
-  if (manifest === 'detecting') return "ℹ️ FsHub hasn't confirmed you're in one of the airline's own Aeroconomy aircraft yet. Unlike radar contact and the Aeroconomy lock, this one isn't instant - it can take several minutes (occasionally longer) right after taxiing out, so it may not finish confirming until after you're airborne. Try again in a bit.";
+  if (manifest === 'detecting') return "ℹ️ FsHub hasn't confirmed you're in one of the airline's own Aeroconomy aircraft yet. Unlike radar contact, this one isn't instant - it can take several minutes (occasionally longer) right after taxiing out, so it may not finish confirming until after you're airborne. Try again in a bit.";
   if (manifest === 'assigning') return "ℹ️ Aeroconomy hasn't assigned an aircraft to this leg yet - this is usually quick right after taxiing out, so give it a moment and try again.";
   if (manifest === 'ok') return "✅ Aeroconomy's manifest for this leg is correctly assigned to your aircraft.";
   return `⚠️ ${airframeProblemText(manifest)}`;

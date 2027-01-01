@@ -93,7 +93,8 @@ describe('the lines a preflight check (or the radar-contact DM) can say', () => 
   it('lockedLine: a line for each known state, and null when unknown (nothing to say)', () => {
     assert.match(lockedLine('this_airline')!, /An aircraft is locked to you/);
     assert.match(lockedLine('other_airline')!, /different airline/);
-    assert.match(lockedLine('none')!, /No aircraft is locked/);
+    assert.match(lockedLine('none')!, /doesn't show you in the aircraft/);
+    assert.match(lockedLine('none')!, /delay on Aeroconomy's side/, 'does not read as the pilot having done something wrong');
     assert.equal(lockedLine('unknown'), null);
   });
 
