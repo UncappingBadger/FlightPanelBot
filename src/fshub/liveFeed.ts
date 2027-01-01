@@ -48,6 +48,11 @@ export interface LiveFlight {
    *  caught up on yet (`flightEtas.ts`'s `isMoving`). */
   lastSeenAt: number | null;
   lastMovedAt: number | null;
+  /** Reported groundspeed in knots, the same field `AirlineFlight` carries - threaded through here too so `isMoving` can tell a
+   *  flight truly rolling apart from one merely caught within a stamp `last_moved` got once, coincidentally, when the feed
+   *  first had a position for it at all (nothing earlier to compare against, so the gap alone briefly reads the same as
+   *  genuine movement). */
+  speedKts: number | null;
 }
 
 /** One pilot's flight as the live feed shows it right now, with the figures a viewer of their stream would ask about. */
@@ -187,6 +192,9 @@ const isoMsOrNull = z.unknown().optional().transform((v) => {
   return Number.isFinite(t) ? t : null;
 });
 
+/** A figure that is not a plain number (a string, null, nonsense) counts as missing: an odd value must never cost the whole flight. */
+const finiteOrNull = z.unknown().optional().transform((v) => (typeof v === 'number' && Number.isFinite(v) ? v : null));
+
 const PilotSchema = z
   .object({
     pilot_id: z.number().int(),
@@ -197,7 +205,7 @@ const PilotSchema = z
         .object({
           id: z.union([z.string(), z.number()]).transform(String),
           phase: z.string().nullish(),
-          position: z.preprocess(objectOrMissing, z.object({ on_ground: z.boolean().nullish() }).passthrough().optional()),
+          position: z.preprocess(objectOrMissing, z.object({ on_ground: z.boolean().nullish(), speed_tas_kts: finiteOrNull }).passthrough().optional()),
           plan: z.preprocess(objectOrMissing, z.object({ callsign: callsignOrNull, flight_no: callsignOrNull, departure: airport, arrival: airport }).passthrough().optional()),
           last_seen: isoMsOrNull,
           last_moved: isoMsOrNull,
@@ -207,9 +215,6 @@ const PilotSchema = z
     ),
   })
   .passthrough();
-
-/** A figure that is not a plain number (a string, null, nonsense) counts as missing: an odd value must never cost the whole flight. */
-const finiteOrNull = z.unknown().optional().transform((v) => (typeof v === 'number' && Number.isFinite(v) ? v : null));
 
 /** A filed block time as FsHub sends it: a 4-digit 24-hour Zulu time (`"2125"`). Anything else is not one. */
 const hhmmOrNull = z.unknown().optional().transform((v) => (typeof v === 'string' && /^([01]\d|2[0-3])[0-5]\d$/.test(v.trim()) ? v.trim() : null));
@@ -373,6 +378,7 @@ export class LiveFeed {
           flightNo: code(f.plan?.flight_no),
           lastSeenAt: f.last_seen ?? null,
           lastMovedAt: f.last_moved ?? null,
+          speedKts: f.position?.speed_tas_kts ?? null,
         }
       : null;
     const airborne = parsed.data.is_airborne ?? (flight !== null && isFlying(flight.phase, flight.onGround));

@@ -57,13 +57,13 @@ describe('the live feed client', () => {
         active_flight: { id: 'abc', phase: 'cruise', position: { on_ground: false, lat: 1, lng: 2 }, plan: { departure: 'egll', arrival: 'EGKK', route: 'DCT' } },
       });
     const p = (await feed.pilot(1001))!;
-    assert.deepEqual(p, { pilotId: 1001, airborne: true, flight: { flightId: 'abc', phase: 'cruise', onGround: false, dep: 'EGLL', arr: 'EGKK', callsign: null, flightNo: null, lastSeenAt: null, lastMovedAt: null } });
+    assert.deepEqual(p, { pilotId: 1001, airborne: true, flight: { flightId: 'abc', phase: 'cruise', onGround: false, dep: 'EGLL', arr: 'EGKK', callsign: null, flightNo: null, lastSeenAt: null, lastMovedAt: null, speedKts: null } });
     assert.equal(calls[0]!.url, `${LIVE_FEED}/pilot/1001`);
   });
 
   it('says on the ground when it is, and has no airports when no plan was filed', async () => {
     reply = () => json({ pilot_id: 7, is_airborne: false, active_flight: { id: 9, phase: 'taxiing_to_runway', position: { on_ground: true }, plan: { departure: '', arrival: null } } });
-    assert.deepEqual(await feed.pilot(7), { pilotId: 7, airborne: false, flight: { flightId: '9', phase: 'taxiing_to_runway', onGround: true, dep: null, arr: null, callsign: null, flightNo: null, lastSeenAt: null, lastMovedAt: null } });
+    assert.deepEqual(await feed.pilot(7), { pilotId: 7, airborne: false, flight: { flightId: '9', phase: 'taxiing_to_runway', onGround: true, dep: null, arr: null, callsign: null, flightNo: null, lastSeenAt: null, lastMovedAt: null, speedKts: null } });
   });
 
   it('reads a flight whose plan and airline are `false`, which is how FsHub says a flight has none (most flights)', async () => {
@@ -85,14 +85,14 @@ describe('the live feed client', () => {
           last_seen: '2026-11-17T04:30:05Z',
         },
       });
-    assert.deepEqual(await feed.pilot(5), { pilotId: 5, airborne: true, flight: { flightId: 'f5', phase: 'level_flight', onGround: false, dep: null, arr: null, callsign: null, flightNo: null, lastSeenAt: Date.parse('2026-11-17T04:30:05Z'), lastMovedAt: null } });
+    assert.deepEqual(await feed.pilot(5), { pilotId: 5, airborne: true, flight: { flightId: 'f5', phase: 'level_flight', onGround: false, dep: null, arr: null, callsign: null, flightNo: null, lastSeenAt: Date.parse('2026-11-17T04:30:05Z'), lastMovedAt: null, speedKts: 450 } });
   });
 
   it('is not thrown by any other part of a flight being false, or the flight itself being false', async () => {
     reply = () => json({ pilot_id: 5, is_airborne: false, active_flight: { id: 'f', phase: 'arrived', position: false, plan: false } });
-    assert.deepEqual(await feed.pilot(5), { pilotId: 5, airborne: false, flight: { flightId: 'f', phase: 'arrived', onGround: null, dep: null, arr: null, callsign: null, flightNo: null, lastSeenAt: null, lastMovedAt: null } });
+    assert.deepEqual(await feed.pilot(5), { pilotId: 5, airborne: false, flight: { flightId: 'f', phase: 'arrived', onGround: null, dep: null, arr: null, callsign: null, flightNo: null, lastSeenAt: null, lastMovedAt: null, speedKts: null } });
     reply = () => json({ pilot_id: 5, is_airborne: false, active_flight: { id: 'g', phase: 'arrived', plan: [] } });
-    assert.deepEqual((await feed.pilot(5))!.flight, { flightId: 'g', phase: 'arrived', onGround: null, dep: null, arr: null, callsign: null, flightNo: null, lastSeenAt: null, lastMovedAt: null }, 'an empty list is no plan either');
+    assert.deepEqual((await feed.pilot(5))!.flight, { flightId: 'g', phase: 'arrived', onGround: null, dep: null, arr: null, callsign: null, flightNo: null, lastSeenAt: null, lastMovedAt: null, speedKts: null }, 'an empty list is no plan either');
     reply = () => json({ pilot_id: 5, is_airborne: false, active_flight: false });
     assert.deepEqual(await feed.pilot(5), { pilotId: 5, airborne: false, flight: null });
     reply = () => json({ pilot_id: 5, is_airborne: false, active_flight: { phase: 'arrived' } });
@@ -302,10 +302,10 @@ class FakeFeed {
   }
   fly(id: number, flight: Partial<NonNullable<LivePilot['flight']>> = {}) {
     this.online.add(id);
-    this.pilots.set(id, { pilotId: id, airborne: true, flight: { flightId: 'f1', phase: 'cruise', onGround: false, dep: null, arr: null, callsign: null, flightNo: null, lastSeenAt: null, lastMovedAt: null, ...flight } });
+    this.pilots.set(id, { pilotId: id, airborne: true, flight: { flightId: 'f1', phase: 'cruise', onGround: false, dep: null, arr: null, callsign: null, flightNo: null, lastSeenAt: null, lastMovedAt: null, speedKts: null, ...flight } });
   }
   land(id: number) {
-    this.pilots.set(id, { pilotId: id, airborne: false, flight: { flightId: 'f1', phase: 'arrived', onGround: true, dep: null, arr: null, callsign: null, flightNo: null, lastSeenAt: null, lastMovedAt: null } });
+    this.pilots.set(id, { pilotId: id, airborne: false, flight: { flightId: 'f1', phase: 'arrived', onGround: true, dep: null, arr: null, callsign: null, flightNo: null, lastSeenAt: null, lastMovedAt: null, speedKts: null } });
   }
   disconnect(id: number) {
     this.online.delete(id);
@@ -407,7 +407,7 @@ describe('following pilots live', () => {
       assert.equal(tracker.statusOf(alice.id)!.state, 'offline');
       feed.fly(1001, { dep: 'EGLL', arr: 'EGKK', phase: 'climbing' });
       await minute();
-      assert.deepEqual(tracker.statusOf(alice.id), { state: 'airborne', phase: 'climbing', dep: 'EGLL', arr: 'EGKK', callsign: null, flightNo: null, flightId: 'f1', lastSeenAt: null, lastMovedAt: null, checkedAt: h.clock.now });
+      assert.deepEqual(tracker.statusOf(alice.id), { state: 'airborne', phase: 'climbing', dep: 'EGLL', arr: 'EGKK', callsign: null, flightNo: null, flightId: 'f1', lastSeenAt: null, lastMovedAt: null, speedKts: null, checkedAt: h.clock.now });
       feed.land(1001);
       await minute();
       assert.equal(tracker.statusOf(alice.id)!.state, 'ground');
@@ -540,7 +540,7 @@ describe('following pilots live', () => {
       await tracker.run();
       assert.deepEqual(af.calls, ['airline:TST'], 'one request for the airline: no list of who is online, and none for each pilot');
       assert.deepEqual([tracker.statusOf(alice.id)!.state, tracker.statusOf(bob.id)!.state], ['airborne', 'airborne']);
-      assert.deepEqual(tracker.statusOf(alice.id), { state: 'airborne', phase: 'cruise', dep: 'EGLL', arr: 'EGKK', callsign: 'TST1', flightNo: null, flightId: 'f1001', lastSeenAt: null, lastMovedAt: null, checkedAt: h.clock.now });
+      assert.deepEqual(tracker.statusOf(alice.id), { state: 'airborne', phase: 'cruise', dep: 'EGLL', arr: 'EGKK', callsign: 'TST1', flightNo: null, flightId: 'f1001', lastSeenAt: null, lastMovedAt: null, speedKts: null, checkedAt: h.clock.now });
     });
 
     it('says in the air for a flight whose phase FsHub has not worked out (`calculating`) while the aircraft is off the ground', async () => {
@@ -834,7 +834,7 @@ describe('the late-departure warning and the live feed', () => {
   let svc: DepartureWarnings;
   const pid = () => h.panel.id;
   const at = (hours: number) => T0 + hours * HOUR;
-  const status = (state: LiveStatus['state'], over: Partial<LiveStatus> = {}): LiveStatus => ({ state, phase: null, dep: null, arr: null, callsign: null, flightNo: null, flightId: null, lastSeenAt: null, lastMovedAt: null, checkedAt: h.clock.now, ...over });
+  const status = (state: LiveStatus['state'], over: Partial<LiveStatus> = {}): LiveStatus => ({ state, phase: null, dep: null, arr: null, callsign: null, flightNo: null, flightId: null, lastSeenAt: null, lastMovedAt: null, speedKts: null, checkedAt: h.clock.now, ...over });
   const view = (key: string) => h.jobs.open(pid()).find((v) => v.job.sourceKey === key)!;
   /** A 2 hour flight, down by 19:00Z; Alice has it and Bob is her backup. It is 16:30Z. */
   const taken = (chain = 'EGLL-EGKK') => {

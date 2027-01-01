@@ -45,7 +45,7 @@ describe('the Preflight Checklist button', () => {
     const jobId = h.jobs.open(pid)[0]!.job.id;
     h.jobs.reserve(jobId, [1], { discordId: alice.id, username: alice.username });
     h.store.setPilotId(alice.id, 1001, h.clock.now);
-    d.ctx.live = { statusOf: () => ({ state: 'airborne', phase: null, dep: null, arr: null, callsign: null, flightNo: null, flightId: null, lastSeenAt: null, lastMovedAt: null, checkedAt: h.clock.now }) };
+    d.ctx.live = { statusOf: () => ({ state: 'airborne', phase: null, dep: null, arr: null, callsign: null, flightNo: null, flightId: null, lastSeenAt: null, lastMovedAt: null, speedKts: null, checkedAt: h.clock.now }) };
     d.ctx.aero = { pilotAircraftOwner: async () => ({ airlineId: h.panel.fshubAirlineId ?? 9001, businessId: 1 }) };
     h.store.updatePanel(pid, { fshubAirlineId: 9001 });
     d.ctx.airframe = { statusFor: (id: number) => (id === jobId ? 'ok' : null), cacheWarm: () => true };

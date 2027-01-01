@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { etaCommand } from '../src/discord/commands/eta.js';
 import { openCard, renderPanelParts } from '../src/discord/ui.js';
 import { isFlying, LIVE_FEED, LiveFeed, LiveFeedError, type AirlineFlight } from '../src/fshub/liveFeed.js';
-import { callsignCode, FlightEtas, isOwnFlight, matchFlight, type FlightEta } from '../src/services/flightEtas.js';
+import { callsignCode, FlightEtas, isMoving, isOwnFlight, matchFlight, type FlightEta } from '../src/services/flightEtas.js';
 import { HOUR, T0, USER_A, USER_B, makeHarness, sj, type Harness } from './helpers.js';
 import { fakeInteraction, makeDiscordHarness, settle, type DiscordHarness } from './discord-helpers.js';
 
@@ -292,6 +292,30 @@ describe('whether a flight is flying: the phase, and what the aircraft says', ()
     assert.equal(isOwnFlight(flight({ callsign: 'MYMATE', flightNo: 'DLH408' }), 'TST'), false);
     assert.equal(isOwnFlight(flight({ callsign: 'MYMATE', flightNo: null }), 'TST'), false);
     assert.equal(isOwnFlight(flight({ callsign: 'TST123', flightNo: 'MYMATE' }), 'TST'), true, 'either one');
+  });
+});
+
+describe('whether a flight is moving right now, from lastSeenAt/lastMovedAt and groundspeed', () => {
+  it('is null when either timestamp is missing - nothing to say either way', () => {
+    assert.equal(isMoving({ lastSeenAt: null, lastMovedAt: 1000, speedKts: 0 }), null);
+    assert.equal(isMoving({ lastSeenAt: 1000, lastMovedAt: null, speedKts: 0 }), null);
+  });
+
+  it('reads a wide gap as not moving, whatever the groundspeed says', () => {
+    assert.equal(isMoving({ lastSeenAt: 20 * MIN, lastMovedAt: 0, speedKts: 40 }), false);
+  });
+
+  it('reads a tight gap as moving when there is no groundspeed to check it against - the old behavior, unchanged', () => {
+    assert.equal(isMoving({ lastSeenAt: 1000, lastMovedAt: 1000, speedKts: null }), true);
+  });
+
+  it('reads a tight gap as moving when the groundspeed backs it up', () => {
+    assert.equal(isMoving({ lastSeenAt: 1000, lastMovedAt: 1000, speedKts: 12 }), true);
+  });
+
+  it("FIXED: does not read a tight gap as moving when the groundspeed says otherwise - confirmed live (WolfAir Aviation, WLF484, 2027-01-01): lastMovedAt gets stamped the moment the feed first has a position at all, which looks exactly like just having started rolling for one whole slack window after, even at 0 kt parked at the gate", () => {
+    assert.equal(isMoving({ lastSeenAt: 1000, lastMovedAt: 1000, speedKts: 0 }), false);
+    assert.equal(isMoving({ lastSeenAt: 1000, lastMovedAt: 1000, speedKts: 1 }), false, 'below the noise floor counts as stationary too');
   });
 });
 

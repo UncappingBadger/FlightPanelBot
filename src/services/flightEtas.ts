@@ -56,6 +56,13 @@ export const namesOf = (f: AirlineFlight): string[] => [f.callsign, f.flightNo ?
  *  worth of reporting jitter, not an exact match. */
 export const MOVING_SLACK_MS = 2 * 60_000;
 
+/** A reported groundspeed below this reads as stationary even when the `lastSeenAt`/`lastMovedAt` gap alone says "moving": FsHub
+ *  can stamp `lastMovedAt` once, coincidentally, the moment it first has any position at all for a flight (nothing earlier to
+ *  compare against yet), which then reads exactly like a flight that just started rolling for one whole slack window after -
+ *  even though it is sitting dead still at the gate (confirmed live: WLF484, 0 kts, phase `awaiting_departure`, `lastMovedAt`
+ *  fixed at the instant the feed first picked up its position, well before anyone touched the throttles). */
+const MOVING_MIN_KTS = 2;
+
 /**
  * Whether this flight's own reported position is changing right now, rather than sitting still while the feed merely keeps
  * seeing it: FsHub pairs a `lastSeenAt` (whenever it last had a position report at all) with a `lastMovedAt` (whenever that
@@ -65,10 +72,13 @@ export const MOVING_SLACK_MS = 2 * 60_000;
  * independent way to catch a flight starting to move from the gate, for when FsHub's own phase does not cleanly say so (see
  * `airframeMonitor.ts`'s `lastNames`, confirmed against the same WLF406 case this was written for). Null (not false) when
  * either timestamp is missing: nothing to say either way yet, the same as every other FsHub field that can simply not be there.
+ * Corroborated against groundspeed (`MOVING_MIN_KTS`) when the feed has one, since the gap by itself cannot tell a flight
+ * truly rolling apart from one merely caught within that first-position stamp's own slack window.
  */
-export function isMoving(f: Pick<AirlineFlight, 'lastSeenAt' | 'lastMovedAt'>): boolean | null {
+export function isMoving(f: Pick<AirlineFlight, 'lastSeenAt' | 'lastMovedAt' | 'speedKts'>): boolean | null {
   if (f.lastSeenAt == null || f.lastMovedAt == null) return null;
-  return f.lastSeenAt - f.lastMovedAt <= MOVING_SLACK_MS;
+  if (f.lastSeenAt - f.lastMovedAt > MOVING_SLACK_MS) return false;
+  return f.speedKts == null || f.speedKts >= MOVING_MIN_KTS;
 }
 
 /**

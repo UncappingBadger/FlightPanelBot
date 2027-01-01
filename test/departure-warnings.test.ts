@@ -918,7 +918,7 @@ describe('warning a pilot before the latest take-off', () => {
       phases = new Map<string, string>();
       routes = new Map<string, { dep: string; arr: string }>();
       numbers = new Map<string, { callsign?: string | null; flightNo?: string | null }>();
-      moved = new Map<string, { lastSeenAt: number; lastMovedAt: number }>();
+      moved = new Map<string, { lastSeenAt: number; lastMovedAt: number; speedKts?: number | null }>();
       statusOf(discordId: string): LiveStatus | null {
         const state = this.statuses.get(discordId);
         if (state === undefined) return null;
@@ -935,6 +935,7 @@ describe('warning a pilot before the latest take-off', () => {
           flightId: null,
           lastSeenAt: moved?.lastSeenAt ?? null,
           lastMovedAt: moved?.lastMovedAt ?? null,
+          speedKts: moved?.speedKts ?? null,
           checkedAt: 0,
         };
       }
@@ -1223,6 +1224,19 @@ describe('warning a pilot before the latest take-off', () => {
       h.clock.now = at(1);
       await run();
       assert.ok(!sent.some((s) => s.content.includes('📡')), 'still gated by the deadline window: the feed seeing it is not the same as it moving');
+    });
+
+    it('FIXED: does not fire on a freshly-spawned aircraft whose lastMovedAt is stamped the moment the feed first sees it, not from any real movement - confirmed live (WolfAir Aviation, WLF484, 2027-01-01): parked, 0 kt, not even fueled yet', async () => {
+      withLive();
+      taken();
+      live.statuses.set(USER_A.discordId, 'ground');
+      live.phases.set(USER_A.discordId, 'awaiting_departure');
+      // The gap alone is within MOVING_SLACK_MS - exactly what a genuine just-started-rolling flight looks like - but the feed's
+      // own groundspeed says 0, which is what actually happened: the "move" was only the feed first getting a position at all.
+      live.moved.set(USER_A.discordId, { lastSeenAt: at(1), lastMovedAt: at(1), speedKts: 0 });
+      h.clock.now = at(1);
+      await run();
+      assert.ok(!sent.some((s) => s.content.includes('📡')), 'a zero groundspeed overrules the lastSeenAt/lastMovedAt gap: sitting still is sitting still');
     });
 
     it("does not read taxiing out on one flight as this one's own radar contact and Aeroconomy lock, for a different flight the same pilot also holds", async () => {

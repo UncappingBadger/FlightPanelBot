@@ -25,6 +25,7 @@ export interface LiveStatus {
    *  `flightEtas.ts`'s `isMoving`, which `departureWarnings.ts`'s mandatory radar-contact override uses this for. */
   lastSeenAt: number | null;
   lastMovedAt: number | null;
+  speedKts: number | null;
   checkedAt: number;
 }
 
@@ -66,6 +67,7 @@ function pilotOf(pilotId: number, flights: AirlineFlight[]): LivePilot {
       flightNo: f.flightNo ?? null,
       lastSeenAt: f.lastSeenAt ?? null,
       lastMovedAt: f.lastMovedAt ?? null,
+      speedKts: f.speedKts ?? null,
     },
   };
 }
@@ -228,6 +230,7 @@ export class LiveTracker {
         flightId: live?.flight?.flightId ?? null,
         lastSeenAt: live?.flight?.lastSeenAt ?? null,
         lastMovedAt: live?.flight?.lastMovedAt ?? null,
+        speedKts: live?.flight?.speedKts ?? null,
         checkedAt: now,
       };
       const prev = this.status.get(fshubId);
