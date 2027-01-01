@@ -94,10 +94,12 @@ export type AirframeProblem =
   | { kind: 'wrong_aircraft'; manifestSerial: number };
 
 /** `current`'s own value for a flight: a real problem, `'ok'`, `'detecting'` - a `not_detected` miss still within
- *  `DETECTION_GRACE_MS` of when it was first seen, so FsHub's own detection has not yet had a fair chance to catch up - or
+ *  `DETECTION_GRACE_MS` of when it was first seen, so FsHub's own detection has not yet had a fair chance to catch up -
  *  `'assigning'` - a `no_manifest`/`not_assigned` miss still within `MANIFEST_GRACE_MS`, so Aeroconomy's own manifest has not
- *  yet had a fair chance to catch up with a leg that only just started. */
-export type AirframeStatus = AirframeProblem | 'ok' | 'detecting' | 'assigning';
+ *  yet had a fair chance to catch up with a leg that only just started - or `'not_departed'` - a `no_manifest`/`not_assigned`
+ *  miss for a leg that has not even left the gate yet (`departed`), so the grace period has not started counting against it
+ *  at all: it is not that Aeroconomy is still catching up, there is simply nothing yet for it to have caught up on. */
+export type AirframeStatus = AirframeProblem | 'ok' | 'detecting' | 'assigning' | 'not_departed';
 
 /**
  * The pure decision: given what FsHub's live feed says about the aircraft a pilot is actually in, and the manifest (if any) Aeroconomy
@@ -239,6 +241,13 @@ export class AirframeMonitor {
    *  does regardless of what phase or flight number comes with it. Edge-triggered the same way `lastPhase` is (only the
    *  transition into moving counts), so a long, slow taxi does not bring the manifest/sheet forward again every single poll. */
   private readonly wasMoving = new Map<string, boolean>();
+  /** Whether each job and pilot (`trackingKey`) has been seen to have actually left the gate at some point in its current
+   *  episode - taxiing, already moving, or already airborne. A `no_manifest`/`not_assigned` miss never starts counting
+   *  against `MANIFEST_GRACE_MS`, nor warns anyone, while this is still false: Aeroconomy has nothing to assign to a leg
+   *  that has not begun yet, so a pilot who sits at the gate working through a long startup for longer than the grace
+   *  period would otherwise be wrongly warned before ever moving. Once true, stays true for the rest of the episode (the
+   *  same lifetime as `lastPhase`/`lastNames`/`wasMoving`, pruned together in `pruneTracking`). */
+  private readonly departed = new Map<string, boolean>();
   /** Which pilots (FsHub pilot IDs) have already had a panel's schedule brought forward for them taxiing out, by panel id - kept
    *  per pilot rather than per flight, since a flight that fails and is reflown by someone else is a different pilot taxiing the
    *  same leg, and still needs its own early read even though that leg already had one for whoever flew it first. */
@@ -274,7 +283,7 @@ export class AirframeMonitor {
    *  `not_assigned` miss still within its own grace period). */
   forJob(jobId: number): AirframeProblem | null {
     const status = this.current.get(jobId);
-    return status && status !== 'ok' && status !== 'detecting' && status !== 'assigning' ? status : null;
+    return status && status !== 'ok' && status !== 'detecting' && status !== 'assigning' && status !== 'not_departed' ? status : null;
   }
 
   /**
@@ -364,7 +373,7 @@ export class AirframeMonitor {
   private pruneTracking(panels: readonly Panel[]): void {
     const open = new Set<number>();
     for (const panel of panels) for (const v of this.d.store.listOpenJobViews(panel.id)) open.add(v.job.id);
-    for (const map of [this.lastPhase, this.lastNames, this.wasMoving, this.notDetectedSince, this.manifestGraceSince]) {
+    for (const map of [this.lastPhase, this.lastNames, this.wasMoving, this.departed, this.notDetectedSince, this.manifestGraceSince]) {
       for (const key of [...map.keys()]) if (!open.has(Number(key.split(':')[0]))) map.delete(key);
     }
     for (const kind of ['detect', 'manifest'] as const) {
@@ -465,6 +474,10 @@ export class AirframeMonitor {
     this.lastPhase.set(trackKey, flight.phase ?? null);
     if (namesKey !== '') this.lastNames.set(trackKey, namesKey);
     this.wasMoving.set(trackKey, movingNow);
+    // Whether this (job, pilot) has left the gate at all yet, by any of the same signals `newLeg` already trusts, plus
+    // simply already being airborne - see `departed`'s own doc comment.
+    const departedNow = this.departed.get(trackKey) === true || movingNow || flight.phase === TAXI_OUT_PHASE || isFlying(flight.phase, flight.onGround);
+    this.departed.set(trackKey, departedNow);
 
     // Nothing said at all until this airline's manifest cache has completed at least one full read: an empty cache would otherwise
     // read as "no manifest anywhere", which is only true before the first read, never a real finding.
@@ -512,6 +525,15 @@ export class AirframeMonitor {
     } else if (problem.kind === 'no_manifest' || problem.kind === 'not_assigned') {
       this.notDetectedSince.delete(trackKey);
       this.clearGraceSince('detect', trackKey);
+      if (!departedNow) {
+        // Still at the gate: Aeroconomy has nothing to assign to a leg that has not begun yet, so this is not a problem in
+        // the making and the grace clock does not even start - see `departed`'s own doc comment.
+        this.manifestGraceSince.delete(trackKey);
+        this.clearGraceSince('manifest', trackKey);
+        next.set(jobId, 'not_departed');
+        this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: ${problem.kind}, but not departed yet - nothing to check`);
+        return;
+      }
       const firstSeenAt = this.manifestGraceSince.get(trackKey) ?? this.loadGraceSince('manifest', trackKey) ?? now;
       this.manifestGraceSince.set(trackKey, firstSeenAt);
       this.setGraceSince('manifest', trackKey, firstSeenAt);

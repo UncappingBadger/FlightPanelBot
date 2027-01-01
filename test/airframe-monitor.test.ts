@@ -390,6 +390,37 @@ describe('AirframeMonitor: following the panels that follow flights live', () =>
     assert.equal(mon.statusFor(idOf('a')), 'ok', "not 'no manifest': this flight will still be in the air when the window opens");
   });
 
+  it("reads 'not_departed', not 'assigning', for a not_assigned miss on a flight still sitting at the gate - and never counts it against the grace period no matter how long it sits there", async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest({ aircraftSerial: undefined })]);
+    feed.flights = [flight({ phase: 'awaiting_departure', onGround: true })]; // cold and dark at the gate, not yet moving
+    await mon.run();
+    await mon.idle();
+    await minute(2);
+    assert.equal(mon.statusFor(idOf('a')), 'not_departed');
+    assert.equal(mon.forJob(idOf('a')), null, 'not a problem in the making');
+    await minute(MANIFEST_GRACE_MS / MIN); // a long startup, well past what the grace period would otherwise allow
+    await minute(MANIFEST_GRACE_MS / MIN);
+    assert.equal(mon.statusFor(idOf('a')), 'not_departed', 'still nothing to check: it has not left the gate yet');
+    assert.equal(mon.forJob(idOf('a')), null, 'never escalated while parked, however long it sits there');
+  });
+
+  it("starts the not_assigned grace period from departure, not from whenever the flight was first seen sitting at the gate", async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest({ aircraftSerial: undefined })]);
+    feed.flights = [flight({ phase: 'awaiting_departure', onGround: true })];
+    await mon.run();
+    await mon.idle();
+    await minute(MANIFEST_GRACE_MS / MIN); // sits at the gate for longer than the grace period itself
+    assert.equal(mon.statusFor(idOf('a')), 'not_departed');
+    feed.flights = [flight({ phase: 'taxiing_to_runway', onGround: true })]; // now it actually starts moving
+    await minute(2);
+    assert.equal(mon.statusFor(idOf('a')), 'assigning', 'the grace period starts fresh from departure');
+    assert.equal(mon.forJob(idOf('a')), null, 'still within its own grace period, counted from departure');
+    await minute(MANIFEST_GRACE_MS / MIN);
+    assert.deepEqual(mon.forJob(idOf('a')), { kind: 'not_assigned' }, 'escalates once MANIFEST_GRACE_MS has passed since it actually departed');
+  });
+
   it("does not lock a landing window that will not open before this flight is due to land", async () => {
     aero.contracts = [{ id: 1, status: 'active', total: 1 }];
     aero.manifestsByContract.set(1, [manifest({ start: NOW + 150 * MIN, end: NOW + 160 * MIN })]);
@@ -855,6 +886,22 @@ describe('AirframeMonitor: telling the pilot', () => {
     assert.equal(sent.length, 1);
     assert.equal(sent[0]!.to, USER_A.discordId);
     assert.match(sent[0]!.content, /no manifest for this leg right now/);
+  });
+
+  it('never DMs about a missing manifest while the flight is still sitting at the gate, however long that takes', async () => {
+    aero.contracts = [];
+    feed.flights = [flight({ phase: 'awaiting_departure', onGround: true })];
+    await mon.run();
+    await mon.idle();
+    await minute(2);
+    await minute(MANIFEST_GRACE_MS / MIN);
+    await minute(MANIFEST_GRACE_MS / MIN);
+    assert.equal(sent.length, 0, 'nothing to warn about yet: it has not left the gate');
+    feed.flights = [flight({ phase: 'taxiing_to_runway', onGround: true })]; // now it actually departs
+    await minute(2);
+    assert.equal(sent.length, 0, 'within its own grace period, counted from just now');
+    await minute(MANIFEST_GRACE_MS / MIN);
+    assert.equal(sent.length, 1, 'escalates once MANIFEST_GRACE_MS has passed since departure');
   });
 
   it('DMs a pilot named in the sheet who never reserved the flight, once the name is unambiguously theirs', async () => {

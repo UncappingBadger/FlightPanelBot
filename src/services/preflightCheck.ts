@@ -31,10 +31,11 @@ export interface PreflightStatus {
   locked: LockStatus;
   /** `'warming_up'` right after a restart, before this airline's manifest cache has completed its first read (which takes a
    *  few minutes - see airframeMonitor.ts); `'detecting'` for a fresh miss on FsHub's own aircraft detection that is still
-   *  within its own catch-up grace period (airframeMonitor.ts's `DETECTION_GRACE_MS`); `'assigning'` for a fresh miss on
-   *  Aeroconomy's own manifest assignment that is still within its own, shorter grace period (airframeMonitor.ts's
-   *  `MANIFEST_GRACE_MS`); null when nothing is known for some other reason (not followed, or the owner has switched the
-   *  manifest check off, say). */
+   *  within its own catch-up grace period (airframeMonitor.ts's `DETECTION_GRACE_MS`); `'not_departed'` for a manifest miss
+   *  on a leg that has not left the gate yet, so there is nothing for Aeroconomy to have assigned regardless; `'assigning'`
+   *  for a fresh miss on Aeroconomy's own manifest assignment, once departed, that is still within its own, shorter grace
+   *  period (airframeMonitor.ts's `MANIFEST_GRACE_MS`); null when nothing is known for some other reason (not followed, or
+   *  the owner has switched the manifest check off, say). */
   manifest: AirframeStatus | 'warming_up' | null;
 }
 
@@ -98,6 +99,7 @@ export function lockedLine(locked: LockStatus): string | null {
 export function manifestLine(manifest: AirframeStatus | 'warming_up' | null): string | null {
   if (manifest === null) return null;
   if (manifest === 'warming_up') return "ℹ️ Aeroconomy's manifest check just restarted and hasn't finished its first read yet - give it a few minutes and try again.";
+  if (manifest === 'not_departed') return "ℹ️ Nothing to check yet - the manifest check starts once you begin taxiing out.";
   if (manifest === 'detecting') return "ℹ️ FsHub hasn't confirmed you're in one of the airline's own Aeroconomy aircraft yet. Unlike radar contact and the Aeroconomy lock, this one isn't instant - it can take several minutes (occasionally longer) right after taxiing out, so it may not finish confirming until after you're airborne. Try again in a bit.";
   if (manifest === 'assigning') return "ℹ️ Aeroconomy hasn't assigned an aircraft to this leg yet - this is usually quick right after taxiing out, so give it a moment and try again.";
   if (manifest === 'ok') return "✅ Aeroconomy's manifest for this leg is correctly assigned to your aircraft.";
