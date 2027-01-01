@@ -463,7 +463,11 @@ export class EconomyService {
     };
     try {
       for (const airline of new Set(panels.flatMap((p) => (p.fshubAirlineId === null ? [] : [p.fshubAirlineId])))) {
-        const contracts: AeroContract[] = await client.airlineContracts(airline, ['active', 'awarded', 'completed']);
+        // Just the live statuses (client.ts's own default): Aeroconomy has no per-airline filter, so 'completed' would mean
+        // paging through the platform's entire, ever-growing completed list looking for this one airline's own - slow, and
+        // capped (MAX_PAGES) in a way that could silently miss them once the platform outgrows it. A flight already paid and
+        // flown shows up here regardless, since a manifest's own status (not its contract's) is what carries that.
+        const contracts: AeroContract[] = await client.airlineContracts(airline);
         await read(
           contracts
             .sort((a, b) => b.id - a.id)
