@@ -711,10 +711,7 @@ export class AirlineProfits {
     if (panel.fshubAirlineId === null) throw new ProfitError("This panel isn't linked to its airline's FsHub roster (`/setup fshub`), so I don't know which airline's aircraft to look at.");
     const airlineId = panel.fshubAirlineId;
     const businessId = await this.businessOf(panel, airlineId, business);
-    const owned = await this.d.account.ownedAircraft(businessId);
-    const { aircraft: leasedAll, problem } = await this.leasedFleet(businessId);
-    const ownedSerials = new Set(owned.map((a) => a.serial));
-    const leased = leasedAll.filter((a, i) => !ownedSerials.has(a.serial) && leasedAll.findIndex((b) => b.serial === a.serial) === i);
+    const { owned, leased, problem } = await this.fleet(businessId);
     // A business number an admin typed has to be the airline's own before it is trusted (and remembered, as `/setup profit` does).
     if (business !== undefined) {
       await this.checkOwner(owned, leased, airlineId);
@@ -743,10 +740,8 @@ export class AirlineProfits {
   async companyAircraft(panel: Panel): Promise<AeroAircraft[]> {
     if (panel.fshubAirlineId === null) throw new ProfitError("This panel isn't linked to its airline's FsHub roster, so I don't know which airline's aircraft to look at.");
     const businessId = await this.businessOf(panel, panel.fshubAirlineId, undefined);
-    const owned = await this.d.account.ownedAircraft(businessId);
-    const { aircraft: leased } = await this.leasedFleet(businessId);
-    const seen = new Set<number>();
-    return [...owned, ...leased].filter((a) => (seen.has(a.serial) ? false : (seen.add(a.serial), true)));
+    const { owned, leased } = await this.fleet(businessId);
+    return [...owned, ...leased];
   }
 
   /**
@@ -758,10 +753,8 @@ export class AirlineProfits {
     if (panel.fshubAirlineId === null) throw new ProfitError("This panel isn't linked to its airline's FsHub roster, so I don't know which airline's aircraft to look at.");
     const airlineId = panel.fshubAirlineId;
     const businessId = await this.businessOf(panel, airlineId, undefined);
-    const owned = await this.d.account.ownedAircraft(businessId);
-    const { aircraft: leased, problem } = await this.leasedFleet(businessId);
-    const seen = new Set<number>();
-    const aircraft = [...owned, ...leased].filter((a) => (seen.has(a.serial) ? false : (seen.add(a.serial), true))).filter((a) => a.lessee?.airlineId == null || a.lessee.airlineId === airlineId);
+    const { owned, leased, problem } = await this.fleet(businessId);
+    const aircraft = [...owned, ...leased].filter((a) => a.lessee?.airlineId == null || a.lessee.airlineId === airlineId);
     return { aircraft, complete: problem === null };
   }
 
@@ -777,13 +770,9 @@ export class AirlineProfits {
   async companyFlightAircraft(panel: Panel): Promise<Map<number, { serial: number; type: string | null; registration: string | null }>> {
     if (panel.fshubAirlineId === null) throw new ProfitError("This panel isn't linked to its airline's FsHub roster, so I don't know which airline's aircraft to look at.");
     const businessId = await this.businessOf(panel, panel.fshubAirlineId, undefined);
-    const owned = await this.d.account.ownedAircraft(businessId);
-    const { aircraft: leased } = await this.leasedFleet(businessId);
+    const { owned, leased } = await this.fleet(businessId);
     const out = new Map<number, { serial: number; type: string | null; registration: string | null }>();
-    const seen = new Set<number>();
     for (const a of [...owned, ...leased]) {
-      if (seen.has(a.serial)) continue;
-      seen.add(a.serial);
       try {
         for (const f of await this.d.account.logbook(a.serial)) if (f.flightId !== null) out.set(f.flightId, { serial: a.serial, type: a.type, registration: a.registration });
       } catch (e) {
@@ -823,12 +812,9 @@ export class AirlineProfits {
     const airlineId = panel.fshubAirlineId;
 
     const businessId = await this.businessOf(panel, airlineId, business);
-    const owned = await this.d.account.ownedAircraft(businessId);
     // The aircraft the airline leases fly its flights too, and their logbooks have the profits. A list that cannot be read is no reason to stop: the
     // owned ones are still read, and the report says the leased ones are not in it.
-    const { aircraft: leasedAll, problem: leasedProblem } = await this.leasedFleet(businessId);
-    const ownedSerials = new Set(owned.map((a) => a.serial));
-    const leased = leasedAll.filter((a, i) => !ownedSerials.has(a.serial) && leasedAll.findIndex((b) => b.serial === a.serial) === i);
+    const { owned, leased, problem: leasedProblem } = await this.fleet(businessId);
     if (owned.length === 0 && leased.length === 0) throw new ProfitError("Aeroconomy lists no aircraft for that airline, so there are no logbooks to read.");
     if (business !== undefined) {
       await this.checkOwner(owned, leased, airlineId);
@@ -875,14 +861,7 @@ export class AirlineProfits {
     if (policy && !this.d.fshub) throw new ProfitError("Safety pay is on for this airline, and it needs FsHub's landing rate for each flight, but the bot has no FsHub token, so the pay cannot be worked out.");
     const first = compareProfits(sheet.flights, flights, code, new Map(), wrotePay, { policy, landing: new Map(), aircraft: new Map(), deductions: panel.safetyDeductions, usualShare: panel.payShare, usualMinimum: panel.payMinimum, divertLandings: panel.safetyDivertLandings });
     const facts = await this.fshubFacts(airlineId, first.needFacts);
-    const distances = new Map<number, number>();
-    const landing = new Map<number, number | null>();
-    const flownTypes = new Map<number, string | null>();
-    for (const [id, f] of facts) {
-      if (f.distanceNm !== null) distances.set(id, f.distanceNm);
-      landing.set(id, f.landingRate);
-      flownTypes.set(id, f.aircraftIcao ?? null);
-    }
+    const { distances, landing, flownTypes } = this.factMaps(facts);
     const { needFacts: _needed, ...result } = compareProfits(sheet.flights, flights, code, distances, wrotePay, { policy, landing, aircraft: flownTypes, deductions: panel.safetyDeductions, unsure: this.d.store.unsureLandings(panel.id), usualShare: panel.payShare, usualMinimum: panel.payMinimum, divertLandings: panel.safetyDivertLandings });
     this.log.info(`Compared ${result.matched} flights of ${panel.airlineName} with Aeroconomy's logbooks: ${result.agree} agree, ${result.fills.length} blank, ${result.different.length} differ`);
     const held = result.held ?? [];
@@ -911,14 +890,7 @@ export class AirlineProfits {
     if (!sheet.hasDeduction) throw new ProfitError("The sheet has no Safety Deductions column. Add one (headed **Safety Deductions**) and run this again; I never add columns.");
     const first = compareDeductions(sheet.flights, flights, code, new Map(), new Map(), policy, new Map(), panel.payShare, panel.payMinimum, panel.safetyDivertLandings);
     const facts = await this.fshubFacts(airlineId, first.needFacts, MAX_DEDUCTION_LOOKUPS);
-    const distances = new Map<number, number>();
-    const landing = new Map<number, number | null>();
-    const flownTypes = new Map<number, string | null>();
-    for (const [id, f] of facts) {
-      if (f.distanceNm !== null) distances.set(id, f.distanceNm);
-      landing.set(id, f.landingRate);
-      flownTypes.set(id, f.aircraftIcao ?? null);
-    }
+    const { distances, landing, flownTypes } = this.factMaps(facts);
     const { needFacts: _needed, ...result } = compareDeductions(sheet.flights, flights, code, distances, landing, policy, flownTypes, panel.payShare, panel.payMinimum, panel.safetyDivertLandings);
     this.log.info(`Looked for missing safety deductions of ${panel.airlineName}: ${result.fills.length} to write, ${result.waiting} waiting for FsHub, ${result.differs} with a pay that is not what the cut gives`);
     return { business: businessId, aircraft, leased, leasedHidden, leasedProblem, readAt: this.now(), ...result };
@@ -931,6 +903,19 @@ export class AirlineProfits {
   private async fshubFacts(airlineId: number, flightIds: number[], max = MAX_DISTANCE_LOOKUPS): Promise<Map<number, FlightFacts>> {
     const fshub = this.d.fshub;
     return fshub ? fshubFlightFacts(fshub, airlineId, flightIds, max, this.log) : new Map<number, FlightFacts>();
+  }
+
+  /** FsHub's facts for some flights, split into the three maps `compareProfits`/`compareDeductions` each take. */
+  private factMaps(facts: Map<number, FlightFacts>): { distances: Map<number, number>; landing: Map<number, number | null>; flownTypes: Map<number, string | null> } {
+    const distances = new Map<number, number>();
+    const landing = new Map<number, number | null>();
+    const flownTypes = new Map<number, string | null>();
+    for (const [id, f] of facts) {
+      if (f.distanceNm !== null) distances.set(id, f.distanceNm);
+      landing.set(id, f.landingRate);
+      flownTypes.set(id, f.aircraftIcao ?? null);
+    }
+    return { distances, landing, flownTypes };
   }
 
   /**
@@ -1003,6 +988,17 @@ export class AirlineProfits {
       this.log.debug(`Could not list the leased aircraft of business ${businessId}: ${e.message}`);
       return { aircraft: [], problem: e.message };
     }
+  }
+
+  /** The business's aircraft, owned and leased, each once: a leased aircraft already counted as owned (the business leases it to
+   *  itself) is dropped, and so is a repeat within the leased list itself, so owned and leased between them hold no aircraft twice.
+   *  `problem` is `leasedFleet`'s own: a leased list that could not be read is no reason to stop, the owned ones are still given. */
+  private async fleet(businessId: number): Promise<{ owned: AeroAircraft[]; leased: AeroAircraft[]; problem: string | null }> {
+    const owned = await this.d.account.ownedAircraft(businessId);
+    const { aircraft: leasedAll, problem } = await this.leasedFleet(businessId);
+    const ownedSerials = new Set(owned.map((a) => a.serial));
+    const leased = leasedAll.filter((a, i) => !ownedSerials.has(a.serial) && leasedAll.findIndex((b) => b.serial === a.serial) === i);
+    return { owned, leased, problem };
   }
 
   /**

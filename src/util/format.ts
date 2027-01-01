@@ -1,5 +1,14 @@
 export type TimestampStyle = 't' | 'T' | 'd' | 'D' | 'f' | 'F' | 'R';
 
+const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+
+/** A flight number with its day on the end, in the aviation way: `SKY123` on 12 November (UTC) is `SKY123-12NOV`, for when the same
+ *  number is flown on several days and needs telling apart. */
+export function daySuffixedNumber(number: string, atMs: number): string {
+  const day = new Date(atMs);
+  return `${number}-${String(day.getUTCDate()).padStart(2, '0')}${MONTHS[day.getUTCMonth()]}`;
+}
+
 /** Discord renders these in each viewer's own locale and timezone. */
 export function ts(ms: number, style: TimestampStyle = 'f'): string {
   return `<t:${Math.floor(ms / 1000)}:${style}>`;

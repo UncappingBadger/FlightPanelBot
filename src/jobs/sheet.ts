@@ -1,6 +1,7 @@
 import type { Panel } from '../db/store.js';
 import { canon, ImportError, parseCsv, parseJobsFile, parseLegChain, str } from './import.js';
 import { MAX_JOBS, normalizeFlightNumber, type FetchedJobs, type JobSource, type SourceAirline, type SourceJob, type UnreadableRow } from './types.js';
+import { daySuffixedNumber } from '../util/format.js';
 
 /**
  * A job source that reads the schedule an airline already keeps in a Google Sheet.
@@ -275,8 +276,6 @@ export function parseDistanceNm(text: string | null | undefined): number | null 
 /** Column titles that hold where a flight stands in a day's run of flights that depend on one another (1, 2, 3, ...). */
 export const SEQUENCE_COLUMNS = ['dailyflightsequence', 'flightsequence', 'dailysequence', 'sequence'];
 
-const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-
 /** Spreadsheet column letters for a zero-based index: 0 is A, 25 is Z, 26 is AA. */
 export function colLetter(index: number): string {
   let n = index;
@@ -426,10 +425,7 @@ function parseScheduleRows(rows: string[][], header: { index: number; names: str
   for (const j of jobs) if (j.flightNumber) withNumber.set(j.flightNumber, [...(withNumber.get(j.flightNumber) ?? []), j]);
   for (const [number, group] of withNumber) {
     if (group.length < 2) continue;
-    for (const j of group) {
-      const day = new Date(j.availableFrom ?? 0);
-      j.flightNumber = `${number}-${String(day.getUTCDate()).padStart(2, '0')}${MONTHS[day.getUTCMonth()]}`;
-    }
+    for (const j of group) j.flightNumber = daySuffixedNumber(number, j.availableFrom ?? 0);
   }
   // Still the same on several rows (the same number twice on one day, or a dated number that another row already is)?
   // Then it can't name one flight: none of those flights uses it, they keep their automatic IDs, and the admin is told.

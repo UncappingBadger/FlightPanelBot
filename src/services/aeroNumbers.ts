@@ -4,6 +4,7 @@ import { normalizeFlightNumber } from '../jobs/types.js';
 import { HourlySlot } from './hourlySlot.js';
 import { silentLogger, type Logger } from '../util/log.js';
 import { appNow, since } from '../util/clock.js';
+import { daySuffixedNumber } from '../util/format.js';
 
 /**
  * The airline's own flight numbers from Aeroconomy, for flights whose sheet row has none.
@@ -20,7 +21,6 @@ const RETRY_MS = 30 * 60_000;
 /** A sheet row's landing window is the flight's, give or take this (a sheet says 23:59:00, Aeroconomy 23:59:59). */
 const WINDOW_TOLERANCE_MS = 2 * 60_000;
 const WEEK_MS = 7 * 86_400_000;
-const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 
 const cacheKey = (airlineId: number) => `aeronum.${airlineId}`;
 
@@ -59,8 +59,7 @@ export function flightCodes(flights: AeroFlight[]): Map<AeroFlight, string> {
   for (const f of usable) times.set(f.number, (times.get(f.number) ?? 0) + 1);
   const code = (f: AeroFlight): string => {
     if ((times.get(f.number) ?? 0) <= 1) return f.number;
-    const day = new Date(f.start);
-    return `${f.number}-${String(day.getUTCDate()).padStart(2, '0')}${MONTHS[day.getUTCMonth()]}`;
+    return daySuffixedNumber(f.number, f.start);
   };
   const withCode = usable.map((f) => ({ f, code: code(f) }));
   const uses = new Map<string, number>();
