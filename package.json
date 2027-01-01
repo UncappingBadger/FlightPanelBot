@@ -1,6 +1,6 @@
 {
   "name": "aeroconomy-bot",
-  "version": "1.0.2.6",
+  "version": "1.0.2.7",
   "description": "Discord bot for Aeroconomy virtual airlines: flight panels, reserving flights, fuel prices and the AeroDAQ in-game market.",
   "author": "UncappingBadger",
   "license": "MIT",

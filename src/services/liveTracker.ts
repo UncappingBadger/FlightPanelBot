@@ -21,6 +21,10 @@ export interface LiveStatus {
   callsign: string | null;
   flightNo: string | null;
   flightId: string | null;
+  /** When the feed last had a position for this flight, and when that position last actually moved, in epoch ms - see
+   *  `flightEtas.ts`'s `isMoving`, which `departureWarnings.ts`'s mandatory radar-contact override uses this for. */
+  lastSeenAt: number | null;
+  lastMovedAt: number | null;
   checkedAt: number;
 }
 
@@ -49,7 +53,21 @@ function pilotOf(pilotId: number, flights: AirlineFlight[]): LivePilot {
     (flying.length > 1
       ? (freshestOf(flying.map((flight) => ({ flight })))?.flight ?? [...flying].sort((a, b) => (a.flightId < b.flightId ? 1 : a.flightId > b.flightId ? -1 : 0))[0])
       : flying[0]) ?? (flights[0] as AirlineFlight);
-  return { pilotId, airborne: isFlying(f.phase, f.onGround), flight: { flightId: f.flightId, phase: f.phase, onGround: f.onGround, dep: f.dep, arr: f.arr, callsign: f.callsign, flightNo: f.flightNo ?? null } };
+  return {
+    pilotId,
+    airborne: isFlying(f.phase, f.onGround),
+    flight: {
+      flightId: f.flightId,
+      phase: f.phase,
+      onGround: f.onGround,
+      dep: f.dep,
+      arr: f.arr,
+      callsign: f.callsign,
+      flightNo: f.flightNo ?? null,
+      lastSeenAt: f.lastSeenAt ?? null,
+      lastMovedAt: f.lastMovedAt ?? null,
+    },
+  };
 }
 
 interface Pending {
@@ -208,6 +226,8 @@ export class LiveTracker {
         callsign: live?.flight?.callsign ?? null,
         flightNo: live?.flight?.flightNo ?? null,
         flightId: live?.flight?.flightId ?? null,
+        lastSeenAt: live?.flight?.lastSeenAt ?? null,
+        lastMovedAt: live?.flight?.lastMovedAt ?? null,
         checkedAt: now,
       };
       const prev = this.status.get(fshubId);

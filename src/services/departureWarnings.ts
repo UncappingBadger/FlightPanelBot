@@ -5,6 +5,7 @@ import { durationText, mention, plainText, routeText, truncate, ts } from '../ut
 import { silentLogger, type Logger } from '../util/log.js';
 import { TAXI_OUT_PHASE, type AirframeMonitor } from './airframeMonitor.js';
 import { trustedFshubId } from './autoComplete.js';
+import { isMoving } from './flightEtas.js';
 import { confirmationsFor } from './flightMatch.js';
 import type { FlightTime, FlightTimes } from './flightTime.js';
 import type { JobService } from './jobs.js';
@@ -268,7 +269,11 @@ export class DepartureWarnings {
             // if they were this one's.
             const raw = this.live!.statusOf(target.discordId);
             const status = raw && flyingThis(raw, plan, openJobs, target.discordId, now) ? raw : null;
-            const taxiingOut = status?.phase === TAXI_OUT_PHASE;
+            // Either FsHub's phase becoming TAXI_OUT_PHASE, or the aircraft's own position genuinely changing while still on the
+            // ground, counts as taxiing out - the same two-signal reasoning airframeMonitor.ts's `newLeg` trigger uses, for the
+            // same reason: FsHub's phase can sit stuck on a prior leg's own ground phase right through a departure it should have
+            // caught (see `isMoving`'s own doc comment).
+            const taxiingOut = status?.phase === TAXI_OUT_PHASE || (status !== null && status.state !== 'airborne' && isMoving(status) === true);
             if (!taxiingOut && (now >= plan.latest || now < plan.latest - lead)) continue;
 
             const confirmed = status !== null && status.state !== 'offline';

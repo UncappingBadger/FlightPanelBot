@@ -605,6 +605,56 @@ describe('AirframeMonitor: following the panels that follow flights live', () =>
     assert.equal(mon.forJob(idOf('a')), null, 'sees the corrected assignment without waiting for the next 15-minute cycle');
   });
 
+  it("FIXED: also brings a flight's own contract forward when its position starts moving, even though FsHub's phase never becomes taxiing_to_runway and the flight number never changes either", async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest({ aircraftSerial: 1 })]); // stale
+    // Parked at the gate: the feed keeps seeing it (lastSeenAt ticks forward), but the position itself has not moved in a while.
+    feed.flights = [flight({ phase: 'awaiting_departure', onGround: true, etaMinutes: null, lastSeenAt: NOW, lastMovedAt: NOW - 10 * MIN })];
+    await mon.run();
+    await mon.idle();
+    aero.manifestCalls = [];
+    aero.manifestsByContract.set(1, [manifest({ aircraftSerial: 619 })]); // corrected moments before it starts rolling
+    // Now genuinely moving - lastSeenAt and lastMovedAt are close together - but the phase itself never becomes
+    // taxiing_to_runway, and it is still the same flight number throughout: neither of the other two signals would catch this.
+    h.clock.advance(MIN);
+    feed.flights = [flight({ phase: 'awaiting_departure', onGround: true, etaMinutes: null, lastSeenAt: h.clock.now, lastMovedAt: h.clock.now })];
+    await mon.run();
+    await mon.idle();
+    assert.deepEqual(aero.manifestCalls, [1], 'the contract was brought forward the moment the position itself started moving');
+    assert.equal(mon.forJob(idOf('a')), null, 'sees the corrected assignment without waiting for the next 15-minute cycle');
+  });
+
+  it('does not keep bringing a flight forward every poll through a long, slow taxi: only the transition into moving', async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest({ aircraftSerial: 619 })]);
+    feed.flights = [flight({ phase: 'awaiting_departure', onGround: true, etaMinutes: null, lastSeenAt: NOW, lastMovedAt: NOW - 10 * MIN })];
+    await mon.run();
+    await mon.idle();
+    aero.manifestCalls = [];
+    for (let i = 1; i <= 3; i++) {
+      h.clock.advance(MIN);
+      // Still moving on every one of these polls - lastSeenAt and lastMovedAt stay close together throughout.
+      feed.flights = [flight({ phase: 'awaiting_departure', onGround: true, etaMinutes: null, lastSeenAt: h.clock.now, lastMovedAt: h.clock.now })];
+      await mon.run();
+      await mon.idle();
+    }
+    assert.deepEqual(aero.manifestCalls, [1], 'only the one transition into moving brought the contract forward, not every poll of an ongoing taxi');
+  });
+
+  it('does not bring a flight forward for movement while it is airborne: the feed updating a climbing flight\'s position is not a new leg starting', async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest({ aircraftSerial: 619 })]);
+    feed.flights = [flight({ phase: 'climbing', onGround: false, lastSeenAt: NOW, lastMovedAt: NOW })];
+    await mon.run();
+    await mon.idle();
+    aero.manifestCalls = [];
+    h.clock.advance(MIN);
+    feed.flights = [flight({ phase: 'cruise', onGround: false, lastSeenAt: h.clock.now, lastMovedAt: h.clock.now })];
+    await mon.run();
+    await mon.idle();
+    assert.deepEqual(aero.manifestCalls, [], "an airborne flight's own position constantly moving is not a new leg beginning");
+  });
+
   it('does not bring a flight forward twice for the same taxi-out: only the transition into it', async () => {
     aero.contracts = [{ id: 1, status: 'active', total: 1 }];
     aero.manifestsByContract.set(1, [manifest()]);

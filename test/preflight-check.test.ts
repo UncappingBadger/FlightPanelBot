@@ -16,7 +16,7 @@ describe('preflightStatus', () => {
   });
 
   it('reads radar straight from the live tracker, but only when live tracking is on', async () => {
-    const status: LiveStatus = { state: 'airborne', phase: null, dep: null, arr: null, callsign: null, flightNo: null, flightId: null, checkedAt: 0 };
+    const status: LiveStatus = { state: 'airborne', phase: null, dep: null, arr: null, callsign: null, flightNo: null, flightId: null, lastSeenAt: null, lastMovedAt: null, checkedAt: 0 };
     const live = { statusOf: () => status };
     assert.deepEqual((await preflightStatus({ ...noDeps, live }, PANEL, 1, 'd1', 55)).radar, status);
     assert.equal((await preflightStatus({ ...noDeps, live }, { ...PANEL, liveTracking: false }, 1, 'd1', 55)).radar, null);
@@ -58,7 +58,7 @@ describe('preflightStatus', () => {
   });
 
   it('skips each check, and reads as off, once the server owner has switched it off - radar, lock and manifest independently', async () => {
-    const status: LiveStatus = { state: 'airborne', phase: null, dep: null, arr: null, callsign: null, flightNo: null, flightId: null, checkedAt: 0 };
+    const status: LiveStatus = { state: 'airborne', phase: null, dep: null, arr: null, callsign: null, flightNo: null, flightId: null, lastSeenAt: null, lastMovedAt: null, checkedAt: 0 };
     const live = { statusOf: () => status };
     const aero = { pilotAircraftOwner: async () => ({ airlineId: 9001, businessId: 1 }) };
     const airframe = { statusFor: () => 'ok' as const, cacheWarm: () => true };
@@ -85,8 +85,8 @@ describe('the lines a preflight check (or the radar-contact DM) can say', () => 
   it('radarLine: off, not checked yet, missing, confirmed, or nothing when the owner switched the check off', () => {
     assert.match(radarLine({ radar: null, trackingOn: false })!, /isn't checked/);
     assert.match(radarLine({ radar: null, trackingOn: true })!, /hasn't been checked yet/);
-    assert.match(radarLine({ radar: { state: 'offline', phase: null, dep: null, arr: null, callsign: null, flightNo: null, flightId: null, checkedAt: 0 }, trackingOn: true })!, /does not have radar contact/);
-    assert.match(radarLine({ radar: { state: 'ground', phase: null, dep: null, arr: null, callsign: null, flightNo: null, flightId: null, checkedAt: 0 }, trackingOn: true })!, /has radar contact/);
+    assert.match(radarLine({ radar: { state: 'offline', phase: null, dep: null, arr: null, callsign: null, flightNo: null, flightId: null, lastSeenAt: null, lastMovedAt: null, checkedAt: 0 }, trackingOn: true })!, /does not have radar contact/);
+    assert.match(radarLine({ radar: { state: 'ground', phase: null, dep: null, arr: null, callsign: null, flightNo: null, flightId: null, lastSeenAt: null, lastMovedAt: null, checkedAt: 0 }, trackingOn: true })!, /has radar contact/);
     assert.equal(radarLine({ radar: null, trackingOn: true, radarOn: false }), null);
   });
 

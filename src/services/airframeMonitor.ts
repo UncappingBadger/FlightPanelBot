@@ -43,8 +43,8 @@
 import type { JobView, LegView, Panel, Store } from '../db/store.js';
 import { plainText, routeText, truncate } from '../util/format.js';
 import type { SendDm } from './departureWarnings.js';
-import { callsignCode, freshestOf, matchFlight, namesOf } from './flightEtas.js';
-import type { AirlineFlight, LiveFeed } from '../fshub/liveFeed.js';
+import { callsignCode, freshestOf, isMoving, matchFlight, namesOf } from './flightEtas.js';
+import { isFlying, type AirlineFlight, type LiveFeed } from '../fshub/liveFeed.js';
 import type { AeroconomyClient, AeroFlight } from '../aeroconomy/client.js';
 import { legHolderId } from './pilotNames.js';
 import type { SourceRefresher } from './refresh.js';
@@ -233,6 +233,12 @@ export class AirframeMonitor {
    *  new leg at all. The flight number itself changing is a reliable sign a new leg has begun regardless of what phase comes
    *  with it, so `checkFlight` treats either one as the taxi-out trigger. */
   private readonly lastNames = new Map<string, string>();
+  /** Whether each job and pilot (`trackingKey`) was moving on the ground, last we looked - a third, independent way to catch a
+   *  new leg beginning, alongside `lastPhase` and `lastNames`: FsHub's own position reporting pairs a `lastSeenAt` with a
+   *  `lastMovedAt` (`flightEtas.ts`'s `isMoving`), so a flight that starts rolling for departure shows up here the moment it
+   *  does regardless of what phase or flight number comes with it. Edge-triggered the same way `lastPhase` is (only the
+   *  transition into moving counts), so a long, slow taxi does not bring the manifest/sheet forward again every single poll. */
+  private readonly wasMoving = new Map<string, boolean>();
   /** Which pilots (FsHub pilot IDs) have already had a panel's schedule brought forward for them taxiing out, by panel id - kept
    *  per pilot rather than per flight, since a flight that fails and is reflown by someone else is a different pilot taxiing the
    *  same leg, and still needs its own early read even though that leg already had one for whoever flew it first. */
@@ -358,7 +364,7 @@ export class AirframeMonitor {
   private pruneTracking(panels: readonly Panel[]): void {
     const open = new Set<number>();
     for (const panel of panels) for (const v of this.d.store.listOpenJobViews(panel.id)) open.add(v.job.id);
-    for (const map of [this.lastPhase, this.lastNames, this.notDetectedSince, this.manifestGraceSince]) {
+    for (const map of [this.lastPhase, this.lastNames, this.wasMoving, this.notDetectedSince, this.manifestGraceSince]) {
       for (const key of [...map.keys()]) if (!open.has(Number(key.split(':')[0]))) map.delete(key);
     }
     for (const kind of ['detect', 'manifest'] as const) {
@@ -440,9 +446,15 @@ export class AirframeMonitor {
     const names = namesOf(flight);
     const namesKey = [...names].sort().join('|');
     const lastNamesKey = this.lastNames.get(trackKey);
-    // Either FsHub's phase becoming TAXI_OUT_PHASE, or the flight number itself changing, counts as a new leg beginning - see
-    // `lastNames`'s own doc comment for why the phase alone cannot always be trusted to say so.
-    const newLeg = (flight.phase === TAXI_OUT_PHASE && lastPhase !== TAXI_OUT_PHASE) || (lastNamesKey !== undefined && namesKey !== '' && namesKey !== lastNamesKey);
+    const wasMoving = this.wasMoving.get(trackKey) ?? false;
+    const movingNow = !isFlying(flight.phase, flight.onGround) && isMoving(flight) === true;
+    // Either FsHub's phase becoming TAXI_OUT_PHASE, the flight number itself changing, or the aircraft's own position starting
+    // to move while still on the ground, counts as a new leg beginning - see `lastNames` and `wasMoving`'s own doc comments for
+    // why the phase alone cannot always be trusted to say so.
+    const newLeg =
+      (flight.phase === TAXI_OUT_PHASE && lastPhase !== TAXI_OUT_PHASE) ||
+      (lastNamesKey !== undefined && namesKey !== '' && namesKey !== lastNamesKey) ||
+      (movingNow && !wasMoving);
     if (newLeg) {
       // Tried under both names: a pilot may file the airline's own flight number while flying under a callsign of their own, and
       // Aeroconomy's manifest is numbered by the airline's flight number, not necessarily whichever name FsHub lists first.
@@ -452,6 +464,7 @@ export class AirframeMonitor {
     }
     this.lastPhase.set(trackKey, flight.phase ?? null);
     if (namesKey !== '') this.lastNames.set(trackKey, namesKey);
+    this.wasMoving.set(trackKey, movingNow);
 
     // Nothing said at all until this airline's manifest cache has completed at least one full read: an empty cache would otherwise
     // read as "no manifest anywhere", which is only true before the first read, never a real finding.

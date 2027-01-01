@@ -42,6 +42,12 @@ export interface LiveFlight {
    *  `flightEtas.ts`'s `matchFlight` already does for `AirlineFlight`. */
   callsign: string | null;
   flightNo: string | null;
+  /** When the feed last had a position for this flight, and when that position last actually moved, in epoch ms - the same pair
+   *  `AirlineFlight` carries (see its own doc comment), threaded through here too so `departureWarnings.ts`'s mandatory
+   *  radar-contact override can tell a flight that is genuinely moving on the ground apart from one FsHub's phase merely hasn't
+   *  caught up on yet (`flightEtas.ts`'s `isMoving`). */
+  lastSeenAt: number | null;
+  lastMovedAt: number | null;
 }
 
 /** One pilot's flight as the live feed shows it right now, with the figures a viewer of their stream would ask about. */
@@ -174,6 +180,13 @@ const callsignOrNull = z.unknown().optional().transform((v) => {
 
 const PilotsSchema = z.object({ pilots: z.array(z.object({ id: z.number().int() }).passthrough()).default([]) }).passthrough();
 
+/** A timestamp FsHub sends as an ISO string (`last_seen`, `last_moved`), in epoch ms, or null when it does not parse. */
+const isoMsOrNull = z.unknown().optional().transform((v) => {
+  if (typeof v !== 'string') return null;
+  const t = Date.parse(v);
+  return Number.isFinite(t) ? t : null;
+});
+
 const PilotSchema = z
   .object({
     pilot_id: z.number().int(),
@@ -186,6 +199,8 @@ const PilotSchema = z
           phase: z.string().nullish(),
           position: z.preprocess(objectOrMissing, z.object({ on_ground: z.boolean().nullish() }).passthrough().optional()),
           plan: z.preprocess(objectOrMissing, z.object({ callsign: callsignOrNull, flight_no: callsignOrNull, departure: airport, arrival: airport }).passthrough().optional()),
+          last_seen: isoMsOrNull,
+          last_moved: isoMsOrNull,
         })
         .passthrough()
         .optional(),
@@ -198,13 +213,6 @@ const finiteOrNull = z.unknown().optional().transform((v) => (typeof v === 'numb
 
 /** A filed block time as FsHub sends it: a 4-digit 24-hour Zulu time (`"2125"`). Anything else is not one. */
 const hhmmOrNull = z.unknown().optional().transform((v) => (typeof v === 'string' && /^([01]\d|2[0-3])[0-5]\d$/.test(v.trim()) ? v.trim() : null));
-
-/** A timestamp FsHub sends as an ISO string (`last_seen`, `last_moved`), in epoch ms, or null when it does not parse. */
-const isoMsOrNull = z.unknown().optional().transform((v) => {
-  if (typeof v !== 'string') return null;
-  const t = Date.parse(v);
-  return Number.isFinite(t) ? t : null;
-});
 
 /** A route's waypoint list: kept only when every entry is a short upper-case-able token, so one odd entry does not carry junk into a message. */
 const waypointList = z.unknown().optional().transform((v) => (Array.isArray(v) ? v.filter((w): w is string => typeof w === 'string' && /^[A-Z0-9]{1,8}$/.test(w.trim().toUpperCase())).map((w) => w.trim().toUpperCase()) : []));
@@ -363,6 +371,8 @@ export class LiveFeed {
           arr: f.plan?.arrival ?? null,
           callsign: code(f.plan?.callsign),
           flightNo: code(f.plan?.flight_no),
+          lastSeenAt: f.last_seen ?? null,
+          lastMovedAt: f.last_moved ?? null,
         }
       : null;
     const airborne = parsed.data.is_airborne ?? (flight !== null && isFlying(flight.phase, flight.onGround));

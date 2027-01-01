@@ -52,6 +52,25 @@ export function callsignCode(panel: Pick<Panel, 'airlineAbbr' | 'prefix'>): stri
 /** Exported for services/airframeMonitor.ts, which needs an airline's own flights before `isOwnFlight` would count them (while still on the ground). */
 export const namesOf = (f: AirlineFlight): string[] => [f.callsign, f.flightNo ?? null].filter((n): n is string => typeof n === 'string' && n !== '');
 
+/** How close `lastSeenAt` and `lastMovedAt` have to be for `isMoving` to call that moving: a little slack beyond one poll cycle's
+ *  worth of reporting jitter, not an exact match. */
+export const MOVING_SLACK_MS = 2 * 60_000;
+
+/**
+ * Whether this flight's own reported position is changing right now, rather than sitting still while the feed merely keeps
+ * seeing it: FsHub pairs a `lastSeenAt` (whenever it last had a position report at all) with a `lastMovedAt` (whenever that
+ * position last actually changed) for exactly this - a parked aircraft's `lastSeenAt` keeps ticking forward every poll while
+ * `lastMovedAt` stays stuck at whenever it last genuinely moved, so the gap between them grows while stationary and collapses
+ * back to (near) zero the moment it starts rolling again. Used by `airframeMonitor.ts` and `departureWarnings.ts` as a second,
+ * independent way to catch a flight starting to move from the gate, for when FsHub's own phase does not cleanly say so (see
+ * `airframeMonitor.ts`'s `lastNames`, confirmed against the same WLF406 case this was written for). Null (not false) when
+ * either timestamp is missing: nothing to say either way yet, the same as every other FsHub field that can simply not be there.
+ */
+export function isMoving(f: Pick<AirlineFlight, 'lastSeenAt' | 'lastMovedAt'>): boolean | null {
+  if (f.lastSeenAt == null || f.lastMovedAt == null) return null;
+  return f.lastSeenAt - f.lastMovedAt <= MOVING_SLACK_MS;
+}
+
 /**
  * Whether this live flight is one of the airline's own that the bot may follow. An airline's flights are flown under its own callsign (its
  * abbreviation and a number, like `SKY290`), or filed with its number as the plan's flight number, with a flight plan filed, and the aircraft

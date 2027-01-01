@@ -917,11 +917,13 @@ describe('warning a pilot before the latest take-off', () => {
       phases = new Map<string, string>();
       routes = new Map<string, { dep: string; arr: string }>();
       numbers = new Map<string, { callsign?: string | null; flightNo?: string | null }>();
+      moved = new Map<string, { lastSeenAt: number; lastMovedAt: number }>();
       statusOf(discordId: string): LiveStatus | null {
         const state = this.statuses.get(discordId);
         if (state === undefined) return null;
         const route = this.routes.get(discordId);
         const number = this.numbers.get(discordId);
+        const moved = this.moved.get(discordId);
         return {
           state,
           phase: this.phases.get(discordId) ?? null,
@@ -930,6 +932,8 @@ describe('warning a pilot before the latest take-off', () => {
           callsign: number?.callsign ?? null,
           flightNo: number?.flightNo ?? null,
           flightId: null,
+          lastSeenAt: moved?.lastSeenAt ?? null,
+          lastMovedAt: moved?.lastMovedAt ?? null,
           checkedAt: 0,
         };
       }
@@ -1133,6 +1137,30 @@ describe('warning a pilot before the latest take-off', () => {
       const radar = to(USER_A).find((s) => s.content.includes('📡'));
       assert.ok(radar, 'taxiing out overrides the deadline window entirely');
       assert.match(radar!.content, /has radar contact/);
+    });
+
+    it("FIXED: also fires on the aircraft's own position starting to move, when FsHub's phase never becomes taxiing_to_runway at all - confirmed live (WolfAir Aviation, 2026-12-31): a same-aircraft turnaround done entirely in the sim can leave the phase reading a prior leg's own ground phase right through the next leg's departure", async () => {
+      withLive();
+      taken();
+      live.statuses.set(USER_A.discordId, 'ground');
+      live.phases.set(USER_A.discordId, 'awaiting_departure'); // never becomes TAXI_OUT_PHASE at all, exactly as reported live
+      live.moved.set(USER_A.discordId, { lastSeenAt: at(1), lastMovedAt: at(1) }); // the position just changed: genuinely moving right now
+      h.clock.now = at(1); // hours before the window (at(4.5)) would otherwise open
+      await run();
+      const radar = to(USER_A).find((s) => s.content.includes('📡'));
+      assert.ok(radar, 'moving on the ground overrides the deadline window too, same as the taxi-out phase does');
+      assert.match(radar!.content, /has radar contact/);
+    });
+
+    it('does not fire early on a parked aircraft the feed merely keeps seeing, with no phase and no real movement', async () => {
+      withLive();
+      taken();
+      live.statuses.set(USER_A.discordId, 'ground');
+      live.phases.set(USER_A.discordId, 'awaiting_departure');
+      live.moved.set(USER_A.discordId, { lastSeenAt: at(1), lastMovedAt: at(1) - 10 * MIN }); // last seen now, but stuck at the gate for the last 10 minutes
+      h.clock.now = at(1);
+      await run();
+      assert.ok(!sent.some((s) => s.content.includes('📡')), 'still gated by the deadline window: the feed seeing it is not the same as it moving');
     });
 
     it("does not read taxiing out on one flight as this one's own radar contact and Aeroconomy lock, for a different flight the same pilot also holds", async () => {

@@ -18,11 +18,13 @@ class FakeLive {
   phases = new Map<string, string>();
   routes = new Map<string, { dep: string; arr: string }>();
   numbers = new Map<string, { callsign?: string | null; flightNo?: string | null }>();
+  moved = new Map<string, { lastSeenAt: number; lastMovedAt: number }>();
   statusOf(discordId: string): LiveStatus | null {
     const state = this.statuses.get(discordId);
     if (state === undefined) return null;
     const route = this.routes.get(discordId);
     const number = this.numbers.get(discordId);
+    const moved = this.moved.get(discordId);
     return {
       state,
       phase: this.phases.get(discordId) ?? null,
@@ -31,6 +33,8 @@ class FakeLive {
       callsign: number?.callsign ?? null,
       flightNo: number?.flightNo ?? null,
       flightId: null,
+      lastSeenAt: moved?.lastSeenAt ?? null,
+      lastMovedAt: moved?.lastMovedAt ?? null,
       checkedAt: 0,
     };
   }
