@@ -76,6 +76,9 @@ type Target = { discordId: string; kind: 'pilot' | 'backup'; fromLeg: number; fl
  * taxiing out (`TAXI_OUT_PHASE`), regardless of how far off the flight's own deadline still is: most pilots depart well ahead of
  * their own deadline, so gating this purely on that deadline (as it originally was) could miss the point entirely - a flight that
  * took off hours early would never have been checked at all before it was already in the air.
+ *
+ * Once told at all, a later change is told too - especially contact confirmed once then lost, which is exactly as much a
+ * developing problem as never having it in the first place, and the entire reason this check exists at all.
  */
 export class DepartureWarnings {
   private readonly now: () => number;
@@ -221,14 +224,9 @@ export class DepartureWarnings {
             return this.failedAt.ready(`${job.id}:${t.discordId}`, now);
           });
           // Only whoever is about to fly it themselves has a connection of their own to check - a backup isn't expected to be
-          // sitting in a cockpit yet. Mandatory, so no notice-preference filter here, unlike `pending` above.
-          const pendingRadar = radarEnabled
-            ? all.filter((t) => {
-                if (t.kind !== 'pilot') return false;
-                if (this.store.wasRadarChecked(job.id, t.discordId)) return false;
-                return this.radarFailedAt.ready(`${job.id}:${t.discordId}`, now);
-              })
-            : [];
+          // sitting in a cockpit yet. Mandatory, so no notice-preference filter here, unlike `pending` above. Not filtered by
+          // whether this pilot was already told: once told at all, still watched for a later change - see the loop below.
+          const pendingRadar = radarEnabled ? all.filter((t) => t.kind === 'pilot' && this.radarFailedAt.ready(`${job.id}:${t.discordId}`, now)) : [];
           if (pending.length === 0 && pendingRadar.length === 0) continue;
 
           const plans = new Map<number, DeparturePlan | null>();
@@ -274,9 +272,22 @@ export class DepartureWarnings {
             // same reason: FsHub's phase can sit stuck on a prior leg's own ground phase right through a departure it should have
             // caught (see `isMoving`'s own doc comment).
             const taxiingOut = status?.phase === TAXI_OUT_PHASE || (status !== null && status.state !== 'airborne' && isMoving(status) === true);
-            if (!taxiingOut && (now >= plan.latest || now < plan.latest - lead)) continue;
+            const lastState = this.store.radarCheckState(job.id, target.discordId);
+            // Before this pilot has ever been told anything, wait for the same trigger as above - taxiing out, or the deadline
+            // window, whichever comes first. Once told at all, there is no longer a window to wait for: a later change is worth
+            // catching the moment it happens, not only once some window (already behind it by then) reopens this check.
+            if (lastState === undefined && !taxiingOut && (now >= plan.latest || now < plan.latest - lead)) continue;
 
             const confirmed = status !== null && status.state !== 'offline';
+            if (lastState === null) {
+              // Told before, under a build too old to have recorded which: caught up to the current state without a message
+              // of its own, so upgrading to this build is never itself read as a change in contact - see `radarCheckState`'s
+              // own doc comment. A real change from here on is told about the same as any other.
+              this.store.setRadarCheckState(job.id, target.discordId, confirmed, now);
+              continue;
+            }
+            if (lastState === confirmed) continue; // nothing has changed since this pilot was last told
+
             // Trusted, not just whatever is on file: a self-typed FsHub ID the airline's own roster says belongs to a
             // different Discord account should read as "unknown" here too, the same as it already does for radar contact
             // above (`this.live`, via `LiveTracker`'s own use of `trustedFshubId`) - not confidently check, or report, the
@@ -294,7 +305,7 @@ export class DepartureWarnings {
               continue;
             }
             this.radarFailedAt.clear(`${job.id}:${target.discordId}`);
-            this.store.markRadarChecked(job.id, target.discordId, now);
+            this.store.setRadarCheckState(job.id, target.discordId, confirmed, now);
             this.log.info(`Told ${target.discordId} that ${job.code} ${confirmed ? 'has' : 'does not have'} radar contact`);
             sent++;
           }

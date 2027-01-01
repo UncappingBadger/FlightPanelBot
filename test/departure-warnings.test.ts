@@ -1097,7 +1097,7 @@ describe('warning a pilot before the latest take-off', () => {
       assert.ok(!sent.some((s) => s.content.includes('📡')));
     });
 
-    it('says it once per flight and does not repeat it, even across many polls', async () => {
+    it('does not repeat itself across many polls while nothing about radar contact has changed', async () => {
       withLive();
       taken();
       live.statuses.set(USER_A.discordId, 'ground');
@@ -1107,7 +1107,60 @@ describe('warning a pilot before the latest take-off', () => {
       assert.equal(first, 1);
       h.clock.advance(5 * MIN);
       await run();
-      assert.equal(to(USER_A).filter((s) => s.content.includes('📡')).length, 1, 'not said again');
+      assert.equal(to(USER_A).filter((s) => s.content.includes('📡')).length, 1, 'not said again: still confirmed, same as before');
+    });
+
+    it('FIXED: warns again if contact confirmed earlier is later lost mid-flight, not just told once and for all', async () => {
+      withLive();
+      taken();
+      live.statuses.set(USER_A.discordId, 'ground');
+      h.clock.now = at(4.5);
+      await run();
+      const radar1 = to(USER_A).filter((s) => s.content.includes('📡'));
+      assert.equal(radar1.length, 1);
+      assert.match(radar1[0]!.content, /has radar contact/);
+
+      live.statuses.set(USER_A.discordId, 'offline'); // FsHub's Lite Client crashes, say, well after the flight was confirmed
+      h.clock.advance(5 * MIN);
+      await run();
+      const radar2 = to(USER_A).filter((s) => s.content.includes('📡'));
+      assert.equal(radar2.length, 2, 'a developing problem, not a one-time check: told again once contact is actually lost');
+      assert.match(radar2[1]!.content, /does not have radar contact/);
+    });
+
+    it('confirms again once contact lost (and already warned about) is later regained', async () => {
+      withLive();
+      taken();
+      live.statuses.set(USER_A.discordId, 'offline');
+      h.clock.now = at(4.5);
+      await run();
+      const radar1 = to(USER_A).filter((s) => s.content.includes('📡'));
+      assert.equal(radar1.length, 1);
+      assert.match(radar1[0]!.content, /does not have radar contact/);
+
+      live.statuses.set(USER_A.discordId, 'ground');
+      h.clock.advance(5 * MIN);
+      await run();
+      const radar2 = to(USER_A).filter((s) => s.content.includes('📡'));
+      assert.equal(radar2.length, 2, 'told the good news too, once contact is actually confirmed');
+      assert.match(radar2[1]!.content, /has radar contact/);
+    });
+
+    it('does not repeat a change already told about, across many polls, until it changes again', async () => {
+      withLive();
+      taken();
+      live.statuses.set(USER_A.discordId, 'ground');
+      h.clock.now = at(4.5);
+      await run();
+      live.statuses.set(USER_A.discordId, 'offline');
+      h.clock.advance(5 * MIN);
+      await run();
+      assert.equal(to(USER_A).filter((s) => s.content.includes('📡')).length, 2, 'confirmed, then lost');
+      h.clock.advance(5 * MIN);
+      await run();
+      h.clock.advance(5 * MIN);
+      await run();
+      assert.equal(to(USER_A).filter((s) => s.content.includes('📡')).length, 2, 'still lost, on two more polls: not repeated while unchanged');
     });
 
     it('is tried again after ten minutes when the DM fails, same as a take-off warning', async () => {

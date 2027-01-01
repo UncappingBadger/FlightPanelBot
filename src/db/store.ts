@@ -1930,13 +1930,30 @@ export class Store {
     this.run('INSERT OR IGNORE INTO departure_warnings(job_id, discord_id, sent_at) VALUES (?,?,?)', jobId, discordId, now);
   }
 
-  /** Whether this person has already been told, once and for all, whether FsHub has radar contact with their flight (services/departureWarnings.ts). */
-  wasRadarChecked(jobId: number, discordId: string): boolean {
-    return this.get('SELECT 1 AS x FROM radar_contact_checks WHERE job_id = ? AND discord_id = ?', jobId, discordId) !== undefined;
+  /** Whether FsHub HAD or did NOT have radar contact with this person's flight, the last time they were told
+   *  (services/departureWarnings.ts) - `undefined` if never told at all, or `null` if told, but by a build too old to have
+   *  recorded which. The two read differently on purpose: never told yet still waits for this check's usual first trigger,
+   *  while told but unknown is a row this very upgrade is seeing for the first time, and is silently caught up to the
+   *  current state rather than read as a change from it (`setRadarCheckState`'s own doc comment). */
+  radarCheckState(jobId: number, discordId: string): boolean | null | undefined {
+    const r = this.get('SELECT confirmed FROM radar_contact_checks WHERE job_id = ? AND discord_id = ?', jobId, discordId);
+    if (r === undefined) return undefined;
+    return r.confirmed === null ? null : Boolean(r.confirmed);
   }
 
-  markRadarChecked(jobId: number, discordId: string, now: number): void {
-    this.run('INSERT OR IGNORE INTO radar_contact_checks(job_id, discord_id, sent_at) VALUES (?,?,?)', jobId, discordId, now);
+  /** Records what this person was just told about their flight's radar contact, in place of whatever was recorded before - so
+   *  the next check is judged against this, not the first thing they were ever told (services/departureWarnings.ts). Also how a
+   *  row from before this was tracked (`radarCheckState`'s own `null`) is caught up to a real value, without a message of its
+   *  own: the caller does that silently, rather than calling this only once it has actually told someone something new. */
+  setRadarCheckState(jobId: number, discordId: string, confirmed: boolean, now: number): void {
+    this.run(
+      `INSERT INTO radar_contact_checks(job_id, discord_id, sent_at, confirmed) VALUES (?,?,?,?)
+       ON CONFLICT(job_id, discord_id) DO UPDATE SET sent_at = excluded.sent_at, confirmed = excluded.confirmed`,
+      jobId,
+      discordId,
+      now,
+      confirmed ? 1 : 0,
+    );
   }
 
   /** Whether this person has already been told about this flight's current episode of running early or late (services/flightAdvisor.ts). */

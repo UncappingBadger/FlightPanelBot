@@ -981,8 +981,8 @@ export const MIGRATIONS: string[] = [
   // warning is worked out for: whether FsHub's live feed has the pilot in contact at all, telling them either way (a confirmation
   // that the bot can see and is following their flight, or a warning that it cannot, so the flight will not track on Aeroconomy
   // until it does). Mandatory, unlike every other notice here: not finding FsHub watching the aircraft is itself the failure this
-  // exists to catch, so it has no 'notify_*' switch to miss. 'radar_contact_checks' is who has already been told, once per flight
-  // (there is only the one moment to tell them, not an episode that can clear and recur).
+  // exists to catch, so it has no 'notify_*' switch to miss. 'radar_contact_checks' is who has already been told (v62 adds which
+  // of the two they were told, so a later change can be told about too).
   `
   CREATE TABLE radar_contact_checks (
     job_id     INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
@@ -1023,6 +1023,15 @@ export const MIGRATIONS: string[] = [
     airline_id   INTEGER PRIMARY KEY,
     refreshed_at INTEGER NOT NULL
   );
+  `,
+  // v62: whether the radar-contact check (services/departureWarnings.ts) last told a pilot FsHub HAS contact or does NOT -
+  // so a later change, not just the first one, can be told about too. The check used to mark a flight told once and for all
+  // (v59's own comment said so outright); it was mandatory to catch nothing being watched in the first place, but told
+  // nothing further if contact already confirmed was then lost mid-flight, which is exactly as much a developing problem.
+  // NULL on every row this migration adds the column to: a pre-upgrade row's own state was never recorded, so it reads as
+  // unknown rather than a value to compare the next check against - the upgrade itself must never be read as a change.
+  `
+  ALTER TABLE radar_contact_checks ADD COLUMN confirmed INTEGER;
   `,
 ];
 
