@@ -90,9 +90,12 @@ export class DepartureWarnings {
    *  name that stays wrong does not log again every poll. Left in place once logged: there are only ever as many entries as
    *  distinct names a sheet has ever given this install that didn't resolve. */
   private readonly loggedAmbiguousSheetName = new Set<string>();
+  /** Which (panel, sheet name) pairs already got their one debug line for the mandatory radar-contact check reaching its own
+   *  trigger (the flight actually moving) with nobody to run it against - same lifetime reasoning as `loggedAmbiguousSheetName`. */
+  private readonly loggedUnreachableRadarCheck = new Set<string>();
   private readonly live: Pick<LiveTracker, 'statusOf'> | null;
   private readonly aero: Pick<AeroconomyClient, 'pilotAircraftOwner'> | null;
-  private readonly airframe: Pick<AirframeMonitor, 'statusFor' | 'cacheWarm'> | null;
+  private readonly airframe: Pick<AirframeMonitor, 'statusFor' | 'cacheWarm' | 'hasDeparted'> | null;
   private readonly radarOn?: () => boolean;
   private readonly lockedOn?: () => boolean;
   private readonly manifestOn?: () => boolean;
@@ -107,7 +110,7 @@ export class DepartureWarnings {
       logger?: Logger;
       live?: Pick<LiveTracker, 'statusOf'>;
       aero?: Pick<AeroconomyClient, 'pilotAircraftOwner'>;
-      airframe?: Pick<AirframeMonitor, 'statusFor' | 'cacheWarm'>;
+      airframe?: Pick<AirframeMonitor, 'statusFor' | 'cacheWarm' | 'hasDeparted'>;
       /** The server owner's own on/off switches for the three preflight checks (the Preflight options page), read live so a
        *  flip takes effect without a restart; left out, or returning anything but `false`, means on. `radarOn` gates the whole
        *  mandatory radar-contact DM, since that message exists to report radar contact in the first place. */
@@ -227,7 +230,27 @@ export class DepartureWarnings {
           // sitting in a cockpit yet. Mandatory, so no notice-preference filter here, unlike `pending` above. Not filtered by
           // whether this pilot was already told: once told at all, still watched for a later change - see the loop below.
           const pendingRadar = radarEnabled ? all.filter((t) => t.kind === 'pilot' && this.radarFailedAt.ready(`${job.id}:${t.discordId}`, now)) : [];
-          if (pending.length === 0 && pendingRadar.length === 0) continue;
+          if (pending.length === 0 && pendingRadar.length === 0) {
+            // `targets` above found nobody to check at all: every leg's sheet name, where it has one, isn't tied to exactly one
+            // Discord account. The mandatory radar-contact check would otherwise silently never even notice this flight moving -
+            // so once it actually does, log that it would have run, the same way `targets` already logs the name itself not
+            // resolving. Uses `airframe`'s own, separate flight-matching (airframeMonitor.ts), since there is no Discord
+            // account here to look up `live.statusOf` with in the first place.
+            if (radarEnabled && all.length === 0 && this.airframe?.hasDeparted(job.id)) {
+              const remaining = view.legs.filter((l) => !done?.has(l.legNo));
+              const unresolved = remaining.find((l) => !legHolderId(this.store, l) && l.sheetHolder);
+              if (unresolved) {
+                const key = `${panel.id}:${unresolved.sheetHolder}`;
+                if (!this.loggedUnreachableRadarCheck.has(key)) {
+                  this.loggedUnreachableRadarCheck.add(key);
+                  this.log.debug(
+                    `${panel.airlineName} ${job.code}: would check for radar contact now that it has started moving, but the sheet name "${unresolved.sheetHolder}" isn't tied to exactly one Discord account, so there is nobody to check`,
+                  );
+                }
+              }
+            }
+            continue;
+          }
 
           const plans = new Map<number, DeparturePlan | null>();
           const planFor = async (fromLeg: number): Promise<DeparturePlan | null> => {

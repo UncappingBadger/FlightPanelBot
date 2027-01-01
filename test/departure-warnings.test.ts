@@ -22,6 +22,7 @@ import type { LiveState, LiveStatus } from '../src/services/liveTracker.js';
 import { distanceTime, FlightTimes, learnedTime, median, MIN_LEARNED_FLIGHTS, ROUTE_FACTOR, type FlightTime } from '../src/services/flightTime.js';
 import { Scheduler } from '../src/services/scheduler.js';
 import { durationText, ts } from '../src/util/format.js';
+import type { Logger } from '../src/util/log.js';
 import { HOUR, T0, USER_A, USER_B, USER_C, makeHarness, sj, type Harness } from './helpers.js';
 import { FakeUser, fakeInteraction, makeDiscordHarness, settle, type DiscordHarness, type FakeInteractionOptions } from './discord-helpers.js';
 
@@ -947,7 +948,14 @@ describe('warning a pilot before the latest take-off', () => {
       }
     }
     type Manifest = { kind: 'not_detected' | 'no_manifest' | 'not_assigned' } | { kind: 'wrong_aircraft'; manifestSerial: number } | 'ok';
-    const withLive = (extra: { aero?: FakeAero; airframe?: { statusFor(jobId: number): Manifest | null; cacheWarm(airlineId: number): boolean }; radarOn?: () => boolean } = {}): void => {
+    const withLive = (
+      extra: {
+        aero?: FakeAero;
+        airframe?: { statusFor(jobId: number): Manifest | null; cacheWarm(airlineId: number): boolean; hasDeparted(jobId: number): boolean };
+        radarOn?: () => boolean;
+        logger?: Logger;
+      } = {},
+    ): void => {
       live = new FakeLive();
       svc = new DepartureWarnings(h.store, h.jobs, { forLeg: async (_panel, dep, arr) => durations.get(`${dep}-${arr}`) ?? null }, async (id, content) => (sent.push({ to: id, content }), deliverable), {
         now: () => h.clock.now,
@@ -955,6 +963,7 @@ describe('warning a pilot before the latest take-off', () => {
         aero: extra.aero,
         airframe: extra.airframe,
         radarOn: extra.radarOn,
+        logger: extra.logger,
       });
     };
 
@@ -988,7 +997,7 @@ describe('warning a pilot before the latest take-off', () => {
       h.store.setPilotId(USER_A.discordId, 55, h.clock.now);
       const aero = new FakeAero();
       aero.owners.set(55, { airlineId: 9001, businessId: 1 });
-      const airframe = { statusFor: (jobId: number): Manifest | null => (jobId === view('a').job.id ? 'ok' : null), cacheWarm: () => true };
+      const airframe = { statusFor: (jobId: number): Manifest | null => (jobId === view('a').job.id ? 'ok' : null), cacheWarm: () => true, hasDeparted: () => false };
       withLive({ aero, airframe });
       h.store.updatePanel(pid(), { fshubAirlineId: 9001 });
       taken();
@@ -1019,7 +1028,7 @@ describe('warning a pilot before the latest take-off', () => {
       h.store.setPilotId(USER_A.discordId, 55, h.clock.now);
       const aero = new FakeAero();
       aero.owners.set(55, { airlineId: 1234, businessId: 1 });
-      const airframe = { statusFor: (jobId: number): Manifest | null => (jobId === view('a').job.id ? { kind: 'no_manifest' as const } : null), cacheWarm: () => true };
+      const airframe = { statusFor: (jobId: number): Manifest | null => (jobId === view('a').job.id ? { kind: 'no_manifest' as const } : null), cacheWarm: () => true, hasDeparted: () => false };
       withLive({ aero, airframe });
       h.store.updatePanel(pid(), { fshubAirlineId: 9001 });
       taken();
@@ -1280,6 +1289,38 @@ describe('warning a pilot before the latest take-off', () => {
       h.clock.now = at(8);
       await run();
       assert.ok(!to(USER_A).some((s) => s.content.includes('must take off by')), 'the ordinary take-off warning is still only ever for a deadline still ahead');
+    });
+
+    it('logs that it would check radar contact once a sheet-named pilot it cannot tie to a Discord account actually starts moving, rather than staying silent about it forever', async () => {
+      const lines: string[] = [];
+      withLive({
+        airframe: { statusFor: () => null, cacheWarm: () => true, hasDeparted: (jobId) => jobId === view('named').job.id },
+        logger: { debug: (m) => void lines.push(m), info() {}, warn() {}, error() {} },
+      });
+      const named = sj('named', 'EGLL-EGKK', { availableFrom: at(-2), deadline: at(7) });
+      named.legs[0]!.heldBy = 'Taylor';
+      h.jobs.sync(pid(), [named]);
+      h.clock.now = at(4.5);
+      assert.equal(await run(), 0, '"Taylor" is nobody the bot has on record, so it does not guess - and so cannot be told');
+      assert.equal(sent.length, 0);
+      assert.ok(
+        lines.some((l) => l.includes('would check for radar contact') && l.includes('"Taylor"') && l.includes('nobody to check')),
+        'logs that the check would have run, now that the flight it cannot reach anyone about has actually started moving',
+      );
+    });
+
+    it('does not log that it would check radar contact for a sheet-named pilot still sitting at the gate', async () => {
+      const lines: string[] = [];
+      withLive({
+        airframe: { statusFor: () => null, cacheWarm: () => true, hasDeparted: () => false },
+        logger: { debug: (m) => void lines.push(m), info() {}, warn() {}, error() {} },
+      });
+      const named = sj('named', 'EGLL-EGKK', { availableFrom: at(-2), deadline: at(7) });
+      named.legs[0]!.heldBy = 'Taylor';
+      h.jobs.sync(pid(), [named]);
+      h.clock.now = at(4.5);
+      assert.equal(await run(), 0);
+      assert.ok(!lines.some((l) => l.includes('would check for radar contact')), 'nothing has moved yet, so there is nothing to note');
     });
 
     it('the message text, directly', () => {

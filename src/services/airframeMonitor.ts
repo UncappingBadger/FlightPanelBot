@@ -248,6 +248,12 @@ export class AirframeMonitor {
    *  period would otherwise be wrongly warned before ever moving. Once true, stays true for the rest of the episode (the
    *  same lifetime as `lastPhase`/`lastNames`/`wasMoving`, pruned together in `pruneTracking`). */
   private readonly departed = new Map<string, boolean>();
+  /** The same fact as `departed`, but keyed by job id alone rather than `trackingKey(jobId, pilotId)` - for `hasDeparted`, the
+   *  one piece of this that another service (departureWarnings.ts's mandatory radar-contact check) needs to know about a job
+   *  whose own target list came up empty (nobody it can resolve to a Discord account to check `liveTracker.ts`'s own, separate,
+   *  per-pilot status with) - so that check can at least log that it would have applied, rather than never even noticing the
+   *  flight moved. Sound for that purpose because a job only ever has one pilot actually flying it at a time. */
+  private readonly departedByJob = new Map<number, boolean>();
   /** Which pilots (FsHub pilot IDs) have already had a panel's schedule brought forward for them taxiing out, by panel id - kept
    *  per pilot rather than per flight, since a flight that fails and is reflown by someone else is a different pilot taxiing the
    *  same leg, and still needs its own early read even though that leg already had one for whoever flew it first. */
@@ -295,6 +301,13 @@ export class AirframeMonitor {
    */
   statusFor(jobId: number): AirframeStatus | null {
     return this.current.get(jobId) ?? null;
+  }
+
+  /** Whether this job's flight has been seen to have actually left the gate at some point in its current episode - see
+   *  `departedByJob`'s own doc comment. For departureWarnings.ts's mandatory radar-contact check, which otherwise has no way
+   *  at all to tell whether a job it cannot resolve to a Discord account has started moving. */
+  hasDeparted(jobId: number): boolean {
+    return this.departedByJob.get(jobId) === true;
   }
 
   /** Whether this airline's manifest cache has completed its first full read since this process started - the preflight checklist
@@ -376,6 +389,7 @@ export class AirframeMonitor {
     for (const map of [this.lastPhase, this.lastNames, this.wasMoving, this.departed, this.notDetectedSince, this.manifestGraceSince]) {
       for (const key of [...map.keys()]) if (!open.has(Number(key.split(':')[0]))) map.delete(key);
     }
+    for (const jobId of [...this.departedByJob.keys()]) if (!open.has(jobId)) this.departedByJob.delete(jobId);
     for (const kind of ['detect', 'manifest'] as const) {
       const prefix = `airframe_grace:${kind}:`;
       for (const { key } of this.d.store.listKvStartingWith(prefix)) {
@@ -478,6 +492,7 @@ export class AirframeMonitor {
     // simply already being airborne - see `departed`'s own doc comment.
     const departedNow = this.departed.get(trackKey) === true || movingNow || flight.phase === TAXI_OUT_PHASE || isFlying(flight.phase, flight.onGround);
     this.departed.set(trackKey, departedNow);
+    this.departedByJob.set(jobId, departedNow);
 
     // Nothing said at all until this airline's manifest cache has completed at least one full read: an empty cache would otherwise
     // read as "no manifest anywhere", which is only true before the first read, never a real finding.
