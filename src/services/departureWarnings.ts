@@ -79,7 +79,10 @@ type Target = { discordId: string; kind: 'pilot' | 'backup'; fromLeg: number; fl
  * its entire point is to catch the case where nothing is watching. It also fires the moment FsHub's own feed shows the pilot
  * taxiing out (`TAXI_OUT_PHASE`), regardless of how far off the flight's own deadline still is: most pilots depart well ahead of
  * their own deadline, so gating this purely on that deadline (as it originally was) could miss the point entirely - a flight that
- * took off hours early would never have been checked at all before it was already in the air.
+ * took off hours early would never have been checked at all before it was already in the air. That override still waits for the
+ * flight's own window to open (`availableFrom`), though: "ahead of the deadline" means early within the flight's own life, not
+ * before it is even flyable - a stray "taxiing" reading from FsHub the day before is not cause to send a mandatory message about
+ * a flight nobody could have legitimately started yet.
  *
  * Once told at all, a later change is told too - especially contact confirmed once then lost, which is exactly as much a
  * developing problem as never having it in the first place, and the entire reason this check exists at all.
@@ -232,8 +235,12 @@ export class DepartureWarnings {
           });
           // Only whoever is about to fly it themselves has a connection of their own to check - a backup isn't expected to be
           // sitting in a cockpit yet. Mandatory, so no notice-preference filter here, unlike `pending` above. Not filtered by
-          // whether this pilot was already told: once told at all, still watched for a later change - see the loop below.
-          const pendingRadar = radarEnabled ? all.filter((t) => t.kind === 'pilot' && this.radarFailedAt.ready(`${job.id}:${t.discordId}`, now)) : [];
+          // whether this pilot was already told: once told at all, still watched for a later change - see the loop below. A flight
+          // whose own window has not opened yet is left alone even if FsHub shows the pilot moving: that "taxiing out" override
+          // exists to catch someone departing ahead of their own deadline, not ahead of the flight's own available-from date
+          // (the same test `divertOverride.ts` uses for "not open yet").
+          const notOpenYet = job.availableFrom !== null && job.availableFrom > now;
+          const pendingRadar = radarEnabled && !notOpenYet ? all.filter((t) => t.kind === 'pilot' && this.radarFailedAt.ready(`${job.id}:${t.discordId}`, now)) : [];
           if (pending.length === 0 && pendingRadar.length === 0) {
             // `targets` above found nobody to check at all: every leg's sheet name, where it has one, isn't tied to exactly one
             // Discord account. The mandatory radar-contact check would otherwise silently never even notice this flight moving -
