@@ -182,7 +182,7 @@ export function airframeProblemText(problem: AirframeProblem): string {
       ? "Aeroconomy has no manifest for this leg right now, so flying it will not count towards the airline's economy."
       : problem.kind === 'not_assigned'
         ? "Aeroconomy's manifest for this leg has not been assigned to an aircraft yet, so flying it will not count towards the airline's economy as it stands."
-        : `Aeroconomy's manifest for this leg is assigned to a different aircraft (serial ${problem.manifestSerial}), not the one FsHub sees you in, so flying it will not count towards the airline's economy as it stands.`;
+        : `Aeroconomy's manifest for this leg is assigned to a different aircraft (serial ${problem.manifestSerial}) than the one FsHub currently sees you in. If you're already in the right one, this is usually FsHub's own detection catching up rather than anything wrong, and can take a few minutes. Please double-check your loaded manifest manually; if the right one is loaded, continue your flight as normal - you'll get another DM once Aeroconomy has caught up confirming it.`;
 }
 
 /** What the bot says, DMed to whoever holds the leg. */
