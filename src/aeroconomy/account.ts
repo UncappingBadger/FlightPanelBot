@@ -56,6 +56,11 @@ export interface AeroAircraft {
   systemsFailure?: boolean;
   /** Whether it is airborne right now (`airborne`). Absent when Aeroconomy does not say. */
   airborne?: boolean;
+  /** The contract this aircraft's currently loaded manifest belongs to, or null when it has none loaded - the same
+   *  `contract_manifest.contract_id` field `client.ts`'s `pilotAircraft` reads off the very same aircraft object, just reached
+   *  here without needing a pilot locked to it. Used by airframeMonitor.ts's idle-aircraft auto-manifest pass to tell an empty
+   *  aircraft already carrying a manifest apart from one it may safely load onto. */
+  contractId?: number | null;
 }
 
 /** One flight in an aircraft's logbook. */
@@ -131,6 +136,7 @@ const AircraftRow = z
     is_flyable: z.unknown().optional(),
     systems_failure: z.unknown().optional(),
     airborne: z.unknown().optional(),
+    contract_manifest: z.preprocess(objectOrMissing, z.object({ contract_id: z.number().nullish() }).passthrough().optional()),
   })
   .passthrough();
 
@@ -285,6 +291,7 @@ function aircraftFrom(raw: unknown): AeroAircraft | null {
     ...(typeof row.data.is_flyable === 'boolean' ? { isFlyable: row.data.is_flyable } : {}),
     ...(typeof row.data.systems_failure === 'boolean' ? { systemsFailure: row.data.systems_failure } : {}),
     ...(typeof row.data.airborne === 'boolean' ? { airborne: row.data.airborne } : {}),
+    ...(row.data.contract_manifest !== undefined ? { contractId: row.data.contract_manifest?.contract_id ?? null } : {}),
   };
 }
 

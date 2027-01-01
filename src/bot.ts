@@ -338,12 +338,20 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   // Built regardless of whether the feature is switched on (autoManifestOn, off by default): airframeMonitor.ts checks that
   // live on every attempt, the same way the other toggles here do.
   const aeroManifestWrite = config.fshubToken ? new AeroconomyManifestClient(config.fshubToken, { logger: log, userAgent: `FlightPanelBot/${process.env.FPB_VERSION ?? 'dev'}` }) : null;
+  // The airline's aircraft and their logbooks on Aeroconomy, read with the host's FsHub token, which Aeroconomy accepts too: when an admin asks
+  // for a profit check or the fleet, and by itself to check whose flight a hard landing was (see landingCheck.ts), and for the auto-manifest
+  // feature's own idle-aircraft pass below (airframeMonitor.ts's `checkIdleAircraft`). Reads only.
+  const aeroAccount = config.fshubToken ? new AeroconomyAccountClient(config.fshubToken, { logger: log, userAgent: `FlightPanelBot/${process.env.FPB_VERSION ?? 'dev'}` }) : null;
+  const profits = aeroAccount
+    ? new AirlineProfits({ store, account: aeroAccount, publicClient: aeroPublic, ...(fshub ? { fshub } : {}), onHeld: (panel, held) => tellDoubts({ store, send: async (discordId, content) => (await notifier?.dm(discordId, content)) === true, managers: managersOf, now: appNow, log }, panel, held), logger: log })
+    : null;
   // 1.0's airframe/manifest safety net, still being checked against real flights: see services/airframeMonitor.ts.
   const airframe = new AirframeMonitor({
     store,
     feed: liveFeed,
     aero: aeroPublic,
     ...(aeroManifestWrite ? { aeroWrite: aeroManifestWrite } : {}),
+    ...(profits ? { fleet: (panel: Panel) => profits.fleetCondition(panel) } : {}),
     send: sendDm,
     logger: log,
     refresher,
@@ -524,13 +532,6 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
     const realRedraw = panels.refresh.bind(panels);
     panels.refresh = (id, o) => perf.time('panel redraw', () => realRedraw(id, o));
   }
-
-  // The airline's aircraft and their logbooks on Aeroconomy, read with the host's FsHub token, which Aeroconomy accepts too: when an admin asks
-  // for a profit check or the fleet, and by itself to check whose flight a hard landing was (see landingCheck.ts). Reads only.
-  const aeroAccount = config.fshubToken ? new AeroconomyAccountClient(config.fshubToken, { logger: log, userAgent: `FlightPanelBot/${process.env.FPB_VERSION ?? 'dev'}` }) : null;
-  const profits = aeroAccount
-    ? new AirlineProfits({ store, account: aeroAccount, publicClient: aeroPublic, ...(fshub ? { fshub } : {}), onHeld: (panel, held) => tellDoubts({ store, send: async (discordId, content) => (await notifier?.dm(discordId, content)) === true, managers: managersOf, now: appNow, log }, panel, held), logger: log })
-    : null;
 
   const ctx: BotContext = {
     ...(sheetRetries ? { sheetRetries } : {}),

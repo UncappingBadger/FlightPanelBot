@@ -47,8 +47,10 @@ import { callsignCode, freshestOf, isMoving, matchFlight, namesOf } from './flig
 import { isFlying, type AirlineFlight, type LiveFeed } from '../fshub/liveFeed.js';
 import type { AeroconomyClient, AeroFlight } from '../aeroconomy/client.js';
 import type { AeroconomyManifestClient } from '../aeroconomy/manifestAssign.js';
+import type { AeroAircraft } from '../aeroconomy/account.js';
 import { legHolderId } from './pilotNames.js';
 import type { SourceRefresher } from './refresh.js';
+import { DAY_MS, startOfUtcDay } from './reminders.js';
 import { appNow, since } from '../util/clock.js';
 import { silentLogger, type Logger } from '../util/log.js';
 import { RetryGate } from '../util/retryGate.js';
@@ -66,6 +68,16 @@ const LOG_REMINDER_MS = 24 * 3_600_000;
 /** How often the auto-manifest feature (off by default - host/settings.ts's `autoManifest`) tries loading a still-unassigned
  *  manifest onto its pilot's own locked aircraft, per job - the cadence the owner asked for, not every 60-second poll. */
 export const AUTO_MANIFEST_RETRY_MS = 5 * MINUTE;
+
+/** How often the idle-aircraft half of the same feature (`checkIdleAircraft`) looks at an airline's whole fleet, per airline -
+ *  coarser than `AUTO_MANIFEST_RETRY_MS` above, since this needs a fresh read of every aircraft (`AirframeMonitorDeps.fleet`,
+ *  its own couple of Aeroconomy requests), not data already sitting in this service's own manifest cache. */
+export const IDLE_MANIFEST_CHECK_MS = 15 * MINUTE;
+
+/** How far a manifest's own landing window may disagree with a job's and still count as the same leg (`manifestForWindow`) -
+ *  the same tolerance services/aeroNumbers.ts's own `matchNumbers` gives a sheet row and Aeroconomy's window to differ by.
+ *  Kept as this file's own constant rather than imported, the same as `LOG_REMINDER_MS` above. */
+const WINDOW_TOLERANCE_MS = 2 * MINUTE;
 /** The phase FsHub reports the moment a flight starts rolling for departure (liveFeed.ts's GROUND_PHASES): the trigger to bring a flight's own manifest data forward, and (departureWarnings.ts) to fire the mandatory radar-contact check regardless of how far off the flight's own deadline still is. */
 export const TAXI_OUT_PHASE = 'taxiing_to_runway';
 
@@ -144,6 +156,24 @@ export function manifestForNow(manifests: readonly AeroFlight[], now: number, et
   return upcoming[0] ?? null;
 }
 
+/**
+ * The one manifest, of any flight number, whose own airports and landing window are this leg's - found without needing a live
+ * flight at all, unlike `manifestForNow` above (which picks among one flight number's recurring weekly instances by where
+ * *now* falls). Used by `checkIdleAircraft` for a job nobody is flying yet: its own dep/arr/availableFrom/deadline are all
+ * Aeroconomy needs to be asked, the same facts services/aeroNumbers.ts's own `matchNumbers` already matches a sheet row
+ * against to find its flight number. `'ambiguous'` when more than one manifest claims the same airports and window - never
+ * guessed between, the same restraint `matchNumbers` already applies to a sheet row with no number of its own. A cancelled
+ * earlier leg that left the real aircraft at the wrong airport shows up here as no match at all, rather than a mismatch to
+ * check separately: the departure airport is part of what "the same leg" already means to this match.
+ */
+export function manifestForWindow(manifests: readonly AeroFlight[], dep: string, arr: string, availableFrom: number, deadline: number): AeroFlight | 'ambiguous' | null {
+  const [d, a] = [dep.trim().toUpperCase(), arr.trim().toUpperCase()];
+  const hits = manifests.filter(
+    (m) => m.status !== 'cancelled' && m.dep === d && m.arr === a && Math.abs(m.start - availableFrom) <= WINDOW_TOLERANCE_MS && Math.abs(m.end - deadline) <= WINDOW_TOLERANCE_MS,
+  );
+  return hits.length === 0 ? null : hits.length > 1 ? 'ambiguous' : (hits[0] as AeroFlight);
+}
+
 /** Whether this live flight is one of the airline's own, before `isOwnFlight` would count it: no requirement to be flying or to have an ETA yet, since the whole point is to catch it from taxi-out. Still needs a filed route. */
 export function isOwnFlightEarly(f: AirlineFlight, abbr: string): boolean {
   const code = abbr.trim().toUpperCase();
@@ -185,6 +215,11 @@ export interface AirframeMonitorDeps {
    *  makes, kept to its own narrow interface the same way `send` is, so a reader can see where a write is possible. Left out,
    *  the auto-manifest feature can never act even when switched on in settings (there is simply nothing to write with). */
   aeroWrite?: Pick<AeroconomyManifestClient, 'loadManifest'>;
+  /** Every aircraft of the airline now, owned or leased (services/airlineProfits.ts's `fleetCondition`) - for the idle-aircraft
+   *  half of the auto-manifest feature (`checkIdleAircraft`), which needs to find an aircraft nobody is flying by its own tail
+   *  number, not only one a pilot happens to be locked to right now (`aero.pilotAircraft`, which the reactive half above uses
+   *  instead). Left out, that half never runs; the reactive, pilot-locked half is unaffected either way. */
+  fleet?: (panel: Panel) => Promise<{ aircraft: AeroAircraft[] }>;
   /** DMs the pilot holding the leg. Left out, problems are only computed and logged. */
   send?: SendDm;
   /** Brings a sheet-linked panel's own schedule forward the moment a pilot not already covered by an earlier such read starts
@@ -309,6 +344,11 @@ export class AirframeMonitor {
    *  read here as "may attempt now" / "just attempted", not literally "failed" (see `tryAutoAssignManifest`'s own doc comment):
    *  `RetryGate` is exactly the same back-off-per-key mechanism either way. */
   private readonly autoManifestGate = new RetryGate(AUTO_MANIFEST_RETRY_MS);
+  /** Throttles the idle-aircraft half of the auto-manifest feature (`checkIdleAircraft`) to once every `IDLE_MANIFEST_CHECK_MS`
+   *  per airline, not every 60-second poll - it needs a fresh read of the airline's whole fleet (`AirframeMonitorDeps.fleet`),
+   *  not data already sitting in this service's own manifest cache. `ready`/`fail` read the same way `autoManifestGate` above
+   *  does: "may attempt now" / "just attempted", regardless of what it found. */
+  private readonly idleManifestGate = new RetryGate(IDLE_MANIFEST_CHECK_MS);
 
   constructor(deps: AirframeMonitorDeps) {
     this.d = deps;
@@ -401,6 +441,7 @@ export class AirframeMonitor {
       if (!this.cacheRefreshedAt.has(entry.airlineId) && !this.warmupStartedAt.has(entry.airlineId)) this.warmupStartedAt.set(entry.airlineId, now);
       this.ensureCacheFresh(entry.airlineId, now);
       for (const panel of entry.panels) await this.checkPanel(panel, entry.airlineId, own, now, next);
+      await this.checkIdleAircraft(entry, now);
     }
 
     this.current = next;
@@ -728,6 +769,131 @@ export class AirframeMonitor {
     } catch (e) {
       this.log.debug(`[airframeMonitor] ${panel.airlineName} ${jobCode}: auto-manifest attempt failed`, e);
     }
+  }
+
+  /**
+   * The idle-aircraft half of the auto-manifest feature (off by default, the same switch as `tryAutoAssignManifest` above):
+   * once a tail number's own open jobs for today are all flown - or it never had any - loads the following day's first open
+   * job's own manifest onto that aircraft directly, so it is sitting there ready rather than waiting for a pilot to notice it
+   * missing once they taxi out. Per instruction: "at the end of the day or when all that day's manifests have been flown for
+   * that aircraft, ... load the first manifest for each aircraft for the following day" - the same three safeguards as the
+   * reactive half (tail number match, departure airport agreeing, never overriding an existing manifest), just reached from
+   * an aircraft sitting empty rather than a pilot already locked to one (see `tryIdleAutoAssignManifest`).
+   *
+   * "Today is done" is read the same way everywhere else here does a day (services/reminders.ts's `startOfUtcDay`/`DAY_MS`):
+   * the earliest still-open job for a tail number, by its own `availableFrom` - if that is today or already overdue, this
+   * tail number still has something due, so nothing is touched; only once the earliest open one is tomorrow or later is a
+   * load even tried, onto that one job. A tail number with no open jobs left at all, or whose earliest one gives no date to
+   * go by, is left alone too - nothing to act on, or nothing to safely tell which day it's for.
+   *
+   * Reads the airline's whole fleet (`AirframeMonitorDeps.fleet`) to find each aircraft by its own tail number - unlike the
+   * reactive half, there is no pilot locked to it to ask Aeroconomy through instead. That read is its own couple of
+   * Aeroconomy requests, so this whole pass is throttled to once every `IDLE_MANIFEST_CHECK_MS` per airline
+   * (`idleManifestGate`), not tried on every 60-second poll, and only one fleet read is made per pass however many tail
+   * numbers are due a look.
+   */
+  private async checkIdleAircraft(entry: { abbr: string; airlineId: number; panels: Panel[] }, now: number): Promise<void> {
+    if (this.d.autoManifestEnabled?.() !== true || !this.d.aeroWrite || !this.d.fleet) return;
+    if (!this.cacheRefreshedAt.has(entry.airlineId)) return; // nothing read yet to match a job's own window against
+    const gateKey = String(entry.airlineId);
+    if (!this.idleManifestGate.ready(gateKey, now)) return;
+    this.idleManifestGate.fail(gateKey, now); // marks the attempt itself - see `idleManifestGate`'s own doc comment.
+
+    const byTail = new Map<string, JobView[]>();
+    for (const panel of entry.panels) {
+      for (const view of this.d.store.listOpenJobViews(panel.id)) {
+        if (view.job.tailNumber) byTail.set(view.job.tailNumber, [...(byTail.get(view.job.tailNumber) ?? []), view]);
+      }
+    }
+    if (byTail.size === 0) return;
+
+    // Of each tail number's own open jobs, the earliest by availableFrom - and only when that one is not due until tomorrow
+    // or later is this tail number's "today" actually done; one with nothing dated to go on is left alone rather than guessed at.
+    const dayStart = startOfUtcDay(now);
+    const due: JobView[] = [];
+    for (const views of byTail.values()) {
+      const dated = views.filter((v) => v.job.availableFrom !== null).sort((a, b) => (a.job.availableFrom as number) - (b.job.availableFrom as number));
+      const next = dated[0];
+      if (next && (next.job.availableFrom as number) >= dayStart + DAY_MS) due.push(next);
+    }
+    if (due.length === 0) return;
+
+    let fleet: AeroAircraft[];
+    try {
+      fleet = (await this.d.fleet(entry.panels[0] as Panel)).aircraft;
+    } catch (e) {
+      this.log.debug(`[airframeMonitor] ${entry.abbr}: could not read the fleet for the idle-aircraft auto-manifest pass`, e);
+      return;
+    }
+
+    for (const view of due) {
+      const panel = entry.panels.find((p) => p.id === view.job.panelId);
+      if (!panel) continue;
+      try {
+        await this.tryIdleAutoAssignManifest(panel, entry.airlineId, fleet, view);
+      } catch (e) {
+        this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: idle-aircraft auto-manifest attempt failed`, e);
+      }
+    }
+  }
+
+  /**
+   * Loads a leg's own manifest onto the aircraft the airline's own sheet names for it (`view.job.tailNumber`), found in the
+   * airline's whole fleet rather than through a pilot already locked to it - see `checkIdleAircraft`'s own doc comment for
+   * why, and when this is even tried. Shares every safeguard `tryAutoAssignManifest` already applies for the reactive half
+   * of this feature: never onto an aircraft carrying any manifest already (`aircraft.contractId`), never guessed at when more
+   * than one manifest could be this leg's (`manifestForWindow`'s own `'ambiguous'`), and never for a leg whose matching
+   * manifest already has another aircraft's serial on it (nothing to apply - the same restriction `tryAutoAssignManifest`
+   * already has for `no_manifest`). Only for a job of exactly one leg: there is no live flight here to say which leg of a
+   * multi-leg job is current, so a job with more than one is simply left to the reactive check once it is actually flown.
+   */
+  private async tryIdleAutoAssignManifest(panel: Panel, airlineId: number, fleet: readonly AeroAircraft[], view: JobView): Promise<void> {
+    const tail = view.job.tailNumber;
+    if (!tail || !this.d.aeroWrite || view.job.availableFrom === null || view.job.deadline === null) return;
+    if (view.legs.length !== 1) {
+      this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: idle-aircraft auto-manifest - more than one leg, so there is no live flight to say which one is current; leaving this to the reactive check once it is actually flown`);
+      return;
+    }
+    const leg = view.legs[0]!;
+
+    const aircraft = fleet.find((a) => a.registration && sameTailNumber(a.registration, tail));
+    if (!aircraft) {
+      this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: idle-aircraft auto-manifest - no aircraft in this airline's own fleet carries tail number ${tail}`);
+      return;
+    }
+    if (typeof aircraft.contractId === 'number') {
+      this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: idle-aircraft auto-manifest - aircraft ${aircraft.registration ?? aircraft.serial} already has a manifest loaded (contract ${aircraft.contractId}), so leaving it alone rather than touching an existing entry`);
+      return;
+    }
+    // `contractId` left out entirely (as opposed to read and found null) means this fleet read did not actually say whether
+    // the aircraft already carries a manifest - not the same as confirming it has none. Never assumed safe either way.
+    if (aircraft.contractId === undefined) {
+      this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: idle-aircraft auto-manifest - this fleet read did not say whether aircraft ${aircraft.registration ?? aircraft.serial} already carries a manifest, so leaving it alone rather than assuming it does not`);
+      return;
+    }
+
+    const manifests = [...(this.cache.get(airlineId)?.byFlightNo.values() ?? [])].flat();
+    const manifest = manifestForWindow(manifests, leg.dep, leg.arr, view.job.availableFrom, view.job.deadline);
+    if (manifest === null) {
+      this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: idle-aircraft auto-manifest - no Aeroconomy manifest matches this leg's own airports and window`);
+      return;
+    }
+    if (manifest === 'ambiguous') {
+      this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: idle-aircraft auto-manifest - more than one Aeroconomy manifest matches this leg's own airports and window; not guessing which`);
+      return;
+    }
+    if (manifest.aircraftSerial !== undefined || manifest.id === undefined) {
+      this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: idle-aircraft auto-manifest - the matching manifest is already assigned elsewhere, or has no id to load with`);
+      return;
+    }
+
+    const outcome = await this.d.aeroWrite.loadManifest(airlineId, aircraft.serial, manifest.id);
+    if (!outcome.ok) {
+      this.log.debug(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: idle-aircraft auto-manifest - ${outcome.reason}`);
+      return;
+    }
+    manifest.aircraftSerial = outcome.serial;
+    this.log.info(`[airframeMonitor] ${panel.airlineName} ${view.job.code}: idle-aircraft auto-manifest loaded manifest ${manifest.id} onto aircraft ${outcome.serial} (${aircraft.registration}, tail number ${tail}) ahead of the following day`);
   }
 
   /** DMs whoever holds this leg, mandatorily: unless they have already been told about this episode, or a recent attempt to reach them already failed. */

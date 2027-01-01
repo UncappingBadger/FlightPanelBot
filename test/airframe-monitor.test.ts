@@ -8,16 +8,20 @@ import {
   AirframeMonitor,
   CACHE_REFRESH_MS,
   DETECTION_GRACE_MS,
+  IDLE_MANIFEST_CHECK_MS,
   MANIFEST_GRACE_MS,
   airframeProblem,
   isOwnFlightEarly,
   manifestForNow,
+  manifestForWindow,
   resolvedText,
   warningText,
   type AirframeProblem,
 } from '../src/services/airframeMonitor.js';
+import type { AeroAircraft } from '../src/aeroconomy/account.js';
 import type { LoadManifestOutcome } from '../src/aeroconomy/manifestAssign.js';
 import type { RefreshOutcome } from '../src/services/refresh.js';
+import { DAY_MS, startOfUtcDay } from '../src/services/reminders.js';
 import { HOUR, T0, USER_A, makeHarness, sj, type Harness } from './helpers.js';
 
 const MIN = 60_000;
@@ -97,6 +101,41 @@ describe("which of a flight number's manifests (it recurs weekly) covers right n
     const live = m({ start: 100, end: 200, aircraftSerial: 619 });
     const upcoming = m({ start: 200, end: 300, aircraftSerial: 42 });
     assert.deepEqual(manifestForNow([upcoming, live], 150, 280), live);
+  });
+});
+
+/* ------------------------------------------------------------------ manifestForWindow */
+
+describe("matching a leg's own airports and window to a manifest, with no live flight to go by", () => {
+  const m = (over: Partial<AeroFlight>): AeroFlight => ({ number: 'WLF480', dep: 'KORD', arr: 'KLAX', start: 1_000, end: 1_100, status: 'planned', ...over });
+
+  it('finds the one manifest whose airports and window are this leg\'s, whatever its flight number', () => {
+    const it1 = m({ number: 'WLF999' });
+    assert.deepEqual(manifestForWindow([it1], 'KORD', 'KLAX', 1_000, 1_100), it1);
+  });
+
+  it('is null when nothing matches', () => {
+    assert.equal(manifestForWindow([], 'KORD', 'KLAX', 1_000, 1_100), null);
+    assert.equal(manifestForWindow([m({ dep: 'KJFK' })], 'KORD', 'KLAX', 1_000, 1_100), null, 'wrong departure airport');
+    assert.equal(manifestForWindow([m({ start: 1_000 + 300_000, end: 1_100 + 300_000 })], 'KORD', 'KLAX', 1_000, 1_100), null, 'window far off');
+  });
+
+  it('is ambiguous when more than one manifest claims the same airports and window, and never guesses between them', () => {
+    const a = m({ number: 'WLF001' });
+    const b = m({ number: 'WLF002' });
+    assert.equal(manifestForWindow([a, b], 'KORD', 'KLAX', 1_000, 1_100), 'ambiguous');
+  });
+
+  it('tolerates a window a couple of minutes either side, the same as the sheet\'s own Aeroconomy-number matching', () => {
+    const close = m({ start: 1_000 + 90_000, end: 1_100 + 90_000 });
+    assert.deepEqual(manifestForWindow([close], 'KORD', 'KLAX', 1_000, 1_100), close, 'within tolerance');
+    const far = m({ start: 1_000 + 300_000, end: 1_100 + 300_000 });
+    assert.equal(manifestForWindow([far], 'KORD', 'KLAX', 1_000, 1_100), null, 'outside it');
+  });
+
+  it('never matches a cancelled manifest, and is case/space-insensitive on the airports', () => {
+    assert.equal(manifestForWindow([m({ status: 'cancelled' })], 'KORD', 'KLAX', 1_000, 1_100), null);
+    assert.deepEqual(manifestForWindow([m({})], ' kord ', ' klax ', 1_000, 1_100), m({}));
   });
 });
 
@@ -464,6 +503,12 @@ describe('AirframeMonitor: following the panels that follow flights live', () =>
     let write: FakeManifestWrite;
     let on: boolean;
     let auto: AirframeMonitor;
+    let fleetAircraft: AeroAircraft[];
+    let fleetCalls: Panel[];
+    const fleet = async (panel: Panel) => {
+      fleetCalls.push(panel);
+      return { aircraft: fleetAircraft };
+    };
     const advance = async (n = 1) => {
       h.clock.advance(n * MIN);
       await auto.run();
@@ -472,7 +517,9 @@ describe('AirframeMonitor: following the panels that follow flights live', () =>
     beforeEach(() => {
       write = new FakeManifestWrite();
       on = true;
-      auto = new AirframeMonitor({ store: h.store, feed, aero, aeroWrite: write, now: () => h.clock.now, autoManifestEnabled: () => on });
+      fleetAircraft = [];
+      fleetCalls = [];
+      auto = new AirframeMonitor({ store: h.store, feed, aero, aeroWrite: write, fleet, now: () => h.clock.now, autoManifestEnabled: () => on });
       aero.contracts = [{ id: 1, status: 'active', total: 1 }];
       aero.lock = { airlineId: AIRLINE, businessId: 1 };
       // The sheet's own assigned tail number for this leg, and a pilot locked to exactly that aircraft - the default
@@ -613,7 +660,118 @@ describe('AirframeMonitor: following the panels that follow flights live', () =>
       await advance(2);
       assert.deepEqual(write.calls, [], 'already has something loaded, so left alone regardless');
     });
+
+    describe("the idle-aircraft half: pre-loading an empty aircraft's following day", () => {
+    const TOMORROW = startOfUtcDay(NOW) + DAY_MS + HOUR;
+    const ac = (over: Partial<AeroAircraft> = {}): AeroAircraft => ({ serial: 619, registration: 'N619WF', type: null, ownerType: 'airline', ownerAirlineId: AIRLINE, businessId: 1, contractId: null, ...over });
+
+    beforeEach(() => {
+      feed.flights = []; // nobody flying at all - the whole point of this half
+      h.jobs.sync(pid(), [sj('b', 'EGLL-EGKK', { availableFrom: TOMORROW, deadline: TOMORROW + HOUR, tailNumber: 'N619WF' })]);
+      fleetAircraft = [ac()];
+    });
+
+    it("loads the following day's first leg onto the matching idle aircraft, found by its own airports and window rather than a live flight", async () => {
+      write.outcome = () => ({ ok: true, serial: 619 });
+      aero.manifestsByContract.set(1, [manifest({ number: 'WLF999', aircraftSerial: undefined, id: 701, dep: 'EGLL', arr: 'EGKK', start: TOMORROW, end: TOMORROW + HOUR })]);
+      await auto.run();
+      await auto.idle();
+      await advance(2);
+      assert.deepEqual(write.calls, [{ airlineId: AIRLINE, serial: 619, contractManifestId: 701 }]);
+      assert.equal(fleetCalls.length, 1, "read the fleet once to find the idle aircraft by its own tail number");
+    });
+
+    it('does nothing while switched off, the same as the reactive half', async () => {
+      on = false;
+      write.outcome = () => ({ ok: true, serial: 619 });
+      aero.manifestsByContract.set(1, [manifest({ number: 'WLF999', aircraftSerial: undefined, id: 701, dep: 'EGLL', arr: 'EGKK', start: TOMORROW, end: TOMORROW + HOUR })]);
+      await auto.run();
+      await auto.idle();
+      await advance(2);
+      assert.deepEqual(write.calls, []);
+      assert.deepEqual(fleetCalls, [], 'never even reads the fleet while switched off');
+    });
+
+    it("leaves a tail number alone while it still has a job due today (or overdue), even though another tail is free for tomorrow", async () => {
+      h.jobs.sync(pid(), [
+        sj('a', 'EGLL-EGKK', { availableFrom: NOW - HOUR, deadline: NOW + 2 * HOUR, tailNumber: 'N619WF' }), // today's, still open
+        sj('b', 'EGLL-EGKK', { availableFrom: TOMORROW, deadline: TOMORROW + HOUR, tailNumber: 'N619WF' }),
+      ]);
+      write.outcome = () => ({ ok: true, serial: 619 });
+      aero.manifestsByContract.set(1, [manifest({ number: 'WLF999', aircraftSerial: undefined, id: 701, dep: 'EGLL', arr: 'EGKK', start: TOMORROW, end: TOMORROW + HOUR })]);
+      await auto.run();
+      await auto.idle();
+      await advance(2);
+      assert.deepEqual(write.calls, [], "today's own job for this tail is not flown yet, so tomorrow's is left alone");
+      assert.deepEqual(fleetCalls, [], 'nothing was due, so the fleet was never even read');
+    });
+
+    it('never loads onto an aircraft that already carries a manifest, found or not', async () => {
+      fleetAircraft = [ac({ contractId: 99 })];
+      write.outcome = () => ({ ok: true, serial: 619 });
+      aero.manifestsByContract.set(1, [manifest({ number: 'WLF999', aircraftSerial: undefined, id: 701, dep: 'EGLL', arr: 'EGKK', start: TOMORROW, end: TOMORROW + HOUR })]);
+      await auto.run();
+      await auto.idle();
+      await advance(2);
+      assert.deepEqual(write.calls, [], 'already has something loaded, so left alone regardless');
+    });
+
+    it('never assumes an aircraft has no manifest just because the fleet read did not say either way', async () => {
+      fleetAircraft = [ac({ contractId: undefined })];
+      write.outcome = () => ({ ok: true, serial: 619 });
+      aero.manifestsByContract.set(1, [manifest({ number: 'WLF999', aircraftSerial: undefined, id: 701, dep: 'EGLL', arr: 'EGKK', start: TOMORROW, end: TOMORROW + HOUR })]);
+      await auto.run();
+      await auto.idle();
+      await advance(2);
+      assert.deepEqual(write.calls, [], 'unknown is never treated as "none"');
+    });
+
+    it('does nothing when no aircraft in the fleet carries the sheet\'s own tail number', async () => {
+      fleetAircraft = [ac({ registration: 'N999ZZ' })];
+      write.outcome = () => ({ ok: true, serial: 619 });
+      aero.manifestsByContract.set(1, [manifest({ number: 'WLF999', aircraftSerial: undefined, id: 701, dep: 'EGLL', arr: 'EGKK', start: TOMORROW, end: TOMORROW + HOUR })]);
+      await auto.run();
+      await auto.idle();
+      await advance(2);
+      assert.deepEqual(write.calls, []);
+    });
+
+    it('never guesses when more than one manifest matches the same leg\'s airports and window', async () => {
+      write.outcome = () => ({ ok: true, serial: 619 });
+      aero.manifestsByContract.set(1, [
+        manifest({ number: 'WLF998', aircraftSerial: undefined, id: 701, dep: 'EGLL', arr: 'EGKK', start: TOMORROW, end: TOMORROW + HOUR }),
+        manifest({ number: 'WLF999', aircraftSerial: undefined, id: 702, dep: 'EGLL', arr: 'EGKK', start: TOMORROW, end: TOMORROW + HOUR }),
+      ]);
+      await auto.run();
+      await auto.idle();
+      await advance(2);
+      assert.deepEqual(write.calls, [], 'two manifests could both be it - never guessed between them');
+    });
+
+    it("leaves a multi-leg job alone: there is no live flight to say which of its legs is current", async () => {
+      h.jobs.sync(pid(), [sj('b', 'EGLL-EGKK-EGCC', { availableFrom: TOMORROW, deadline: TOMORROW + 2 * HOUR, tailNumber: 'N619WF' })]);
+      write.outcome = () => ({ ok: true, serial: 619 });
+      aero.manifestsByContract.set(1, [manifest({ number: 'WLF999', aircraftSerial: undefined, id: 701, dep: 'EGLL', arr: 'EGKK', start: TOMORROW, end: TOMORROW + HOUR })]);
+      await auto.run();
+      await auto.idle();
+      await advance(2);
+      assert.deepEqual(write.calls, [], 'more than one leg, so left to the reactive check once actually flown');
+    });
+
+    it('reads the fleet only once every IDLE_MANIFEST_CHECK_MS per airline, not on every 60-second poll', async () => {
+      write.outcome = () => ({ ok: true, serial: 619 });
+      aero.manifestsByContract.set(1, [manifest({ number: 'WLF999', aircraftSerial: undefined, id: 701, dep: 'EGLL', arr: 'EGKK', start: TOMORROW, end: TOMORROW + HOUR })]);
+      await auto.run();
+      await auto.idle();
+      assert.equal(fleetCalls.length, 1, 'the first pass, right away');
+      await advance(1);
+      await advance(1);
+      assert.equal(fleetCalls.length, 1, 'not read again on the very next polls');
+      await advance(IDLE_MANIFEST_CHECK_MS / MIN);
+      assert.equal(fleetCalls.length, 2, 'read again once the gate has elapsed');
+    });
   });
+});
 
   it("does not lock a landing window that will not open before this flight is due to land", async () => {
     aero.contracts = [{ id: 1, status: 'active', total: 1 }];
