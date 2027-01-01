@@ -32,6 +32,11 @@ export interface HostSettings {
   preflightManifest?: boolean;
   /** False when the owner has switched off the early/late landing-time advisory (services/flightAdvisor.ts). Absent (and not written) otherwise: it is on. */
   flightAdvisory?: boolean;
+  /** True when the owner has switched the auto-manifest feature on (services/airframeMonitor.ts's `tryAutoAssignManifest`):
+   *  every 5 minutes, silently loads a still-unassigned Aeroconomy manifest onto its pilot's own locked aircraft, rather than
+   *  only waiting and warning. Absent (and not written) otherwise: it is off - this is the one feature here that defaults off,
+   *  since unlike the others it writes to Aeroconomy's own records rather than only reading them. */
+  autoManifest?: boolean;
   /**
    * Optional: the host's FsHub personal access token. With it the bot checks the pilot IDs people type and
    * can read an airline's FsHub roster. Empty means the bot never contacts FsHub. (Older versions kept a
@@ -82,6 +87,7 @@ const FileSchema = z.object({
   preflightLocked: z.boolean().default(true).catch(true),
   preflightManifest: z.boolean().default(true).catch(true),
   flightAdvisory: z.boolean().default(true).catch(true),
+  autoManifest: z.boolean().default(false).catch(false),
   fshubAccessToken: z.string().default('').catch(''),
   dailyNoteUserId: z.string().default('').catch(''),
   dailyNoteFromHour: z.number().int().min(0).max(23).default(14).catch(14),
@@ -152,6 +158,7 @@ export function loadSettings(paths: HostPaths): HostSettings {
     ...(parsed.preflightLocked ? {} : { preflightLocked: false }),
     ...(parsed.preflightManifest ? {} : { preflightManifest: false }),
     ...(parsed.flightAdvisory ? {} : { flightAdvisory: false }),
+    ...(parsed.autoManifest ? { autoManifest: true } : {}),
     fshubAccessToken: normalizeFsHubToken(parsed.fshubAccessToken),
     ...(/^\d{15,21}$/.test(noteUser) ? { dailyNote: { userId: noteUser, ...dailyHours(parsed.dailyNoteFromHour, parsed.dailyNoteToHour) } } : {}),
     ...(channel || clientId

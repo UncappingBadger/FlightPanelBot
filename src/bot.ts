@@ -67,6 +67,7 @@ import { DiagnosticsConsole } from './discord/diagnosticsConsole.js';
 import { BUILT_IN_DIAGNOSTICS_USER } from './util/builtInNote.js';
 import { AeroconomyGateway, NotConnectedGateway } from './services/payGateway.js';
 import { AeroconomyPaymentsClient } from './aeroconomy/payments.js';
+import { AeroconomyManifestClient } from './aeroconomy/manifestAssign.js';
 import { Payroll } from './services/payrollService.js';
 import { AeroNumbers } from './services/aeroNumbers.js';
 import { HealthLog } from './services/health.js';
@@ -127,6 +128,9 @@ export interface StartOptions {
   /** Whether the early/late landing-time advisory (services/flightAdvisor.ts) is switched on, same idiom. Absent, or
    *  returning anything but `false`: it is on. */
   flightAdvisoryOn?: () => boolean;
+  /** Whether the auto-manifest feature (services/airframeMonitor.ts's `tryAutoAssignManifest`) is switched on, same idiom
+   *  but inverted: absent, or returning anything but `true`, means off - it defaults off, unlike the others above. */
+  autoManifestOn?: () => boolean;
   /** How long to wait for Discord to finish connecting after logging in. */
   readyTimeoutMs?: number;
 }
@@ -329,8 +333,23 @@ export async function startBot(config: Config, opts: StartOptions = {}): Promise
   const banking = new BankingService({ store, client: new AeroconomyBankingClient({ logger: log, userAgent: `FlightPanelBot/${process.env.FPB_VERSION ?? 'dev'}` }), box, send: sendDm, logger: log });
   let twitch: TwitchBridge | null = null;
   panels.etas = etas;
+  // The one write the auto-manifest feature makes (services/airframeMonitor.ts's tryAutoAssignManifest), with the host's own
+  // FsHub token as the bearer Aeroconomy accepts - same token, same conditional-on-having-one pattern as aeroAccount below.
+  // Built regardless of whether the feature is switched on (autoManifestOn, off by default): airframeMonitor.ts checks that
+  // live on every attempt, the same way the other toggles here do.
+  const aeroManifestWrite = config.fshubToken ? new AeroconomyManifestClient(config.fshubToken, { logger: log, userAgent: `FlightPanelBot/${process.env.FPB_VERSION ?? 'dev'}` }) : null;
   // 1.0's airframe/manifest safety net, still being checked against real flights: see services/airframeMonitor.ts.
-  const airframe = new AirframeMonitor({ store, feed: liveFeed, aero: aeroPublic, send: sendDm, logger: log, refresher, enabled: () => opts.preflightManifestOn?.() !== false });
+  const airframe = new AirframeMonitor({
+    store,
+    feed: liveFeed,
+    aero: aeroPublic,
+    ...(aeroManifestWrite ? { aeroWrite: aeroManifestWrite } : {}),
+    send: sendDm,
+    logger: log,
+    refresher,
+    enabled: () => opts.preflightManifestOn?.() !== false,
+    autoManifestEnabled: () => opts.autoManifestOn?.() === true,
+  });
   const departures = new DepartureWarnings(store, jobs, new FlightTimes(store, airports), async (discordId, content) => (await notifier?.dm(discordId, content)) === true, {
     logger: log,
     live,

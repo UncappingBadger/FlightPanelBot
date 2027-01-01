@@ -4,6 +4,7 @@ import type { AeroContract, AeroFlight } from '../src/aeroconomy/client.js';
 import type { Panel } from '../src/db/store.js';
 import { LiveFeedError, type AirlineFlight } from '../src/fshub/liveFeed.js';
 import {
+  AUTO_MANIFEST_RETRY_MS,
   AirframeMonitor,
   CACHE_REFRESH_MS,
   DETECTION_GRACE_MS,
@@ -15,6 +16,7 @@ import {
   warningText,
   type AirframeProblem,
 } from '../src/services/airframeMonitor.js';
+import type { LoadManifestOutcome } from '../src/aeroconomy/manifestAssign.js';
 import type { RefreshOutcome } from '../src/services/refresh.js';
 import { HOUR, T0, USER_A, makeHarness, sj, type Harness } from './helpers.js';
 
@@ -181,6 +183,15 @@ class FakeAero {
   /** `null` (no lock), an owner, or a function to throw/compute one - the same shapes the real client's own callers handle. */
   lock: { airlineId: number; businessId: number } | null | (() => { airlineId: number; businessId: number } | null) = null;
   lockCalls: number[] = [];
+  /** What `pilotAircraft` answers beyond `lock`'s own airline/business - null (unknown) by default, or a fixed value, or a
+   *  function to compute one, the same shapes `lock` allows. Most tests only care about `lock` itself (the `not_detected`
+   *  fast path), so leaving this unset makes `pilotAircraft`'s serial null, which never matches a manifest's own serial and
+   *  so never falsely satisfies the `wrong_aircraft` fast path either. */
+  aircraftExtra:
+    | { serial?: number | null; registration?: string | null; icao?: string | null; model?: string | null; airborne?: boolean | null; contractId?: number | null }
+    | null
+    | (() => { serial?: number | null; registration?: string | null; icao?: string | null; model?: string | null; airborne?: boolean | null; contractId?: number | null } | null) = null;
+  pilotAircraftCalls: number[] = [];
   async airlineContracts(_airlineId: number) {
     return this.contracts;
   }
@@ -191,6 +202,34 @@ class FakeAero {
   async pilotAircraftOwner(pilotId: number) {
     this.lockCalls.push(pilotId);
     return typeof this.lock === 'function' ? this.lock() : this.lock;
+  }
+  async pilotAircraft(pilotId: number) {
+    this.pilotAircraftCalls.push(pilotId);
+    const owner = typeof this.lock === 'function' ? this.lock() : this.lock;
+    if (!owner) return null;
+    const extra = typeof this.aircraftExtra === 'function' ? this.aircraftExtra() : this.aircraftExtra;
+    return {
+      airlineId: owner.airlineId,
+      businessId: owner.businessId,
+      serial: extra?.serial ?? null,
+      registration: extra?.registration ?? null,
+      icao: extra?.icao ?? null,
+      model: extra?.model ?? null,
+      airborne: extra?.airborne ?? null,
+      contractId: extra?.contractId ?? null,
+    };
+  }
+}
+
+class FakeManifestWrite {
+  /** `null` (no answer queued - a test that does not expect a call leaves this as the default) or a function to compute one,
+   *  so a test can answer differently across attempts, or throw to simulate the request itself failing. */
+  outcome: (() => LoadManifestOutcome) | null = null;
+  calls: Array<{ airlineId: number; serial: number; contractManifestId: number }> = [];
+  async loadManifest(airlineId: number, serial: number, contractManifestId: number): Promise<LoadManifestOutcome> {
+    this.calls.push({ airlineId, serial, contractManifestId });
+    if (!this.outcome) throw new Error('FakeManifestWrite: no outcome queued for this test');
+    return this.outcome();
   }
 }
 
@@ -421,6 +460,128 @@ describe('AirframeMonitor: following the panels that follow flights live', () =>
     assert.deepEqual(mon.forJob(idOf('a')), { kind: 'not_assigned' }, 'escalates once MANIFEST_GRACE_MS has passed since it actually departed');
   });
 
+  describe('the auto-manifest feature (off by default)', () => {
+    let write: FakeManifestWrite;
+    let on: boolean;
+    let auto: AirframeMonitor;
+    const advance = async (n = 1) => {
+      h.clock.advance(n * MIN);
+      await auto.run();
+    };
+
+    beforeEach(() => {
+      write = new FakeManifestWrite();
+      on = true;
+      auto = new AirframeMonitor({ store: h.store, feed, aero, aeroWrite: write, now: () => h.clock.now, autoManifestEnabled: () => on });
+      aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+      aero.lock = { airlineId: AIRLINE, businessId: 1 };
+      // The sheet's own assigned tail number for this leg, and a pilot locked to exactly that aircraft - the default
+      // happy-path case. Tests of the tail-number check itself override one or the other.
+      h.jobs.sync(pid(), [sj('a', 'EGLL-EGKK', { availableFrom: NOW - HOUR, deadline: NOW + 2 * HOUR, tailNumber: 'N619WF' })]);
+      aero.aircraftExtra = { serial: 619, registration: 'N619WF' };
+      feed.flights = [flight()]; // aeroconomySerial 619, already departed (cruise) - see the module doc on `departed`
+    });
+
+    it("loads a still-unassigned manifest onto the pilot's own locked aircraft once switched on, and reflects it at once rather than waiting for the next manifest reread", async () => {
+      write.outcome = () => ({ ok: true, serial: 619 });
+      aero.manifestsByContract.set(1, [manifest({ aircraftSerial: undefined, id: 701 })]);
+      await auto.run();
+      await auto.idle();
+      await advance(2);
+      assert.equal(auto.forJob(idOf('a')), null, 'resolved at once: no need to wait for a problem to ever be reported');
+      assert.deepEqual(write.calls, [{ airlineId: AIRLINE, serial: 619, contractManifestId: 701 }]);
+    });
+
+    it('does nothing at all while switched off (the default), leaving the existing wait-and-warn behaviour exactly as it was', async () => {
+      on = false;
+      write.outcome = () => ({ ok: true, serial: 619 });
+      aero.manifestsByContract.set(1, [manifest({ aircraftSerial: undefined, id: 701 })]);
+      await auto.run();
+      await auto.idle();
+      await advance(2);
+      await advance(MANIFEST_GRACE_MS / MIN);
+      assert.deepEqual(auto.forJob(idOf('a')), { kind: 'not_assigned' }, 'escalates to the ordinary warning, exactly as without the feature');
+      assert.deepEqual(write.calls, [], 'never even asked');
+    });
+
+    it('has nothing to apply for no_manifest: there is no manifest id to load, so it is never even tried', async () => {
+      // No contracts at all: a genuine no_manifest, not an unassigned one.
+      aero.contracts = [];
+      await auto.run();
+      await auto.idle();
+      await advance(2);
+      await advance(MANIFEST_GRACE_MS / MIN);
+      assert.deepEqual(auto.forJob(idOf('a')), { kind: 'no_manifest' });
+      assert.deepEqual(write.calls, []);
+    });
+
+    it("does not load anything, and does not crash the poll, when the pilot is not (yet) locked to an eligible aircraft of this airline", async () => {
+      aero.lock = null;
+      aero.manifestsByContract.set(1, [manifest({ aircraftSerial: undefined, id: 701 })]);
+      await auto.run();
+      await auto.idle();
+      await advance(2);
+      assert.deepEqual(write.calls, [], 'nothing to load onto');
+      assert.deepEqual(auto.forJob(idOf('a')), null, 'still within its own grace period either way');
+    });
+
+    it('tries again only once every AUTO_MANIFEST_RETRY_MS per job, not on every 60-second poll', async () => {
+      let attempts = 0;
+      write.outcome = () => (attempts++, { ok: false, status: 422, reason: 'Aeroconomy refused to load the manifest (unavailable or ineligible).' });
+      aero.manifestsByContract.set(1, [manifest({ aircraftSerial: undefined, id: 701 })]);
+      await auto.run();
+      await auto.idle();
+      await advance(2);
+      assert.equal(write.calls.length, 1, 'the first attempt, right away');
+      await advance(1);
+      await advance(1);
+      assert.equal(write.calls.length, 1, 'not tried again on the very next polls');
+      await advance(AUTO_MANIFEST_RETRY_MS / MIN);
+      assert.equal(write.calls.length, 2, 'tried again once the gate has elapsed');
+    });
+
+    it('never replaces a manifest already correctly assigned: only a genuine not_assigned miss is ever loaded', async () => {
+      write.outcome = () => ({ ok: true, serial: 619 });
+      aero.manifestsByContract.set(1, [manifest()]); // already assigned to 619, same as the flight's own serial
+      await auto.run();
+      await auto.idle();
+      await advance(2);
+      assert.deepEqual(write.calls, [], 'nothing was wrong, so nothing was sent');
+    });
+
+    it("never loads onto whatever aircraft the pilot happens to be in - only the one the sheet assigns this leg", async () => {
+      aero.aircraftExtra = { serial: 619, registration: 'N999ZZ' }; // locked to one of the airline's own, but not the one the sheet names for 'a'
+      write.outcome = () => ({ ok: true, serial: 619 });
+      aero.manifestsByContract.set(1, [manifest({ aircraftSerial: undefined, id: 701 })]);
+      await auto.run();
+      await auto.idle();
+      await advance(2);
+      assert.deepEqual(write.calls, [], "wrong tail number for this leg, even though it's an eligible aircraft of this airline");
+      assert.deepEqual(auto.forJob(idOf('a')), null, 'still within its own grace period either way');
+    });
+
+    it('does nothing at all for a leg the sheet gives no tail number for - nothing specific to confirm the aircraft against', async () => {
+      h.jobs.sync(pid(), [sj('a', 'EGLL-EGKK', { availableFrom: NOW - HOUR, deadline: NOW + 2 * HOUR, tailNumber: null })]);
+      write.outcome = () => ({ ok: true, serial: 619 });
+      aero.manifestsByContract.set(1, [manifest({ aircraftSerial: undefined, id: 701 })]);
+      await auto.run();
+      await auto.idle();
+      await advance(2);
+      assert.deepEqual(write.calls, [], 'no sheet-assigned tail number for this leg, so never even asked Aeroconomy');
+    });
+
+    it("matches the sheet's tail number regardless of case, dashes or spacing", async () => {
+      h.jobs.sync(pid(), [sj('a', 'EGLL-EGKK', { availableFrom: NOW - HOUR, deadline: NOW + 2 * HOUR, tailNumber: ' n-619-wf ' })]);
+      aero.aircraftExtra = { serial: 619, registration: 'N619WF' };
+      write.outcome = () => ({ ok: true, serial: 619 });
+      aero.manifestsByContract.set(1, [manifest({ aircraftSerial: undefined, id: 701 })]);
+      await auto.run();
+      await auto.idle();
+      await advance(2);
+      assert.deepEqual(write.calls, [{ airlineId: AIRLINE, serial: 619, contractManifestId: 701 }], 'same tail number, just written differently');
+    });
+  });
+
   it("does not lock a landing window that will not open before this flight is due to land", async () => {
     aero.contracts = [{ id: 1, status: 'active', total: 1 }];
     aero.manifestsByContract.set(1, [manifest({ start: NOW + 150 * MIN, end: NOW + 160 * MIN })]);
@@ -540,6 +701,60 @@ describe('AirframeMonitor: following the panels that follow flights live', () =>
     await mon.idle();
     await minute(2);
     assert.deepEqual(mon.forJob(idOf('a')), { kind: 'wrong_aircraft', manifestSerial: 42 });
+  });
+
+  it("does not flag the wrong aircraft at all when Aeroconomy's own pilot page already agrees with the manifest's serial - the live feed is just slow to catch up", async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest({ aircraftSerial: 42 })]);
+    aero.lock = { airlineId: AIRLINE, businessId: 1 };
+    aero.aircraftExtra = { serial: 42 };
+    feed.flights = [flight()]; // the feed's own aeroconomySerial (619) still disagrees
+    await mon.run();
+    await mon.idle();
+    await minute(2);
+    assert.equal(mon.forJob(idOf('a')), null, "Aeroconomy's own record settles it sooner");
+    assert.deepEqual(aero.pilotAircraftCalls, [7001]);
+  });
+
+  it("still flags the wrong aircraft when Aeroconomy's own pilot page disagrees too, is locked to another airline, or cannot be asked", async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest({ aircraftSerial: 42 })]);
+    feed.flights = [flight()];
+
+    aero.lock = { airlineId: AIRLINE, businessId: 1 };
+    aero.aircraftExtra = { serial: 619 }; // agrees with the feed, not the manifest
+    await mon.run();
+    await mon.idle();
+    await minute(2);
+    assert.deepEqual(mon.forJob(idOf('a')), { kind: 'wrong_aircraft', manifestSerial: 42 });
+
+    aero.lock = { airlineId: 9999, businessId: 1 }; // locked, but to a different airline
+    aero.aircraftExtra = { serial: 42 };
+    await minute(1);
+    assert.deepEqual(mon.forJob(idOf('a')), { kind: 'wrong_aircraft', manifestSerial: 42 });
+
+    aero.lock = null;
+    await minute(1);
+    assert.deepEqual(mon.forJob(idOf('a')), { kind: 'wrong_aircraft', manifestSerial: 42 });
+
+    aero.lock = () => {
+      throw new Error('Aeroconomy is down');
+    };
+    await minute(1);
+    assert.deepEqual(mon.forJob(idOf('a')), { kind: 'wrong_aircraft', manifestSerial: 42 }, 'a failed check is the same as no match, not an error for the whole poll');
+  });
+
+  it('does not try the serial cross-check at all for a flight with no FsHub pilot ID to ask about', async () => {
+    aero.contracts = [{ id: 1, status: 'active', total: 1 }];
+    aero.manifestsByContract.set(1, [manifest({ aircraftSerial: 42 })]);
+    aero.lock = { airlineId: AIRLINE, businessId: 1 };
+    aero.aircraftExtra = { serial: 42 };
+    feed.flights = [flight({ pilotId: null })];
+    await mon.run();
+    await mon.idle();
+    await minute(2);
+    assert.deepEqual(mon.forJob(idOf('a')), { kind: 'wrong_aircraft', manifestSerial: 42 });
+    assert.deepEqual(aero.pilotAircraftCalls, []);
   });
 
   it('clears the problem once it is fixed', async () => {

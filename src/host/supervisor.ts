@@ -224,6 +224,7 @@ export class Supervisor {
         preflightLockedOn: () => loadSettings(this.o.paths).preflightLocked !== false,
         preflightManifestOn: () => loadSettings(this.o.paths).preflightManifest !== false,
         flightAdvisoryOn: () => loadSettings(this.o.paths).flightAdvisory !== false,
+        autoManifestOn: () => loadSettings(this.o.paths).autoManifest === true,
         onServers: (servers) => {
           if (generation !== this.generation) return;
           this.servers = servers;

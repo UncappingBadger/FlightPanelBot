@@ -46,6 +46,7 @@ import type { SendDm } from './departureWarnings.js';
 import { callsignCode, freshestOf, isMoving, matchFlight, namesOf } from './flightEtas.js';
 import { isFlying, type AirlineFlight, type LiveFeed } from '../fshub/liveFeed.js';
 import type { AeroconomyClient, AeroFlight } from '../aeroconomy/client.js';
+import type { AeroconomyManifestClient } from '../aeroconomy/manifestAssign.js';
 import { legHolderId } from './pilotNames.js';
 import type { SourceRefresher } from './refresh.js';
 import { appNow, since } from '../util/clock.js';
@@ -59,6 +60,9 @@ export const CACHE_REFRESH_MS = 15 * MINUTE;
 const POLL_MS = 60_000;
 /** After a warning DM could not be delivered (closed DMs), try again after this long, same as flightAdvisor's own retry. */
 const RETRY_AFTER_FAILURE_MS = 10 * MINUTE;
+/** How often the auto-manifest feature (off by default - host/settings.ts's `autoManifest`) tries loading a still-unassigned
+ *  manifest onto its pilot's own locked aircraft, per job - the cadence the owner asked for, not every 60-second poll. */
+export const AUTO_MANIFEST_RETRY_MS = 5 * MINUTE;
 /** The phase FsHub reports the moment a flight starts rolling for departure (liveFeed.ts's GROUND_PHASES): the trigger to bring a flight's own manifest data forward, and (departureWarnings.ts) to fire the mandatory radar-contact check regardless of how far off the flight's own deadline still is. */
 export const TAXI_OUT_PHASE = 'taxiing_to_runway';
 
@@ -150,6 +154,14 @@ function trackingKey(jobId: number, pilotId: number | null): string {
   return `${jobId}:${pilotId ?? 'none'}`;
 }
 
+/** Loose equality for a tail number against Aeroconomy's own `registration` - see `tryAutoAssignManifest`. The sheet's own
+ *  column (`Job.tailNumber`) is read verbatim (`jobs/sheet.ts`'s `str()`), with whatever casing, dashes or spacing the
+ *  airline's own sheet happens to use, so only the letters and digits themselves are compared. */
+function sameTailNumber(a: string, b: string): boolean {
+  const norm = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return norm(a) === norm(b);
+}
+
 /** One flight-number's worth of manifests, and which contract they came from (so a later look at just this flight number is one contract's manifests, not every contract). */
 interface Cached {
   byFlightNo: Map<string, AeroFlight[]>;
@@ -159,7 +171,11 @@ interface Cached {
 export interface AirframeMonitorDeps {
   store: Store;
   feed: Pick<LiveFeed, 'airlineFlights'>;
-  aero: Pick<AeroconomyClient, 'airlineContracts' | 'manifests' | 'pilotAircraftOwner'>;
+  aero: Pick<AeroconomyClient, 'airlineContracts' | 'manifests' | 'pilotAircraftOwner' | 'pilotAircraft'>;
+  /** Loads a still-unassigned manifest onto its pilot's own aircraft (`tryAutoAssignManifest`) - the one write this service
+   *  makes, kept to its own narrow interface the same way `send` is, so a reader can see where a write is possible. Left out,
+   *  the auto-manifest feature can never act even when switched on in settings (there is simply nothing to write with). */
+  aeroWrite?: Pick<AeroconomyManifestClient, 'loadManifest'>;
   /** DMs the pilot holding the leg. Left out, problems are only computed and logged. */
   send?: SendDm;
   /** Brings a sheet-linked panel's own schedule forward the moment a pilot not already covered by an earlier such read starts
@@ -172,6 +188,9 @@ export interface AirframeMonitorDeps {
    *  without a restart. Left out, or returning anything but `false`, means on. Off, `run()` does no feed or Aeroconomy reads at
    *  all for this check and clears whatever it last knew, rather than leaving stale statuses behind. */
   enabled?: () => boolean;
+  /** The server owner's own on/off switch for the auto-manifest feature (the Auto-manifest settings page), read live. Off by
+   *  default: left out, or returning anything but `true`, means off - `tryAutoAssignManifest` never writes anything. */
+  autoManifestEnabled?: () => boolean;
 }
 
 /** The problem itself, in words, with no heading: shared by `warningText` and the preflight checklist (preflightCheck.ts). */
@@ -278,6 +297,10 @@ export class AirframeMonitor {
    *  didn't resolve. */
   private readonly loggedAmbiguousSheetName = new Set<string>();
   private readonly failedAt = new RetryGate(RETRY_AFTER_FAILURE_MS);
+  /** Throttles the auto-manifest feature to trying a given job at most once every `AUTO_MANIFEST_RETRY_MS` - `ready`/`fail`
+   *  read here as "may attempt now" / "just attempted", not literally "failed" (see `tryAutoAssignManifest`'s own doc comment):
+   *  `RetryGate` is exactly the same back-off-per-key mechanism either way. */
+  private readonly autoManifestGate = new RetryGate(AUTO_MANIFEST_RETRY_MS);
 
   constructor(deps: AirframeMonitorDeps) {
     this.d = deps;
@@ -512,6 +535,19 @@ export class AirframeMonitor {
     // own serial and so is left to catch up in its own time.
     if (problem?.kind === 'not_detected' && flight.pilotId !== null && (await this.isLockedToThisAirline(flight.pilotId, airlineId))) {
       problem = !manifest ? { kind: 'no_manifest' } : manifest.aircraftSerial === undefined ? { kind: 'not_assigned' } : null;
+    } else if (problem?.kind === 'wrong_aircraft' && flight.pilotId !== null && (await this.matchesAssignedSerial(flight.pilotId, airlineId, problem.manifestSerial))) {
+      // The live feed's own serial can lag behind Aeroconomy's own record of the aircraft the pilot is actually in by as much
+      // as the better part of an hour (confirmed live, 2027-01-01, WolfAir Aviation, WLF484: Aeroconomy's own pilot page had
+      // already settled on the correct aircraft while the feed still reported a different, stale one for the same flight) -
+      // so a `wrong_aircraft` miss is also checked directly against that same record before being treated as real.
+      problem = null;
+    } else if (problem?.kind === 'not_assigned' && manifest) {
+      // Aeroconomy's manifest exists but has not been assigned to an aircraft yet - if the owner has switched the
+      // auto-manifest feature on, try to fix that directly rather than only wait and warn (see `tryAutoAssignManifest`).
+      // Only ever onto the aircraft the airline's own sheet names for this leg (`view.job.tailNumber`) - never onto
+      // whatever aircraft the pilot merely happens to be sitting in.
+      await this.tryAutoAssignManifest(panel, airlineId, flight, manifest, jobId, view.job.code, view.job.tailNumber, now);
+      problem = airframeProblem(flight, manifest);
     }
 
     if (!problem) {
@@ -580,6 +616,80 @@ export class AirframeMonitor {
     } catch (e) {
       this.log.debug(`[airframeMonitor] Could not check Aeroconomy's own lock for pilot ${pilotId}`, e);
       return false;
+    }
+  }
+
+  /** Whether Aeroconomy's own public per-pilot aircraft record (not the live feed) already agrees the pilot is in the exact
+   *  aircraft serial the leg's manifest has assigned - see `checkFlight`'s use of this against a `wrong_aircraft` miss. False
+   *  on anything short of a clear match: no lock at all, a lock with a different airline, a serial the page did not give, or
+   *  the request itself failing - the existing fallback (waiting for the live feed itself to catch up) still stands either way. */
+  private async matchesAssignedSerial(pilotId: number, airlineId: number, manifestSerial: number): Promise<boolean> {
+    try {
+      const aircraft = await this.d.aero.pilotAircraft(pilotId);
+      return aircraft !== null && aircraft.airlineId === airlineId && aircraft.serial === manifestSerial;
+    } catch (e) {
+      this.log.debug(`[airframeMonitor] Could not check Aeroconomy's own aircraft record for pilot ${pilotId}`, e);
+      return false;
+    }
+  }
+
+  /**
+   * Silently loads this leg's own manifest onto the aircraft the pilot is currently confirmed to be in, when the owner has
+   * switched the auto-manifest feature on (off by default - host/settings.ts's `autoManifest`) and Aeroconomy's manifest for
+   * this leg exists but has not been assigned to an aircraft yet (`not_assigned`). There is nothing to apply for `no_manifest`
+   * (no manifest id exists at all to load) - this is only ever reached for `not_assigned`, which already has one.
+   *
+   * Deliberately narrow about *which* aircraft: this only ever loads onto the one the airline's own sheet names for this leg
+   * (`sheetTailNumber`, `Job.tailNumber`), matched against Aeroconomy's own `registration` for the aircraft the pilot is
+   * locked to (`sameTailNumber` - casing/punctuation-insensitive, since the sheet and Aeroconomy need not agree on exactly
+   * how a tail number is written). Never onto "whatever aircraft the pilot happens to be in" - being locked to one of the
+   * airline's own aircraft is necessary but not sufficient; per instruction, assigning the wrong one would be worse than
+   * leaving it for the ordinary wait-and-warn path. A leg the sheet gives no tail number for is left alone entirely (nothing
+   * to confirm against), the same as a pilot not locked to an eligible aircraft at all.
+   *
+   * Tried at most once every `AUTO_MANIFEST_RETRY_MS` per job (`autoManifestGate`, the user's own "check every 5 minutes"),
+   * not on every 60-second poll - so a refusal (say, the pilot not actually locked to an eligible aircraft of this airline
+   * yet) does not hammer Aeroconomy's own rate limit every poll. On success, patches the cached manifest's own
+   * `aircraftSerial` in place so this and every poll before the next full/partial cache reread already sees it assigned,
+   * rather than reporting `not_assigned` for several more minutes purely because Aeroconomy's own manifest list has not been
+   * reread yet. Never throws: same as every other Aeroconomy read here, a failure is only logged and left for the next
+   * attempt.
+   */
+  private async tryAutoAssignManifest(panel: Panel, airlineId: number, flight: AirlineFlight, manifest: AeroFlight, jobId: number, jobCode: string, sheetTailNumber: string | null, now: number): Promise<void> {
+    const manifestId = manifest.id;
+    const pilotId = flight.pilotId;
+    if (this.d.autoManifestEnabled?.() !== true || !this.d.aeroWrite || pilotId === null || manifestId === undefined) return;
+    if (!sheetTailNumber) {
+      this.log.debug(`[airframeMonitor] ${panel.airlineName} ${jobCode}: auto-manifest - the sheet names no tail number for this leg, so there's no specific aircraft to confirm against; leaving it to the ordinary wait-and-warn path`);
+      return;
+    }
+    const gateKey = String(jobId);
+    if (!this.autoManifestGate.ready(gateKey, now)) return;
+    this.autoManifestGate.fail(gateKey, now); // marks the attempt itself (succeed or not) - see this method's own doc comment.
+    try {
+      const aircraft = await this.d.aero.pilotAircraft(pilotId);
+      if (!aircraft || aircraft.airlineId !== airlineId || aircraft.serial === null) {
+        this.log.debug(`[airframeMonitor] ${panel.airlineName} ${jobCode}: auto-manifest - pilot is not (yet) locked to an aircraft of this airline, nothing to load onto`);
+        return;
+      }
+      if (!aircraft.registration || !sameTailNumber(aircraft.registration, sheetTailNumber)) {
+        this.log.debug(`[airframeMonitor] ${panel.airlineName} ${jobCode}: auto-manifest - pilot's own aircraft (${aircraft.registration ?? `serial ${aircraft.serial}`}) does not match the sheet's assigned tail number (${sheetTailNumber}) for this leg, leaving it alone`);
+        return;
+      }
+      // Logged for verification, not used to decide anything here: Aeroconomy's own `airborne` flag alongside the live feed's
+      // groundspeed/phase-based guess (flightEtas.ts's `isMoving`), so the two can be compared against real traffic - see
+      // docs/KNOWN-ISSUES.md's "unused aircraft fields" finding, which proposed `airborne` as a possible second signal for
+      // departure detection but stopped short of wiring it into any decision without first seeing whether it actually agrees.
+      this.log.debug(`[airframeMonitor] ${panel.airlineName} ${jobCode}: auto-manifest - aircraft ${aircraft.serial} (${aircraft.registration}), Aeroconomy airborne=${String(aircraft.airborne)}, live feed moving=${String(isMoving(flight))}`);
+      const outcome = await this.d.aeroWrite.loadManifest(airlineId, aircraft.serial, manifestId);
+      if (!outcome.ok) {
+        this.log.debug(`[airframeMonitor] ${panel.airlineName} ${jobCode}: auto-manifest - ${outcome.reason}`);
+        return;
+      }
+      manifest.aircraftSerial = outcome.serial;
+      this.log.info(`[airframeMonitor] ${panel.airlineName} ${jobCode}: auto-manifest loaded manifest ${manifest.id} onto aircraft ${outcome.serial} (${aircraft.registration}, matching the sheet's own tail number)`);
+    } catch (e) {
+      this.log.debug(`[airframeMonitor] ${panel.airlineName} ${jobCode}: auto-manifest attempt failed`, e);
     }
   }
 

@@ -20,6 +20,8 @@ export interface AeroContract {
 
 /** One flight of a contract, as far as the bot reads it. */
 export interface AeroFlight {
+  /** Aeroconomy's own id for this manifest - the `contract_manifest_id` the load/unload endpoints (see `manifestAssign.ts`) need - when the row said. */
+  id?: number;
   /** The airline's own flight number, for example `SKY290`. */
   number: string;
   dep: string;
@@ -35,6 +37,25 @@ export interface AeroFlight {
   payload?: { type: 'passengers' | 'cargo'; units: number };
   /** What it pays when landed in the middle of its window. */
   payment?: number;
+}
+
+/** What Aeroconomy's own public pilot page says about the aircraft a pilot is locked to right now - see `pilotAircraft`. */
+export interface PilotAircraft {
+  airlineId: number;
+  businessId: number;
+  /** The aircraft's own Aeroconomy serial, when the page said - the authoritative answer to "which aircraft", unlike the live
+   *  feed's own serial (FsHub's Movements microservice), which can lag behind it by as much as the better part of an hour
+   *  (see airframeMonitor.ts's `wrong_aircraft` and its own doc comment on `DETECTION_GRACE_MS`). */
+  serial: number | null;
+  registration: string | null;
+  /** ICAO type code, e.g. `A359`. */
+  icao: string | null;
+  model: string | null;
+  /** Whether Aeroconomy's own record currently has the aircraft airborne - not the live feed's groundspeed/phase heuristic
+   *  (flightEtas.ts's `isMoving`), and not known to share its lag. */
+  airborne: boolean | null;
+  /** The contract this aircraft's currently loaded manifest belongs to, or null when it has none loaded. */
+  contractId: number | null;
 }
 
 const ContractsPage = z
@@ -66,13 +87,27 @@ const ManifestsPage = z
  *  that someone is an airline, which one. */
 const AircraftParty = z.object({ type: z.string().nullish(), fshub_airline_id: z.number().nullish(), business_id: z.number().nullish() }).passthrough().optional();
 
+const Airframe = z.preprocess(objectOrMissing, z.object({ icao: z.string().nullish(), model: z.string().nullish() }).passthrough().optional());
+const ContractManifestRef = z.preprocess(objectOrMissing, z.object({ contract_id: z.number().int().nullish() }).passthrough().optional());
+
 const PilotPage = z
   .object({
     data: z
       .object({
         aircraft: z.preprocess(
           objectOrMissing,
-          z.object({ owner: z.preprocess(objectOrMissing, AircraftParty), lessee: z.preprocess(objectOrMissing, AircraftParty) }).passthrough().optional(),
+          z
+            .object({
+              owner: z.preprocess(objectOrMissing, AircraftParty),
+              lessee: z.preprocess(objectOrMissing, AircraftParty),
+              serial: z.union([z.string(), z.number()]).nullish(),
+              registration: z.string().nullish(),
+              airborne: z.boolean().nullish(),
+              airframe: Airframe,
+              contract_manifest: ContractManifestRef,
+            })
+            .passthrough()
+            .optional(),
         ),
       })
       .passthrough()
@@ -94,6 +129,7 @@ function serialOf(v: unknown): number | null {
 
 const ManifestRow = z
   .object({
+    id: z.number().int().nullish(),
     flight_number: z.string(),
     origin_icao: z.string(),
     destination_icao: z.string(),
@@ -168,20 +204,38 @@ export class AeroconomyClient extends AeroHttp {
   }
 
   /**
-   * The airline (and its backing business) that currently controls the aircraft a pilot is flying, from Aeroconomy's PUBLIC page
-   * for that pilot (nothing but the pilot's public FsHub number is sent). An airline-owned aircraft reports this as its `owner`;
-   * a leased one reports the owning business as `owner` but the operating airline as `lessee` - Aeroconomy's own docs describe the
-   * pilot page as returning "airline owner or lessee details" for exactly this reason, and only the lessee is "this airline" for a
-   * leased aircraft. Null when the page does not exist, or the pilot has no aircraft locked to an airline either way.
+   * Everything Aeroconomy's PUBLIC page for a pilot says about the aircraft they are locked to right now (nothing but the
+   * pilot's public FsHub number is sent): which airline (and its backing business) controls it, its own serial/registration/
+   * type, whether Aeroconomy itself currently has it airborne, and the contract its loaded manifest (if any) belongs to. An
+   * airline-owned aircraft reports the airline as its `owner`; a leased one reports the owning business as `owner` but the
+   * operating airline as `lessee` - Aeroconomy's own docs describe the pilot page as returning "airline owner or lessee
+   * details" for exactly this reason, and only the lessee is "this airline" for a leased aircraft. Null when the page does
+   * not exist, or the pilot has no aircraft locked to an airline either way.
    */
-  async pilotAircraftOwner(fshubPilotId: number): Promise<{ airlineId: number; businessId: number } | null> {
+  async pilotAircraft(fshubPilotId: number): Promise<PilotAircraft | null> {
     if (!Number.isSafeInteger(fshubPilotId) || fshubPilotId <= 0) return null;
     const body = await this.fetchJson(`/pilots/${fshubPilotId}`, undefined, 'the pilot');
     const parsed = PilotPage.safeParse(body);
     const aircraft = parsed.success ? parsed.data.data?.aircraft : undefined;
     const party = aircraft?.owner?.type === 'airline' ? aircraft.owner : aircraft?.lessee?.type === 'airline' ? aircraft.lessee : undefined;
     if (!party || typeof party.fshub_airline_id !== 'number' || typeof party.business_id !== 'number') return null;
-    return { airlineId: party.fshub_airline_id, businessId: party.business_id };
+    return {
+      airlineId: party.fshub_airline_id,
+      businessId: party.business_id,
+      serial: serialOf(aircraft?.serial),
+      registration: aircraft?.registration ?? null,
+      icao: aircraft?.airframe?.icao ?? null,
+      model: aircraft?.airframe?.model ?? null,
+      airborne: aircraft?.airborne ?? null,
+      contractId: aircraft?.contract_manifest?.contract_id ?? null,
+    };
+  }
+
+  /** The airline and business alone, from `pilotAircraft` - kept as its own method since it is by far the most-called shape
+   *  (the "is this pilot locked to this airline" check several services share). */
+  async pilotAircraftOwner(fshubPilotId: number): Promise<{ airlineId: number; businessId: number } | null> {
+    const aircraft = await this.pilotAircraft(fshubPilotId);
+    return aircraft ? { airlineId: aircraft.airlineId, businessId: aircraft.businessId } : null;
   }
 
   /** Every flight of one contract. A flight that cannot be read is left out; a contract that is gone is an empty list. */
@@ -199,6 +253,7 @@ export class AeroconomyClient extends AeroHttp {
         const m = ManifestRow.safeParse(raw);
         if (!m.success) continue;
         out.push({
+          ...(typeof m.data.id === 'number' ? { id: m.data.id } : {}),
           number: m.data.flight_number.trim().toUpperCase(),
           dep: m.data.origin_icao.trim().toUpperCase(),
           arr: m.data.destination_icao.trim().toUpperCase(),

@@ -121,8 +121,8 @@ describe('the Aeroconomy client', () => {
           : json({ data: [manifest('TST330', 'EGKK', 'EGLL', '2026-11-18T06:00:00Z', '2026-11-18T23:59:59Z', { status: 'COMPLETED' })], meta: { last_page: 2 } });
       const got = await client.manifests(55);
       assert.deepEqual(got, [
-        { number: 'TST290', dep: 'EGLL', arr: 'EGKK', start: Date.UTC(2026, 10, 17, 6), end: Date.UTC(2026, 10, 17, 23, 59, 59), status: 'planned', payload: { type: 'passengers', units: 100 } },
-        { number: 'TST330', dep: 'EGKK', arr: 'EGLL', start: Date.UTC(2026, 10, 18, 6), end: Date.UTC(2026, 10, 18, 23, 59, 59), status: 'completed', payload: { type: 'passengers', units: 100 } },
+        { id: 1, number: 'TST290', dep: 'EGLL', arr: 'EGKK', start: Date.UTC(2026, 10, 17, 6), end: Date.UTC(2026, 10, 17, 23, 59, 59), status: 'planned', payload: { type: 'passengers', units: 100 } },
+        { id: 1, number: 'TST330', dep: 'EGKK', arr: 'EGLL', start: Date.UTC(2026, 10, 18, 6), end: Date.UTC(2026, 10, 18, 23, 59, 59), status: 'completed', payload: { type: 'passengers', units: 100 } },
       ]);
       assert.deepEqual(calls.map((c) => c.url.replace(AEROCONOMY_API, '')), ['/contracts/55/manifests?page=1', '/contracts/55/manifests?page=2']);
     });
@@ -153,6 +153,71 @@ describe('the Aeroconomy client', () => {
       assert.deepEqual(await client.manifests(55), []);
       assert.deepEqual(await client.manifests(0), []);
       assert.equal(calls.length, 1);
+    });
+
+    it('carries the manifest\'s own id, when the row has one, for the load-manifest write (manifestAssign.ts)', async () => {
+      reply = () => json({ data: [manifest('TST290', 'EGLL', 'EGKK', '2026-11-17T06:00:00Z', '2026-11-17T23:59:59Z', { id: 701 }), { ...manifest('TST291', 'EGLL', 'EGKK', '2026-11-17T06:00:00Z', '2026-11-17T23:59:59Z'), id: undefined }], meta: { last_page: 1 } });
+      const got = await client.manifests(55);
+      assert.deepEqual(got.map((f) => [f.number, f.id]), [['TST290', 701], ['TST291', undefined]]);
+    });
+  });
+
+  describe('the pilot\'s own aircraft (pilotAircraft/pilotAircraftOwner)', () => {
+    /* Shaped exactly like Aeroconomy's own public pilot page, confirmed live against https://aeroconomy.com/api/v1/pilots/32411 (2027-01-01). */
+    const aircraft = (over: Record<string, unknown> = {}) => ({
+      data: {
+        aircraft: {
+          id: 619,
+          serial: '00000619',
+          registration: 'N350WF',
+          airframe: { icao: 'A359', manufacturer: 'Airbus', model: 'A350-900' },
+          owner: { type: 'airline', fshub_airline_id: 5169, code: 'WLF', name: 'WolfAir Aviation', business_id: 64 },
+          lessee: null,
+          airborne: true,
+          contract_manifest: { id: 5591, contract_id: 1622, description: 'WLF484 [PAX] - KORD>VHHH' },
+          ...over,
+        },
+      },
+    });
+
+    it('reads everything the page says about the locked aircraft, as a plain GET with no credentials', async () => {
+      reply = () => json(aircraft());
+      assert.deepEqual(await client.pilotAircraft(32411), { airlineId: 5169, businessId: 64, serial: 619, registration: 'N350WF', icao: 'A359', model: 'A350-900', airborne: true, contractId: 1622 });
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0]!.url, `${AEROCONOMY_API}/pilots/32411`);
+      assert.deepEqual(Object.keys(calls[0]!.headers).sort(), ['accept', 'user-agent'], 'no authorization header: the pilot page is public');
+    });
+
+    it('still answers just the airline and business for pilotAircraftOwner, unchanged', async () => {
+      reply = () => json(aircraft());
+      assert.deepEqual(await client.pilotAircraftOwner(32411), { airlineId: 5169, businessId: 64 });
+    });
+
+    it('uses the lessee, not the owning business, for a leased aircraft - same as before, now alongside the richer fields', async () => {
+      reply = () => json(aircraft({ owner: { type: 'business', fshub_airline_id: null, business_id: 423 }, lessee: { type: 'airline', fshub_airline_id: 5169, business_id: 64 } }));
+      assert.deepEqual(await client.pilotAircraft(32411), { airlineId: 5169, businessId: 64, serial: 619, registration: 'N350WF', icao: 'A359', model: 'A350-900', airborne: true, contractId: 1622 });
+    });
+
+    it('is null when the pilot has no aircraft locked to an airline either way', async () => {
+      reply = () => json(aircraft({ owner: { type: 'business', fshub_airline_id: null, business_id: 423 }, lessee: null }));
+      assert.equal(await client.pilotAircraft(32411), null);
+      reply = () => json({ data: {} });
+      assert.equal(await client.pilotAircraft(32411), null);
+      reply = () => json({}, 404);
+      assert.equal(await client.pilotAircraft(32411), null);
+    });
+
+    it('answers null for the fields the page leaves out, without losing the airline lock itself', async () => {
+      reply = () => json({ data: { aircraft: { owner: { type: 'airline', fshub_airline_id: 5169, business_id: 64 }, lessee: null } } });
+      assert.deepEqual(await client.pilotAircraft(32411), { airlineId: 5169, businessId: 64, serial: null, registration: null, icao: null, model: null, airborne: null, contractId: null });
+    });
+
+    it('does not ask about something that is not a pilot number', async () => {
+      for (const bad of [0, -3, 1.5, Number.NaN]) {
+        assert.equal(await client.pilotAircraft(bad), null);
+        assert.equal(await client.pilotAircraftOwner(bad), null);
+      }
+      assert.equal(calls.length, 0);
     });
   });
 

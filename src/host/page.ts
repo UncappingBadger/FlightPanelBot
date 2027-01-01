@@ -59,6 +59,7 @@ export function renderPage(version: string): string {
   .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:12px; } .row.end { justify-content:flex-end; } .row.center { justify-content:center; }
   .msg, .out { margin-top:10px; padding:8px 12px; border:1px solid var(--rule); border-radius:6px; background:var(--box); }
   .msg.bad, .out.bad { color:var(--bad); border-color:#5a2a2a; }
+  .warnbox { margin:0 0 12px; padding:10px 14px; border:1px solid #5a2a2a; border-radius:6px; background:#2a1515; color:var(--bad); font-weight:600; }
   .out { overflow-wrap:anywhere; } .out div + div { margin-top:3px; }
   code { background:var(--field); padding:1px 5px; border-radius:3px; font-family:Consolas,ui-monospace,monospace; font-size:.93em; }
   table { width:100%; border-collapse:collapse; margin-top:10px; } td { padding:7px 4px; border-top:1px solid var(--rule); }
@@ -452,6 +453,14 @@ export function renderPage(version: string): string {
     <div class="msg hidden" id="flight-advisory-msg"></div>
   </section>
 
+  <section data-pane="auto-manifest">
+    <h2>Auto-manifest</h2>
+    <div class="warnbox">WARNING! Before enabling this feature, ground stop all aircraft. After enabling do a manual check of all manifests and ensure they are assigned correctly to the right aircraft. Manifests are assigned by tail number from the sheet. If correct, proceed. If wrong, disable and submit bug report and send diagnostics.</div>
+    <p class="muted">Every 5 minutes, if a leg a pilot is already flying has an Aeroconomy manifest that has not been assigned to an aircraft yet, the bot loads and locks that manifest onto the aircraft the pilot is in - but only once that aircraft's own tail number matches the one the airline's sheet names for this leg (the Tail Number column). It never assigns onto whatever aircraft the pilot merely happens to be sitting in, and does nothing at all for a leg the sheet gives no tail number for. <b>Off by default</b>: unlike every other check here, this one writes to Aeroconomy's own records rather than only reading them. A refusal (no matching tail number yet, the pilot not yet locked to an eligible aircraft, or Aeroconomy declining the load) is simply logged and tried again next time; it never replaces a manifest already loaded elsewhere.</p>
+    <label class="check"><input type="checkbox" id="auto-manifest-on"> <span>Automatically load unassigned manifests</span></label>
+    <div class="msg hidden" id="auto-manifest-msg"></div>
+  </section>
+
   <section data-pane="updates">
     <h2>Updates</h2>
     <p id="update-state" class="muted">Checking…</p>
@@ -521,6 +530,7 @@ export function renderPage(version: string): string {
     renderBackup(s.backup);
     renderPreflight(s.preflight);
     renderFlightAdvisory(s.flightAdvisory);
+    renderAutoManifest(s.autoManifest);
     var g = s.configured.google;
     $('google-state').textContent = g.present ? (g.email ? 'Key saved. Share your sheet with ' + g.email + ' as an Editor.' : (g.problem || 'A key is saved but unusable.')) : 'No key saved: the bot only reads your sheet.';
     $('google-remove').style.display = g.present ? '' : 'none';
@@ -610,7 +620,7 @@ export function renderPage(version: string): string {
     }, Math.max(intervalSec, 3) * 1000);
   }
   /* ---- Tabs. The host's own settings come first; every /setup command is a tab of its own, made from the command's definition. ---- */
-  var HOST_TABS = [['status', 'Status'], ['bot', 'Discord bot'], ['google', 'Google Sheets key'], ['fshub-token', 'FsHub token'], ['twitch', 'Twitch chat'], ['doris', 'Doris'], ['preflight', 'Preflight'], ['flight-monitoring', 'Flight monitoring'], ['updates', 'Updates'], ['backups', 'Backups']];
+  var HOST_TABS = [['status', 'Status'], ['bot', 'Discord bot'], ['google', 'Google Sheets key'], ['fshub-token', 'FsHub token'], ['twitch', 'Twitch chat'], ['doris', 'Doris'], ['preflight', 'Preflight'], ['flight-monitoring', 'Flight monitoring'], ['auto-manifest', 'Auto-manifest'], ['updates', 'Updates'], ['backups', 'Backups']];
   /* Doris has a tab only where she has a channel (or has been switched off, so she can be switched back on). */
   var dorisShown = false;
   /* Send diagnostics has a tab only where this copy of the program has someone built in to send it to. */
@@ -677,6 +687,10 @@ export function renderPage(version: string): string {
   function renderFlightAdvisory(on) {
     if (typeof on !== 'boolean') return;
     if (document.activeElement !== $('flight-advisory-on')) $('flight-advisory-on').checked = on;
+  }
+  function renderAutoManifest(on) {
+    if (typeof on !== 'boolean') return;
+    if (document.activeElement !== $('auto-manifest-on')) $('auto-manifest-on').checked = on;
   }
   function dorisPoll() { api('/api/doris').then(renderDoris).catch(function () {}); }
   /* Why a tab cannot be used yet, or empty when it can. */
@@ -1338,6 +1352,11 @@ export function renderPage(version: string): string {
     var on = $('flight-advisory-on').checked;
     api('/api/flight-advisory', { enabled: on }).then(function (r) { renderFlightAdvisory(r.on); show($('flight-advisory-msg'), 'Saved. Early/late landing alerts are ' + (r.on ? 'back on' : 'switched off') + '.', false); })
       .catch(function (e) { $('flight-advisory-on').checked = !on; show($('flight-advisory-msg'), e.message, true); });
+  };
+  $('auto-manifest-on').onchange = function () {
+    var on = $('auto-manifest-on').checked;
+    api('/api/auto-manifest', { enabled: on }).then(function (r) { renderAutoManifest(r.on); show($('auto-manifest-msg'), 'Saved. Auto-manifest is ' + (r.on ? 'on' : 'off') + '.', false); })
+      .catch(function (e) { $('auto-manifest-on').checked = !on; show($('auto-manifest-msg'), e.message, true); });
   };
   $('fshub-save').onclick = function () {
     $('fshub-save').disabled = true; show($('fshub-msg'), 'Checking with FsHub\\u2026', false);

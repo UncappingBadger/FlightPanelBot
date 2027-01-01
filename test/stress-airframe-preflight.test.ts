@@ -33,6 +33,9 @@ class FakeAero {
   async pilotAircraftOwner(_pilotId: number) {
     return this.lock;
   }
+  async pilotAircraft(_pilotId: number) {
+    return this.lock ? { ...this.lock, serial: null, registration: null, icao: null, model: null, airborne: null, contractId: null } : null;
+  }
 }
 
 class FakeRefresher {

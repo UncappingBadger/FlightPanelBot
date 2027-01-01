@@ -251,6 +251,7 @@ export async function startWebServer(opts: WebOptions): Promise<WebServer> {
         ...(opts.backups ? { backup: opts.backups.status() } : {}),
         preflight: { radar: s.preflightRadar !== false, locked: s.preflightLocked !== false, manifest: s.preflightManifest !== false },
         flightAdvisory: s.flightAdvisory !== false,
+        autoManifest: s.autoManifest === true,
         sponsor: BUILT_IN_SPONSOR,
       });
     }
@@ -428,6 +429,18 @@ export async function startWebServer(opts: WebOptions): Promise<WebServer> {
         else current.flightAdvisory = false;
         saveSettings(opts.paths, current);
         return json(res, 200, { on: current.flightAdvisory !== false });
+      }
+
+      // Switch the auto-manifest feature on or off (services/airframeMonitor.ts's tryAutoAssignManifest). Off by default,
+      // unlike the other toggles here: this is the one that writes to Aeroconomy's own records rather than only reading
+      // them. Works at once: the bot asks live each time it would try (airframeMonitor.ts's autoManifestEnabled).
+      case '/api/auto-manifest': {
+        if (typeof body.enabled !== 'boolean') throw new HttpError(400, 'Say whether auto-manifest is on.');
+        const current = loadSettings(opts.paths);
+        if (body.enabled) current.autoManifest = true;
+        else delete current.autoManifest;
+        saveSettings(opts.paths, current);
+        return json(res, 200, { on: current.autoManifest === true });
       }
 
       case '/api/google-key': {
