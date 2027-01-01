@@ -162,6 +162,12 @@ function sameTailNumber(a: string, b: string): boolean {
   return norm(a) === norm(b);
 }
 
+/** Loose equality for an ICAO airport code - see `tryAutoAssignManifest`'s own check that the sheet's leg and
+ *  Aeroconomy's manifest agree on which airport this leg departs from. */
+function sameAirport(a: string, b: string): boolean {
+  return a.trim().toUpperCase() === b.trim().toUpperCase();
+}
+
 /** One flight-number's worth of manifests, and which contract they came from (so a later look at just this flight number is one contract's manifests, not every contract). */
 interface Cached {
   byFlightNo: Map<string, AeroFlight[]>;
@@ -545,8 +551,9 @@ export class AirframeMonitor {
       // Aeroconomy's manifest exists but has not been assigned to an aircraft yet - if the owner has switched the
       // auto-manifest feature on, try to fix that directly rather than only wait and warn (see `tryAutoAssignManifest`).
       // Only ever onto the aircraft the airline's own sheet names for this leg (`view.job.tailNumber`) - never onto
-      // whatever aircraft the pilot merely happens to be sitting in.
-      await this.tryAutoAssignManifest(panel, airlineId, flight, manifest, jobId, view.job.code, view.job.tailNumber, now);
+      // whatever aircraft the pilot merely happens to be sitting in - and only once the sheet's own leg agrees with
+      // Aeroconomy's own manifest about which airport this leg departs from (`leg?.dep`).
+      await this.tryAutoAssignManifest(panel, airlineId, flight, manifest, jobId, view.job.code, view.job.tailNumber, leg?.dep ?? null, now);
       problem = airframeProblem(flight, manifest);
     }
 
@@ -647,6 +654,19 @@ export class AirframeMonitor {
    * leaving it for the ordinary wait-and-warn path. A leg the sheet gives no tail number for is left alone entirely (nothing
    * to confirm against), the same as a pilot not locked to an eligible aircraft at all.
    *
+   * Also deliberately narrow about *where*: per instruction, a manifest is tied to its own departure airfield on
+   * Aeroconomy's side - a manifest starting at KORD can only ever be loaded while the aircraft is actually at KORD, which
+   * Aeroconomy itself refuses otherwise (a hard lock on their end, not something this bot could bypass even by mistake).
+   * This still checks it up front anyway (`manifest.dep` against the sheet's own `legDep` for this leg), both to avoid
+   * spending an attempt - and a slice of Aeroconomy's own tight rate limit - on a load this bot can already tell is doomed,
+   * and to give a clearer reason in the log than Aeroconomy's own generic refusal would. The case this guards against: a
+   * positioning leg for this same tail number got cancelled (or otherwise never flown) partway through the sheet's own
+   * chain, leaving the aircraft sitting wherever it last actually was - not wherever the schedule now assumes it is - so
+   * the next leg's own manifest, which Aeroconomy still expects to start from the *planned* departure airport, would
+   * otherwise be tried (and refused) against an aircraft that was never there to begin with. Not a full position check -
+   * there is no real telemetry for that here - just the cheapest signal already on hand that the schedule and
+   * Aeroconomy's own manifest still agree on where this leg starts.
+   *
    * Tried at most once every `AUTO_MANIFEST_RETRY_MS` per job (`autoManifestGate`, the user's own "check every 5 minutes"),
    * not on every 60-second poll - so a refusal (say, the pilot not actually locked to an eligible aircraft of this airline
    * yet) does not hammer Aeroconomy's own rate limit every poll. On success, patches the cached manifest's own
@@ -655,12 +675,16 @@ export class AirframeMonitor {
    * reread yet. Never throws: same as every other Aeroconomy read here, a failure is only logged and left for the next
    * attempt.
    */
-  private async tryAutoAssignManifest(panel: Panel, airlineId: number, flight: AirlineFlight, manifest: AeroFlight, jobId: number, jobCode: string, sheetTailNumber: string | null, now: number): Promise<void> {
+  private async tryAutoAssignManifest(panel: Panel, airlineId: number, flight: AirlineFlight, manifest: AeroFlight, jobId: number, jobCode: string, sheetTailNumber: string | null, legDep: string | null, now: number): Promise<void> {
     const manifestId = manifest.id;
     const pilotId = flight.pilotId;
     if (this.d.autoManifestEnabled?.() !== true || !this.d.aeroWrite || pilotId === null || manifestId === undefined) return;
     if (!sheetTailNumber) {
       this.log.debug(`[airframeMonitor] ${panel.airlineName} ${jobCode}: auto-manifest - the sheet names no tail number for this leg, so there's no specific aircraft to confirm against; leaving it to the ordinary wait-and-warn path`);
+      return;
+    }
+    if (!legDep || !sameAirport(manifest.dep, legDep)) {
+      this.log.debug(`[airframeMonitor] ${panel.airlineName} ${jobCode}: auto-manifest - Aeroconomy's own manifest departs from ${manifest.dep}, not ${legDep ?? 'a known airport'} as the sheet's own leg has it; the aircraft may not actually be there yet (a cancelled or unflown earlier leg would do this), so leaving it alone rather than trying a load Aeroconomy would likely refuse anyway`);
       return;
     }
     const gateKey = String(jobId);

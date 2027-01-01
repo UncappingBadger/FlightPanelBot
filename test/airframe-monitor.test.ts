@@ -580,6 +580,27 @@ describe('AirframeMonitor: following the panels that follow flights live', () =>
       await advance(2);
       assert.deepEqual(write.calls, [{ airlineId: AIRLINE, serial: 619, contractManifestId: 701 }], 'same tail number, just written differently');
     });
+
+    it("does not try a load when Aeroconomy's own manifest departs from a different airport than the sheet's leg has it - a cancelled earlier leg may have left the aircraft elsewhere", async () => {
+      // The sheet still expects this leg from EGLL (sj('a', 'EGLL-EGKK', ...) in the outer beforeEach), but Aeroconomy's
+      // own manifest for this flight number now starts from KORD - as it might if an earlier positioning leg for this
+      // tail number was cancelled and the aircraft never actually got to EGLL.
+      aero.manifestsByContract.set(1, [manifest({ dep: 'KORD', aircraftSerial: undefined, id: 701 })]);
+      write.outcome = () => ({ ok: true, serial: 619 });
+      await auto.run();
+      await auto.idle();
+      await advance(2);
+      assert.deepEqual(write.calls, [], "schedule and manifest disagree on the departure airport, so never even asked Aeroconomy to load it");
+    });
+
+    it('still loads once the sheet and Aeroconomy\'s manifest agree on the departure airport, regardless of case or spacing', async () => {
+      aero.manifestsByContract.set(1, [manifest({ dep: ' egll ', aircraftSerial: undefined, id: 701 })]);
+      write.outcome = () => ({ ok: true, serial: 619 });
+      await auto.run();
+      await auto.idle();
+      await advance(2);
+      assert.deepEqual(write.calls, [{ airlineId: AIRLINE, serial: 619, contractManifestId: 701 }]);
+    });
   });
 
   it("does not lock a landing window that will not open before this flight is due to land", async () => {
