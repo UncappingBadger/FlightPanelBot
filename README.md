@@ -483,6 +483,8 @@ FsHub ID*, write roles keep *add profit and pay* and *pay pilots*, and both keep
 | **Days shown** tab | Choose how many days ahead the panel lists flights, from **1 to 7** (a new panel shows 7). The panel lists the flights that are open now or start within that many days; later ones are counted in a line at the end and appear once they come within the period. A flight that is left off can't be reserved until it comes within the period, not even by typing its ID. With no `days` it shows the current setting and how many flights are left off. the **All panels** tab shows it too. |
 | **Departure warning** tab | Warn the pilot of a flight, and its backup, by private message shortly before the **latest take-off that still lands inside the flight's window** (see *Late-departure warnings* below). `minutes` (5 to 180, default **30**) is how long before; `mode:off` switches it off and `mode:on` back on. With no options it shows the setting. |
 | **Live tracking** tab | Follow your pilots' flights **live** with FsHub's public live feed: a late-departure warning skips a pilot already in the air, and a flight is looked for in FsHub's own record the minute its pilot lands (and completed only when FsHub shows it flown). On by default; `mode:off` switches it off, `mode:on` back on. With no options it shows the setting. See *Live tracking* below. |
+| **Preflight** tab | Turn each of the three mandatory airframe/manifest checks on or off for the whole airline (FsHub radar contact, the Aeroconomy lock, the Aeroconomy manifest) - all three on by default. See *Airframe and manifest checks, and auto-manifest* below. |
+| **Auto-manifest** tab | Let the bot load a still-unassigned Aeroconomy manifest onto the aircraft the sheet assigns it to, by tail number. Off by default, and writes to Aeroconomy rather than only reading it - read the tab's own warning before switching it on. See *Auto-manifest* below. |
 | **Landing safety** tab | Link the **pilot's pay to landing safety** (see *Landing safety and pay* below): a landing past an aircraft's **Tier 1** limit pays the pilot only the airline's **Tier 1 share** of the flight's profit (8% to start with), and one past its **Tier 2** limit the **Tier 2 share** (5%), and a pilot is sent a warning from the **warning** limit. The tab has its own page: a checkbox to turn it on, the default limits, the two shares (0 to 100), what a pilot loses of the minimum pay after each tier (0 to 100), the sheet deductions, whether a hard landing at an airport a flight **diverted to** counts (see *Landing safety and pay*), and a table of the airline's aircraft with limits for each type. It has two buttons, one for the settings above the table and one for the aircraft. |
 | **Flight numbers** tab | Take **Aeroconomy's own flight numbers** as the flights' IDs, for a flight whose sheet row has none (read from Aeroconomy's public contracts, no account or token). The panel must be linked to its airline's FsHub roster (the **FsHub roster** tab). Off by default, because it changes the IDs people know; `mode:on` turns it on and `mode:off` off. With no options it shows the setting and how many open flights have a number. Where the bot writes to the sheet and the sheet has a *Flight Number* column, it also writes each flight's number into the column's empty cells. |
 | **Profit and pay** tab | Compare what Aeroconomy says each flight **made** (its aircraft logbooks) with the sheet's **Profit Made** column. By default it only **reports** (what agrees, what differs, what is blank) and changes nothing. `action:fill` shows the blank cells it would fill in and writes them only after someone presses **Write** on that preview. `action:deductions` does the same for the **Safety Deductions** missing from flights already filled in (see *Landing safety and pay*). From this tab a preview with **Write** goes to your Discord direct messages. Roles ticked to *add profit and pay* do it from their task menu. Needs the bot's FsHub token, the panel linked to FsHub, and (to write) write-back on. |
@@ -1118,6 +1120,55 @@ Good to know:
 - Completing on landing also needs the panel linked to FsHub with automatic completion on (the **FsHub roster** tab); without them only the
   warnings use the live feed.
 - the **Live tracking** tab shows the setting or switches it (`mode:off`, `mode:on`). It is **on** for every panel.
+
+### Airframe and manifest checks, and auto-manifest
+
+Before taking off, and once they do, the bot can check that Aeroconomy itself agrees a pilot is flying the leg they hold: that
+FsHub shows them locked into one of the airline's own Aeroconomy aircraft, and that the leg's own Aeroconomy manifest is
+assigned to that very aircraft. None of this measures anything in the sim - it is read straight from FsHub's live feed and
+from Aeroconomy's own manifest for the leg, so either can lag a little right after a change.
+
+- **Press Preflight Checklist** on a panel, or DM the bot `preflight` (or `preflight checklist`, `pre-flight check`), any time to see
+  where things stand for whatever leg you are actually flying right now, across every airline this bot runs: whether FsHub
+  has radar contact with your aircraft, whether an aircraft is locked to you on Aeroconomy (and for the right airline), and
+  whether Aeroconomy's manifest for the leg is assigned to it.
+- **The mandatory DM.** The same three things are watched automatically too, from the moment a pilot starts taxiing out, and
+  a problem is DMed to whoever holds the leg (a real Discord reservation, or the airline's own sheet when the name on it is
+  unambiguously theirs) without anyone having to ask. This cannot be switched off for an individual pilot - it exists to
+  catch exactly the case an opt-out could itself cause - but the server owner can turn off any of the three checks for the
+  whole airline on the **Preflight** settings tab (all three are on by default).
+- **What it can say:** FsHub hasn't confirmed you're in one of the airline's own Aeroconomy aircraft yet (can take several
+  minutes right after taxiing out); Aeroconomy has no manifest for this leg at all; Aeroconomy's manifest for the leg exists
+  but hasn't been assigned to an aircraft yet; or Aeroconomy's manifest is assigned to a *different* aircraft than the one
+  FsHub currently shows you in (most often FsHub's own detection still catching up with a manifest that was, in fact, loaded
+  correctly).
+- **It needs** the panel linked to its airline's FsHub roster, and reads Aeroconomy's manifests for the whole airline in the
+  background (a large airline's first read after a restart takes a few minutes - the checklist says "warming up" rather than
+  staying silent).
+
+#### Auto-manifest (optional)
+
+Rather than only warning about a leg whose manifest is not yet assigned to an aircraft, the bot can load it on there itself -
+but it is deliberately conservative about when:
+
+- **Only the aircraft the sheet actually names for this leg.** It loads the manifest onto the aircraft the pilot is flying
+  only once that aircraft's own tail number (Aeroconomy's registration) matches the one the airline's own sheet gives for
+  this leg, in the sheet's **Tail Number** column. A leg the sheet gives no tail number for is left alone entirely, and it
+  never assigns onto whatever aircraft a pilot merely happens to be sitting in.
+- **Only when the departure airport agrees.** It also checks that Aeroconomy's own manifest departs from the same airport as
+  the sheet's own leg does, since a cancelled or unflown earlier leg for that tail number can otherwise leave the aircraft
+  somewhere the schedule no longer expects. (Aeroconomy enforces this on its own end too - a manifest cannot be loaded from
+  the wrong airfield at all - so this check is about giving a clear reason in the log and not wasting an attempt, not the
+  only thing standing in the way.)
+- **Never over an existing manifest.** If the aircraft already has any manifest loaded at all, correct-looking or not, it is
+  left alone. A manually-placed entry is never this bot's to second-guess, let alone replace.
+- **Off by default**, and tried at most once every five minutes per affected leg, not on every poll. A refusal for any of the
+  reasons above, or Aeroconomy itself declining the load, is simply logged and tried again next time; it never replaces a
+  manifest already loaded anywhere.
+
+Turn it on from the **Auto-manifest** settings tab, which carries its own persistent warning: ground-stop all aircraft
+before switching it on, then manually check every manifest is assigned to the right aircraft once it has run - if anything
+looks wrong, switch it back off and send diagnostics.
 
 ### Flight numbers from Aeroconomy
 
